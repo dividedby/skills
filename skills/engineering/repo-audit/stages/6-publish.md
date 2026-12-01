@@ -49,7 +49,14 @@ sections:
     differs from the hand computation), `stale-recorded-fixture` (a recorded
     response older than the code or API it stands in for, with no schema
     check), `empty-input-accepted` (an empty or default input taken as a real
-    value); otherwise a short kebab-case name. A key reused from the previous run (Stage 4) keeps its old area id and check
+    value), `repeated-fact` (the same fact or figure stated twice on one
+    screen), `internal-label` (a code identifier, field name or enum value shown
+    as user-facing text), `action-list` (a checklist whose items the user will
+    not do, or the product already answers), `page-structure` (a decision screen
+    whose answer is below the first screen, or that runs over its length
+    budget), `clipped-overflow` (a box with `overflow: hidden` that cuts off a
+    control), `measured-layout-test` (a test asserting on measured text or
+    element sizes with no stub); otherwise a short kebab-case name. A key reused from the previous run (Stage 4) keeps its old area id and check
     name, even when the finding's `area` now differs.
   - `area`: the area id from [`rubric.md`](../rubric.md).
   - `severity`: `blocker`, `high`, `med` or `low`.

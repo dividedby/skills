@@ -130,7 +130,15 @@ finding with no evidence is not a finding.
   when its date or file age is older than the newest change to the code or API
   it stands in for, or past the repo's own refresh rule. A stale recording with
   no schema check is Med, High when it backs a number users decide on. The
-  privacy check of fixtures stays under Privacy.
+  privacy check of fixtures stays under Privacy. Also OS-dependent measurement
+  tests: a layout test that asserts on measured text or element sizes
+  (`measureText`, `getBoundingClientRect`, `getComputedTextLength`,
+  `offsetWidth`, a snapshot of computed pixel widths) without stubbing the
+  measurement, instead of asserting an invariant (never past the container's
+  edge, one format chosen, no overlap). Fonts differ by OS, so such a test passes
+  locally and fails in CI, or the reverse. Med; High when it gates CI (a red
+  build on a correct change). The fix: stub the measurement, or assert the
+  invariant.
 - **How:** read; run the test command; measure run time, count and ratio.
 - **Evidence:** the command and its result; `file:line` samples. Cite the
   `test-size` numbers, do not remeasure them. A test that bypasses an interface
@@ -196,7 +204,9 @@ finding with no evidence is not a finding.
 - **Checks:** WCAG 2.2 AA, keyboard-only primary flows, contrast in both themes,
   target size, reflow, accessible names, states and reading order.
 - **How:** read the UI source; browse the captures and the running UI; measure
-  contrast and target size. The probe's axe results and keyboard logs are merged
+  contrast and target size. A highlighted state (a selected or recommended row, a
+  tinted callout, an active filter) is a state: capture it in every theme the
+  product has, because axe checks contrast only on what is rendered. The probe's axe results and keyboard logs are merged
   with a manual review of names, states and reading order
   ([`briefs.md`](./briefs.md#methods) Design, Methods, **Accessibility**); axe
   is not re-run.
@@ -205,8 +215,10 @@ finding with no evidence is not a finding.
 ### Content, copy and branding
 
 - **Checks:** copy density (words per screen, longest block, sentence length,
-  blocks with no structure, the same explanation twice); jargon and tone against
-  the repo's voice guide; the branding inventory (name spelling, icon and favicon
+  blocks with no structure, the same explanation twice, the same fact or figure
+  stated twice on one screen); jargon and tone against the repo's voice guide, and
+  internal labels: code identifiers, field names or enum values shown as
+  user-facing text; the branding inventory (name spelling, icon and favicon
   across surfaces, colour literals against tokens, type and spacing scale,
   dark-theme parity).
 - **How:** read; browse; measure with the probe's copy metrics, or by counting
@@ -227,17 +239,29 @@ finding with no evidence is not a finding.
   For a product that targets phones, completion at 375 px. For each input that
   feeds a decision number, its empty and default values on the primary
   instance (empty, zero, whitespace, omitted): silent acceptance, or a default
-  shown as a real number, is a failure.
+  shown as a real number, is a failure. On a screen where the user makes the
+  product's main decision: decision-page structure (the answer in the first
+  screen, related sections adjacent, page length in screens per width against the
+  budget of 8 at 375 and 4 at 1280, or the repo's own); and action lists
+  (checklists, "before you..." and "next steps"), each item tested on four
+  counts: who acts, will the user do it at that point, is the answer already in
+  the product's data, could it change the decision. An item that fails any is a
+  cut candidate.
 - **How:** browse; run each task on the primary instance, or from the scratch
   build for a CLI (its documented commands end to end) or a native app, and on the
   pages a userscript changes ([`briefs.md`](./briefs.md#methods) Design,
-  Methods, **Task walkthroughs**). With
+  Methods, **Task walkthroughs**); read the probe's `layout` figures for the page
+  structure and length, and test each action list item
+  (**Decision-page structure**, **Action lists**). With
   no running instance the walkthrough is skipped with the reason from
   [`probe.md`](./probe.md#10-skipped-dimensions) Skipped dimensions, for example "Needs X: an isolated data
   mode" or "Untrusted not run", and the flow is read from source.
 - **Evidence:** the step log and where the flow broke, with a capture at the
   problem step (the command's output for a CLI), and the problem's frequency,
-  impact and persistence.
+  impact and persistence. For page structure, the `layout` figures with their
+  width; for an action list, the count kept out of the total and the items cut by
+  failed test. A long action list on a primary decision flow where most items fail
+  is High.
   The input checks are part of the walkthroughs and skipped with the same
   reason when there is no instance; their evidence is the step and the number
   shown.

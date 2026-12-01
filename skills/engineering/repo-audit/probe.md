@@ -72,13 +72,15 @@ env -i PATH="$PATH" HOME="$B/home" PROBE_MODULES="$B/pw" timeout 120 \
   --out $B/probe/cells/<screen>--<state>--<width>--<theme>.json \
   [--screenshot $B/probe/shots/<same name>.png] [--min-target <px>] \
   [--pointer fine|coarse] [--min-target-pointer any|coarse] \
-  [--allow-scroll '<selector,...>'] \
+  [--allow-scroll '<selector,...>'] [--sweep <w1,w2,...>] \
   [--actions <file.mjs>] [--delay-ms <ms> --delay-match '<glob>'] [--keyboard <n>]
 ```
 
 `--min-target` and `--allow-scroll` take their values from the repo's UI doc
 (see [What a cell holds](#7-what-a-cell-holds)); leave them out when it names
-none.
+none. `--sweep` takes up to 12 whole widths (CSS px, comma-separated): after the
+cell is measured at `--width`, the probe resizes the same page to each one and
+re-measures overflow only (see [The matrix](#5-the-matrix)).
 
 Exit code 0 means a cell was written, findings or not; 2 means the probe failed
 (bad argument, Playwright or Chromium missing, navigation error). Dark mode is
@@ -92,23 +94,34 @@ cell opens a fresh browser, so cells do not share state.
 
 `node probe.js --summarise $B/probe/cells --out $B/probe/summary.json` totals
 the cells per screen, failing screens first, and lists every failing cell with
-its failing checks. Long unstructured blocks are counted, never failing: the probe cannot know the main path. A screen row carries `spaceDelimited`, false when any cell is not, and leaves word figures out of that row. It also lists `distinct`: the failing checks grouped by signature (the check, plus the axe rule id, or the first offending selector for `overflow`), each with the number of cells it shows in and the `first` cell (screen, state, width, theme, screenshot; the first captured cell when any was), biggest group first. A site-wide rule on 40 cells is one group. The page's tables come from it.
+its failing checks. Long unstructured blocks, repeated figures and adjacent repeats are counted, never failing: the probe cannot know the main path or which repeat is deliberate. A screen row carries `spaceDelimited`, false when any cell is not, and leaves word figures out of that row. It also lists `distinct`: the failing checks grouped by signature (the check, plus the axe rule id, or the first offending selector for `overflow`; a failing `--sweep` width is its own signature, `selector @ width`), each with the number of cells it shows in and the `first` cell (screen, state, width, theme, screenshot; the first captured cell when any was), biggest group first. A site-wide rule on 40 cells is one group. The page's tables come from it.
 
 ## 5. The matrix
 
 Each main screen × the states the product has (empty, loading, error,
 populated) × the widths it supports × the themes it supports.
 
-- **Widths:** 1280; 375 when the product targets phones (profile, README or UI
-  doc); a further width only when the repo's UI doc names it. A width the UI doc
-  does not name is not run.
+- **Widths:** 1280; **1024** for each primary screen in its primary state (and
+  theme or themes) when the product supports desktop widths; 375 when the
+  product targets phones (profile, README or UI doc); a further width only when
+  the repo's UI doc names it. A width the UI doc does not name and this list does
+  not give is not run.
+- **Sweep:** one cell per primary screen (or just the primary screen), run with
+  `--sweep` at the repo's own CSS breakpoints. Grep the CSS and source for each
+  `@media` min-width and max-width value and take each value and that value
+  minus 1, plus 1024, keeping those between 375 and 1280 (so a `min-width: 768px`
+  rule gives 767 and 768). Record the list in `matrix.md`. Chrome (a header, nav
+  or step bar) can fit at 1280 and at 375 and still clip or wrap badly between
+  them, where neither fixed width looks. No breakpoint found: sweep 768 and
+  1024, and say the breakpoints were not found.
 - **Themes:** light, and dark when the source answers `prefers-color-scheme` or
   has a theme toggle. A product with one theme gets that one, and the other is
   "Not applicable (product has no dark theme)".
 - **Write the cell list to `$B/probe/matrix.md` before running**, then log the
   cell count and wall time. At `standard` the cap is 60 cells (provisional). Past
   it, take the primary screens first, in the primary state, width and theme, then
-  each remaining screen once, and say what was sampled ("Depth: <what was
+  the 1024 cells and the sweep cell of each primary screen, then each remaining
+  screen once, and say what was sampled ("Depth: <what was
   sampled>"). At `quick` the probe does not run, reason "Depth: quick run, probe not run".
 - Re-run a failing cell once; report only what reproduces, and say "flaky" for
   the rest.
@@ -134,23 +147,29 @@ measuring.
   the actions module and call `Network.emulateNetworkConditions`.
 - **Empty and populated:** start the isolated instance with and without sample
   data, or delete the throwaway data between cells.
+- **Highlighted states:** a selected or recommended row, a tinted callout, an
+  active filter. Each is a state: capture it in every theme the product has,
+  because axe checks contrast only on what is rendered, and a tint that works in
+  light can sink the text in dark.
 
 ## 7. What a cell holds
 
 `schema: 1`. Every list is capped at 20 entries; a capped list is named in
 `truncated`.
 
-| Field      | Content                                                                                                                                                                                                                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `axe`      | one entry per violated rule: `rule`, `impact`, `selector` (first node), `count` (nodes)                                                                                                                                                                                                                                                                            |
-| `overflow` | `present` (the page scrolls sideways), `scrollWidth`, `clientWidth`, `elements` (the ones that start the overflow, not their children), `inner`: open dialogs and sideways scrollers whose content is wider than the box (`selector`, `scrollWidth`, `clientWidth`, `dialog`), and `allowed`: the same for scrollers declared with `--allow-scroll`, not a failure |
-| `targets`  | `small`: under 24×24 CSS px (WCAG 2.2 SC 2.5.8); `belowRepoMin`: under the repo's documented minimum from `--min-target`, else `repoMin: null`; `pointer` (the cell's), `repoMinApplies` (false when `--min-target-pointer coarse` meets a fine cell)                                                                                                              |
-| `console`  | console errors and uncaught page errors; `failedRequests`: failed requests and responses of 400 or more, with no query string or body                                                                                                                                                                                                                              |
-| `copy`     | `visibleWords`, `longestBlockWords`, `longSentences` (over the sentence limit), `meanSentenceWords`, `longUnstructuredBlocks` (plain-prose blocks over the block limit), `repeatedBlocks` (distinct blocks of 8 words or more that appear more than once), `spaceDelimited`                                                                                        |
-| `colours`  | `unmatched`: computed colours in use that match no declared CSS custom property (either theme), `declared`: how many distinct colours the custom properties hold, `unparsed`                                                                                                                                                                                       |
-| `keyboard` | only with `--keyboard`: `focusable`, `steps`, `trap`, `orderJumps`                                                                                                                                                                                                                                                                                                 |
-| `notes`    | lines the actions module added                                                                                                                                                                                                                                                                                                                                     |
-| other      | `url` (no query), `screen`, `state`, `width`, `theme`, `pointer`, `probe` (Playwright and axe versions), `screenshot`, `truncated`                                                                                                                                                                                                                                 |
+| Field      | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `axe`      | one entry per violated rule: `rule`, `impact`, `selector` (first node), `count` (nodes)                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `overflow` | `present` (the page scrolls sideways), `scrollWidth`, `clientWidth`, `elements` (the ones that start the overflow, not their children), `inner`: open dialogs and sideways scrollers whose content is wider than the box (`selector`, `scrollWidth`, `clientWidth`, `dialog`), `allowed`: the same for scrollers declared with `--allow-scroll`, not a failure, and `clipped`: boxes with `overflow-x` hidden or clip that cut off at least one link, button or other control (`selector`, `scrollWidth`, `clientWidth`, `hiddenTargets`) |
+| `sweep`    | only with `--sweep`: one entry per extra width, `{width, overflow: {present, elements, inner, clipped}}`; a width that fails counts toward the cell's `overflow` check                                                                                                                                                                                                                                                                                                                                                                    |
+| `targets`  | `small`: under 24×24 CSS px (WCAG 2.2 SC 2.5.8); `belowRepoMin`: under the repo's documented minimum from `--min-target`, else `repoMin: null`; `pointer` (the cell's), `repoMinApplies` (false when `--min-target-pointer coarse` meets a fine cell)                                                                                                                                                                                                                                                                                     |
+| `console`  | console errors and uncaught page errors; `failedRequests`: failed requests and responses of 400 or more, with no query string or body                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `copy`     | `visibleWords`, `longestBlockWords`, `longSentences` (over the sentence limit), `meanSentenceWords`, `longUnstructuredBlocks` (plain-prose blocks over the block limit), `repeatedBlocks` (distinct blocks of 8 words or more that appear more than once), `repeatedFigures` (distinct figures, such as `$28.00` or `12%`, stated in two or more blocks), `adjacentRepeats` (how many of those have two copies less than one viewport height apart), `spaceDelimited`                                                                     |
+| `layout`   | `pageHeight` (px), `screens` (page height in 800 px viewports, one decimal), `sections`: each visible h1 to h3 with `level`, `heading` (its text, 80 characters at most), `top`, `height` (to the next heading of the same or a higher level, or the page end) and `screens`                                                                                                                                                                                                                                                              |
+| `colours`  | `unmatched`: computed colours in use that match no declared CSS custom property (either theme), `declared`: how many distinct colours the custom properties hold, `unparsed`                                                                                                                                                                                                                                                                                                                                                              |
+| `keyboard` | only with `--keyboard`: `focusable`, `steps`, `trap`, `orderJumps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `notes`    | lines the actions module added                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| other      | `url` (no query), `screen`, `state`, `width`, `theme`, `pointer`, `probe` (Playwright and axe versions), `screenshot`, `truncated`                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 The sentence and block limits behind `longSentences` and `longUnstructuredBlocks`
 are those of [`briefs.md`](./briefs.md#methods) **Copy density**; the 8-word
@@ -179,6 +198,32 @@ Read them with their limits:
   list the main session reads from that doc) and listed under `allowed`, not
   `inner`. Any other entry fails the cell's `overflow` check, so an undeclared
   carousel is listed: judge it from the screenshot.
+- `overflow.clipped` fills the gap the other two leave: page-level overflow skips
+  elements inside a clipped ancestor and `inner` covers only `auto` and `scroll`,
+  so a nav with `overflow: hidden` that cuts off its last link appeared in
+  neither. A box counts only when it hides a control past its left or right edge:
+  a `text-overflow: ellipsis` label and a 1 px visually-hidden box are left out.
+  `hiddenTargets` counts controls sticking out, not their size. A control moved
+  off-screen on purpose (a skip link) can count: check the screenshot. A
+  carousel or off-canvas drawer built on `overflow: hidden` hides controls by
+  design: when the UI doc declares it, its selector in `--allow-scroll` leaves it
+  out of `clipped`.
+- `sweep` re-measures overflow only, in the same page after the main cell is
+  measured, so the screenshot, keyboard pass and every other field belong to
+  `--width`. A resize does not reload the page: layout that a script computes once
+  at load is not re-run, so a sweep width can differ from a fresh load at it.
+  Judge a failing width, then reproduce it with a cell at that width.
+- `copy.repeatedFigures` finds currency amounts, percents, numbers with a
+  thousands separator, numbers of 3 digits or more and `k` or `M` suffixed
+  numbers; small bare numbers, units, times, dates and a bare year (1900 to 2100)
+  are not figures. It compares text within one cell and stores no figure or text,
+  only the two counts. A repeat is a lead, not a finding: a price column repeats
+  by design. The design lens reads the screen to tell a restated fact from a
+  table of like values. Neither count fails the cell.
+- `layout` measures the page at one width and never fails a cell: whether a
+  section is too long, or the answer too low, is the design lens's call
+  ([`briefs.md`](./briefs.md#methods) **Decision-page structure**). Section height
+  is document order, not what the user sees at a glance, and the list is capped at 20.
 - With 0 declared colours, every colour is unmatched: report it as "no design
   tokens", not as a hundred misses. Browser defaults (a button's grey) appear as
   unmatched; the design lens judges which matter.
@@ -273,6 +318,7 @@ Each skip is a reason from [`rubric.md`](./rubric.md)'s list, never silence.
 | Lighthouse on an app that is not a hosted site             | Not applicable (not a hosted site)                      |
 | A theme the product lacks                                  | Not applicable (product has no dark theme)              |
 | A width the product does not support                       | Not applicable (product does not support 375 px)        |
+| No desktop widths (a phone-only product): the 1024 cell    | Not applicable (product does not support 1024 px)       |
 | No primary flow documented (keyboard pass)                 | Not applicable (no documented primary flow)             |
 | Matrix sampled                                             | Depth: <what was sampled>                               |
 | A `quick` run (no probe)                                   | Depth: quick run, probe not run                         |
@@ -300,6 +346,17 @@ shows in the cell (`overflow`, `targets.small`, `axe` rule `image-alt`,
 sentence in two elements and an 80-word list item: the cell shows
 `copy.longUnstructuredBlocks: 1` (the list item is structured) and
 `copy.repeatedBlocks: 1`.
+
+Add a nav strip 300 px wide with `overflow: hidden` holding five links that
+together are wider: at 1024 the cell lists it in `overflow.clipped` with
+`hiddenTargets` above 0, and a 300 px `text-overflow: ellipsis` span with long text
+is not listed. Run the same page with `--sweep 767,768` and a `@media` rule that
+widens the strip below 768: the cell holds a `sweep` entry per width, and the one
+that clips counts in `overflow`. Put `$28.00` in two blocks 100 px apart:
+`copy.repeatedFigures: 1` and `copy.adjacentRepeats: 1`; move one copy 3000 px
+down and `adjacentRepeats` is 0. A page 3000 px tall at 1280 shows
+`layout.screens: 3.8` (3000 / 800, one decimal), and each `h2` appears in
+`layout.sections` with its height in screens.
 
 Add an open `dialog` 300 px wide holding a 500 px non-table child: at 375 the
 cell shows it in `overflow.inner` with `dialog: true`, and a `table` inside a

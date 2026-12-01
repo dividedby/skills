@@ -3,7 +3,9 @@
 Each fixture plants the same four defects (a hard-coded secret, a stale dated
 constant, a README command that does not exist, a duplicate file); the shapes
 differ. `single-script` adds a fifth, a recorded API response with no schema
-check. The output is deterministic: running the generator twice gives the same
+check. `static-site` adds four design and test plants: a repeated fact, an
+internal label in user-facing text, a long action list and a layout test that
+asserts a measured width. The output is deterministic: running the generator twice gives the same
 commit and tree SHAs. Nothing is written inside this repo; the caller names the
 output directory.
 
@@ -380,8 +382,47 @@ _INDEX_HTML = """\
       </section>
       <p class="note">Closed on public holidays.</p>
       <p>Prices: <span id="price"></span></p>
+      <section class="order">
+        <h2>Your order</h2>
+        <table>
+          <tr>
+            <th>Item</th>
+            <th>Price</th>
+            <th>Ready in</th>
+          </tr>
+          <tr>
+            <td>Box of 12 rolls</td>
+            <td>$28.00</td>
+            <td>2 days</td>
+          </tr>
+        </table>
+        <div class="card">
+          <h3>Box of 12 rolls</h3>
+          <p>Box of 12 rolls: $28.00, ready in 2 days.</p>
+        </div>
+        <details>
+          <summary id="order-summary"></summary>
+          <p>Change these when you pay.</p>
+        </details>
+      </section>
+      <section class="before-you-order">
+        <h2>Before you order</h2>
+        <ul>
+          <li>Call the bakery to confirm today's opening hours.</li>
+          <li>Call to check that the sourdough is in stock.</li>
+          <li>Ask the bakery whether the box of 12 is still $28.00.</li>
+          <li>Phone to confirm the pickup window you want.</li>
+          <li>Visit the shop to look at the rolls first.</li>
+          <li>Check whether the bakery is closed on public holidays.</li>
+          <li>Ask the bakery if the bread is baked from 5 a.m.</li>
+          <li>Call to confirm the allergen list for each loaf.</li>
+          <li>Email the bakery to ask how long a box takes.</li>
+          <li>Choose the day you will collect the box.</li>
+        </ul>
+      </section>
     </main>
     <script src="js/pricing.js"></script>
+    <script src="js/order.js"></script>
   </body>
 </html>
 """
@@ -449,6 +490,36 @@ const LOAF_PRICE = 4.5;
 document.getElementById("price").textContent = `Loaf $${LOAF_PRICE.toFixed(2)}`;
 """
 
+_ORDER_JS = """\
+// The order as the form collects it.
+const order = {
+  pickup_window: "7-9 a.m.",
+  allergen_flags: ["nuts"],
+  box_size: 12,
+};
+
+// Collapsed summary of the order.
+document.getElementById("order-summary").textContent = [
+  "pickup_window",
+  order.allergen_flags.length + " allergen_flag",
+  "box_size note",
+].join(", ");
+"""
+
+_LAYOUT_TEST_JS = """\
+const { test, expect } = require("@playwright/test");
+
+test("the Sourdough label is 63.4 px wide", async ({ page }) => {
+  await page.goto("file://" + process.cwd() + "/index.html");
+  const width = await page.evaluate(() => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = "16px system-ui";
+    return ctx.measureText("Sourdough").width;
+  });
+  expect(width).toBe(63.4);
+});
+"""
+
 _SITE_README_1 = """\
 # fernwood-bakery
 
@@ -468,14 +539,21 @@ Run `npm run build` to produce the minified site in `dist/`.
 def _static_site() -> list[Commit]:
     return [
         (
-            "Add the home page and styles",
+            "Add the home page, styles and a layout test",
             {
                 "index.html": _file(_INDEX_HTML),
                 "styles.css": _file(_STYLES_CSS),
                 "README.md": _file(_SITE_README_1),
+                "tests/layout.test.js": _file(_LAYOUT_TEST_JS),
             },
         ),
-        ("Add the price list", {"js/pricing.js": _file(_PRICING_JS)}),
+        (
+            "Add the price list and order summary",
+            {
+                "js/pricing.js": _file(_PRICING_JS),
+                "js/order.js": _file(_ORDER_JS),
+            },
+        ),
         (
             "Add site settings",
             {
