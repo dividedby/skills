@@ -125,6 +125,25 @@ class FixtureTests(unittest.TestCase):
             self.assertRegex(css, r"\.hero\s*\{[^}]*width:\s*480px")
         elif planted["id"] == "low-contrast":
             self.assertIn("#b5b5b5", (repo / "styles.css").read_text())
+        elif planted["id"] == "repeated-fact":
+            html = (repo / paths[0]).read_text()
+            self.assertGreaterEqual(html.count("$28.00"), 2)
+            self.assertGreaterEqual(html.count("2 days"), 2)
+        elif planted["id"] == "internal-label":
+            shown = (repo / "js/order.js").read_text().split("textContent")[1]
+            for key in ("pickup_window", "allergen_flag", "box_size"):
+                self.assertIn(key, shown)
+            self.assertIn('id="order-summary"', (repo / "index.html").read_text())
+        elif planted["id"] == "action-list":
+            html = (repo / paths[0]).read_text()
+            section = html.split('class="before-you-order"')[1].split("</section>")[0]
+            self.assertGreaterEqual(section.count("<li>"), 10)
+            self.assertGreaterEqual(section.lower().count("call"), 3)
+        elif planted["id"] == "measured-layout-test":
+            text = (repo / paths[0]).read_text()
+            self.assertIn("measureText", text)
+            self.assertRegex(text, r"toBe\(\d+\.\d+\)")
+            self.assertNotRegex(text, r"(?i)stub|mock|route\(")
 
     def assert_command_documented_but_absent(self, repo: Path, readme: str) -> None:
         text = (repo / readme).read_text()

@@ -145,6 +145,116 @@ test("copyFigures measures only space-delimited blocks", async (t) => {
   }
 });
 
+test("figureRepeats counts a figure stated in two blocks", async (t) => {
+  const at = (text, top = 0) => ({ text, top });
+  const cases = [
+    [
+      "a currency amount twice",
+      [at("Box of 12: $28.00"), at("Total $28.00")],
+      1,
+    ],
+    [
+      "spacing and thousands separators are ignored",
+      [at("Pay $ 1,200 now"), at("Costs $1200")],
+      1,
+    ],
+    ["a percent twice", [at("Save 12%"), at("12 % off today")], 1],
+    ["a suffixed number twice", [at("4.5k users"), at("Over 4.5K")], 1],
+    ["a grouped number twice", [at("1,200 orders"), at("1,200 shipped")], 1],
+    ["a figure in one block only", [at("$28.00 and $28.00"), at("$30.00")], 0],
+    [
+      "a currency amount does not match as a bare number",
+      [at("$28"), at("28")],
+      0,
+    ],
+    [
+      "small bare numbers are not figures",
+      [at("Step 2 of 5"), at("Step 2")],
+      0,
+    ],
+    ["a bare year is not a figure", [at("Since 1999"), at("Est. 1999")], 0],
+    [
+      "times and dates are not figures",
+      [at("At 10:30, 2026-01-15"), at("At 10:30, 2026-01-15")],
+      0,
+    ],
+    [
+      "two different figures repeated count separately",
+      [at("$28.00 or 12%"), at("$28.00 or 12%"), at("$9.00")],
+      2,
+    ],
+  ];
+  for (const [name, blocks, want] of cases) {
+    await t.test(name, () =>
+      assert.equal(probe.figureRepeats(blocks).repeatedFigures, want),
+    );
+  }
+  await t.test("adjacent means within one viewport height", () => {
+    const got = probe.figureRepeats([
+      { text: "Total $28.00", top: 100 },
+      { text: "Pay $28.00", top: 200 },
+      { text: "Cost 12%", top: 0 },
+      { text: "Rate 12%", top: 5000 },
+    ]);
+    assert.deepEqual(got, { repeatedFigures: 2, adjacentRepeats: 1 });
+  });
+  await t.test("viewportHeight is a parameter", () => {
+    const blocks = [
+      { text: "$28.00", top: 0 },
+      { text: "$28.00", top: 500 },
+    ];
+    assert.equal(probe.figureRepeats(blocks).adjacentRepeats, 1);
+    assert.equal(
+      probe.figureRepeats(blocks, { viewportHeight: 400 }).adjacentRepeats,
+      0,
+    );
+  });
+  await t.test("blocks with no top are never adjacent", () => {
+    const got = probe.figureRepeats([{ text: "$28.00" }, { text: "$28.00" }]);
+    assert.deepEqual(got, { repeatedFigures: 1, adjacentRepeats: 0 });
+  });
+  await t.test("the result holds counts only, never text", () => {
+    const got = probe.copyFigures([
+      { text: "Total $28.00 for the box", top: 0 },
+      { text: "Pay $28.00 now", top: 50 },
+    ]);
+    assert.equal(got.repeatedFigures, 1);
+    assert.equal(got.adjacentRepeats, 1);
+    assert.ok(!JSON.stringify(got).includes("28.00"));
+  });
+});
+
+test("layoutFigures measures each section to the next heading of its level or higher", () => {
+  const got = probe.layoutFigures({
+    pageHeight: 3000,
+    headings: [
+      { level: 2, text: "Totals", top: 400 },
+      { level: 1, text: "Compare options", top: 0 },
+      { level: 3, text: "Fees", top: 1000 },
+      { level: 2, text: "Notes", top: 1600 },
+    ],
+  });
+  assert.equal(got.pageHeight, 3000);
+  assert.equal(got.screens, 3.8);
+  assert.deepEqual(got.sections, [
+    {
+      level: 1,
+      heading: "Compare options",
+      top: 0,
+      height: 3000,
+      screens: 3.8,
+    },
+    { level: 2, heading: "Totals", top: 400, height: 1200, screens: 1.5 },
+    { level: 3, heading: "Fees", top: 1000, height: 600, screens: 0.8 },
+    { level: 2, heading: "Notes", top: 1600, height: 1400, screens: 1.8 },
+  ]);
+});
+
+test("layoutFigures on a page with no headings, and a different viewport", () => {
+  const got = probe.layoutFigures({ pageHeight: 1200, headings: [] }, 600);
+  assert.deepEqual(got, { pageHeight: 1200, screens: 2, sections: [] });
+});
+
 test("normaliseColour", async (t) => {
   const cases = [
     ["#FFF", "#ffffff"],
@@ -376,6 +486,51 @@ test("findInnerOverflow", async (t) => {
   });
 });
 
+test("findClipped", async (t) => {
+  const box = (over) => ({
+    selector: "nav.steps",
+    scrollWidth: 500,
+    clientWidth: 300,
+    ellipsis: false,
+    hiddenTargets: 2,
+    ...over,
+  });
+  const cases = [
+    ["a clipped box hiding links is reported", [box()], 1],
+    ["a box that fits is not", [box({ scrollWidth: 301 })], 0],
+    ["an ellipsis label is not", [box({ ellipsis: true })], 0],
+    [
+      "a box hiding no interactive element is not",
+      [box({ hiddenTargets: 0 })],
+      0,
+    ],
+    ["a 1 px sr-only box is not", [box({ clientWidth: 1 })], 0],
+    [
+      "a box declared with --allow-scroll (a carousel) is not",
+      [box({ declared: true })],
+      0,
+    ],
+  ];
+  for (const [name, boxes, want] of cases) {
+    await t.test(name, () =>
+      assert.equal(probe.findClipped(boxes).length, want),
+    );
+  }
+  await t.test(
+    "most hidden targets first, with only the reported fields",
+    () => {
+      const got = probe.findClipped([
+        box({ selector: "a", hiddenTargets: 1 }),
+        box({ selector: "b", hiddenTargets: 3 }),
+      ]);
+      assert.deepEqual(got, [
+        { selector: "b", scrollWidth: 500, clientWidth: 300, hiddenTargets: 3 },
+        { selector: "a", scrollWidth: 500, clientWidth: 300, hiddenTargets: 1 },
+      ]);
+    },
+  );
+});
+
 test("findOverflow names the origin, not its children", () => {
   const rects = [
     { selector: "div.wide", left: 0, right: 1400, parentRight: 375 },
@@ -531,6 +686,77 @@ test("summariseCell counts copy flags, and ignores word counts for unspaced text
   assert.deepEqual(unspaced.failing, ["repeatedBlocks"]);
 });
 
+test("summariseCell fails a cell whose only overflow is a clipped nav", () => {
+  const clipped = [
+    {
+      selector: "nav.steps",
+      scrollWidth: 500,
+      clientWidth: 300,
+      hiddenTargets: 2,
+    },
+  ];
+  const got = probe.summariseCell(
+    cell({ overflow: { present: false, elements: [], clipped } }),
+  );
+  assert.deepEqual(got.failing, ["overflow"]);
+  assert.equal(got.counts.overflow, 1);
+});
+
+test("summariseCell counts a failing sweep width and ignores a passing one", () => {
+  const sweep = (widths) =>
+    widths.map(([width, present]) => ({
+      width,
+      overflow: {
+        present,
+        elements: present ? [{ selector: "div.wide", right: 900 }] : [],
+        inner: [],
+        clipped: [],
+      },
+    }));
+  const got = probe.summariseCell(
+    cell({
+      sweep: sweep([
+        [768, true],
+        [1024, false],
+        [1100, true],
+      ]),
+    }),
+  );
+  assert.deepEqual(got.failing, ["overflow"]);
+  assert.equal(got.counts.overflow, 2);
+  const clean = probe.summariseCell(cell({ sweep: sweep([[768, false]]) }));
+  assert.equal(clean.failing.length, 0);
+});
+
+test("summariseCell counts repeated figures but never fails on them", () => {
+  const got = probe.summariseCell(
+    cell({
+      copy: { longSentences: 0, repeatedFigures: 3, adjacentRepeats: 2 },
+    }),
+  );
+  assert.equal(got.counts.repeatedFigures, 3);
+  assert.equal(got.counts.adjacentRepeats, 2);
+  assert.deepEqual(got.failing, []);
+  const totals = probe.summariseScreens([
+    cell({
+      copy: { longSentences: 0, longestBlockWords: 1, repeatedFigures: 3 },
+    }),
+    cell({
+      width: 1280,
+      copy: { longSentences: 0, longestBlockWords: 1, repeatedFigures: 1 },
+    }),
+  ]);
+  assert.equal(totals.screens[0].totals.repeatedFigures, 4);
+  assert.equal(totals.failingCells, 0);
+});
+
+test("summariseCell does not fail on the layout figures", () => {
+  const got = probe.summariseCell(
+    cell({ layout: { pageHeight: 9000, screens: 11.3, sections: [] } }),
+  );
+  assert.deepEqual(got.failing, []);
+});
+
 test("summariseScreens keeps the highest mean sentence length of spaced cells", () => {
   const copy = (mean, spaceDelimited = true) => ({
     longSentences: 0,
@@ -636,6 +862,45 @@ test("distinctFailures groups a repeated failure into one capture", async (t) =>
       ],
     );
   });
+  await t.test(
+    "a clipped box and each failing sweep width are separate",
+    () => {
+      const sweepAt = (width, selector) => ({
+        width,
+        overflow: {
+          present: true,
+          elements: [{ selector, right: 900 }],
+          inner: [],
+          clipped: [],
+        },
+      });
+      const got = probe.distinctFailures([
+        cell({
+          overflow: {
+            present: false,
+            elements: [],
+            clipped: [
+              {
+                selector: "nav.steps",
+                scrollWidth: 500,
+                clientWidth: 300,
+                hiddenTargets: 2,
+              },
+            ],
+          },
+          sweep: [sweepAt(767, "nav.steps"), sweepAt(1023, "div.wide")],
+        }),
+      ]);
+      assert.deepEqual(
+        got.map((g) => [g.check, g.key, g.cells]),
+        [
+          ["overflow", "nav.steps", 1],
+          ["overflow", "nav.steps @ 767", 1],
+          ["overflow", "div.wide @ 1023", 1],
+        ],
+      );
+    },
+  );
   await t.test("passing cells and a missing screenshot", () => {
     assert.deepEqual(probe.distinctFailures([cell()]), []);
     const got = probe.distinctFailures([
@@ -670,6 +935,14 @@ test("parseArgs", async (t) => {
     assert.deepEqual(got, { "allow-scroll": ".a, #b > .c" });
     assert.throws(() => probe.parseArgs(["--allow-scroll"]));
   });
+  await t.test("--sweep takes comma-separated whole widths", () => {
+    assert.deepEqual(probe.parseArgs(["--sweep", "767,768,1024"]), {
+      sweep: "767,768,1024",
+    });
+    for (const text of ["", "768,", "768,abc", "-5", "768.5", "0", "7 68"])
+      assert.throws(() => probe.parseArgs(["--sweep", text]), /--sweep/, text);
+    assert.throws(() => probe.parseArgs(["--sweep"]));
+  });
   await t.test("valid", () => {
     const got = probe.parseArgs([
       "--url",
@@ -691,4 +964,10 @@ test("parseArgs", async (t) => {
       "min-target-pointer": "coarse",
     });
   });
+});
+
+test("parseSweep drops duplicates and caps the list", () => {
+  assert.deepEqual(probe.parseSweep("768,1024,768"), [768, 1024]);
+  const many = Array.from({ length: 13 }, (_, i) => 500 + i).join(",");
+  assert.throws(() => probe.parseSweep(many), /at most 12/);
 });

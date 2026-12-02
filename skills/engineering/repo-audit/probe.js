@@ -98,15 +98,88 @@ function blockFlags(blocks, { longAt = 60, minRepeat = 8 } = {}) {
   };
 }
 
+// Figures a user reads as facts: a currency amount, a percent, a number with a
+// thousands separator, a number of 3+ digits, or a number with a k/M suffix.
+// Deliberately narrow: small bare numbers (list counters, "2 days") and units
+// are left out, so a match is worth a look. Times and dates are blanked first,
+// and a bare year (1900 to 2100) is not a figure. Alternation order matters: a
+// currency amount is taken whole before its digits can match as a number.
+const FIGURE =
+  /(?<![\d.,])(?:[$€£¥]\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?%|\d+(?:\.\d+)?\s?[kKmM]\b|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{3,}(?:\.\d+)?)/g;
+const TIME_OR_DATE =
+  /\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/g;
+
+function extractFigures(text) {
+  const out = new Set();
+  for (const m of text.replace(TIME_OR_DATE, " ").matchAll(FIGURE)) {
+    const fig = m[0].replace(/[\s,]/g, "").toLowerCase();
+    if (/^(19\d\d|20\d\d|2100)$/.test(fig)) continue;
+    out.add(fig);
+  }
+  return out;
+}
+
+// blocks: [{text, top}]; top is the block's document y in px. A figure counts
+// as repeated when it appears in 2 or more distinct blocks. `adjacentRepeats`
+// counts the repeated figures with two copies less than a viewport apart: at
+// phone width a side-by-side layout stacks them back to back. Only counts come
+// out: block text and figures are compared, never stored.
+function figureRepeats(blocks, { viewportHeight = 800 } = {}) {
+  const tops = new Map();
+  for (const b of blocks) {
+    for (const fig of extractFigures(b.text)) {
+      const list = tops.get(fig) ?? [];
+      list.push(typeof b.top === "number" ? b.top : null);
+      tops.set(fig, list);
+    }
+  }
+  let repeatedFigures = 0;
+  let adjacentRepeats = 0;
+  for (const list of tops.values()) {
+    if (list.length < 2) continue;
+    repeatedFigures++;
+    const ys = list.filter((y) => y !== null).sort((a, b) => a - b);
+    if (ys.some((y, i) => i > 0 && y - ys[i - 1] < viewportHeight))
+      adjacentRepeats++;
+  }
+  return { repeatedFigures, adjacentRepeats };
+}
+
 // A cell's `copy` record. Word and sentence figures cover only the blocks in a
 // space-delimited script, so a mixed-script screen is measured on its spaced
-// text; `spaceDelimited` still describes the whole screen.
+// text; `spaceDelimited` still describes the whole screen. Figures are not
+// language-bound, so repeats are measured on every block.
 function copyFigures(blocks) {
   const spaced = blocks.filter((b) => isSpaceDelimited(b.text));
   return {
     ...copyMetrics(spaced.map((b) => b.text)),
     ...blockFlags(spaced),
     spaceDelimited: blockFlags(blocks).spaceDelimited,
+    ...figureRepeats(blocks),
+  };
+}
+
+// {pageHeight, headings: [{level, text, top}]} from the page. Each heading's
+// section runs to the next heading of the same or a higher level (or the page
+// end). Heights are in `screens` of the probe's viewport, so a section over one
+// screen tall between two related ones is visible in the cell. Never fails a
+// cell: whether the length or order is wrong is the design lens's call.
+function layoutFigures({ pageHeight, headings }, viewportHeight = 800) {
+  const sorted = [...headings].sort((a, b) => a.top - b.top);
+  return {
+    pageHeight,
+    screens: round1(pageHeight / viewportHeight),
+    sections: sorted.map((h, i) => {
+      const next = sorted.slice(i + 1).find((n) => n.level <= h.level);
+      const height = Math.max(0, (next ? next.top : pageHeight) - h.top);
+      return {
+        level: h.level,
+        heading: h.text,
+        top: Math.round(h.top),
+        height: Math.round(height),
+        screens: round1(height / viewportHeight),
+      };
+    }),
   };
 }
 
@@ -257,6 +330,35 @@ function findInnerOverflow(boxes) {
   return splitInnerOverflow(boxes).inner;
 }
 
+// boxes: [{selector, scrollWidth, clientWidth, ellipsis, hiddenTargets}] from
+// elements whose overflow-x is hidden or clip and whose content is wider than
+// the box. Page-level overflow skips clipped elements and `inner` covers only
+// scrollers, so a nav strip that silently cuts off its last link is reported
+// here. A box counts only when it hides an interactive element (an ellipsised
+// label and a 1 px sr-only box hide nothing the user needs). Most hidden first.
+function findClipped(boxes) {
+  return boxes
+    .filter(
+      (b) =>
+        b.clientWidth > 1 &&
+        b.scrollWidth > b.clientWidth + 1 &&
+        !b.ellipsis &&
+        !b.declared &&
+        b.hiddenTargets > 0,
+    )
+    .sort(
+      (a, b) =>
+        b.hiddenTargets - a.hiddenTargets ||
+        b.scrollWidth - b.clientWidth - (a.scrollWidth - a.clientWidth),
+    )
+    .map(({ selector, scrollWidth, clientWidth, hiddenTargets }) => ({
+      selector,
+      scrollWidth,
+      clientWidth,
+      hiddenTargets,
+    }));
+}
+
 // rects: [{selector, left, right, parentRight}]. Reports an element only when
 // its parent fits, so the origin of the overflow is named, not its children.
 function findOverflow(rects, viewportWidth, scrollWidth = null) {
@@ -321,6 +423,50 @@ function stripQuery(text) {
   );
 }
 
+// The raw overflow collection of one width, as the cell's `overflow` record
+// (lists uncapped; the caller caps them).
+function overflowRecord(raw) {
+  const split = splitInnerOverflow(raw.innerBoxes);
+  return {
+    ...findOverflow(raw.rects, raw.clientWidth, raw.scrollWidth),
+    inner: split.inner,
+    allowed: split.allowed,
+    clipped: findClipped(raw.clippedBoxes ?? []),
+  };
+}
+
+// Failures an overflow record counts: the page scrolling sideways, plus boxes
+// that overflow inside themselves or clip an interactive element (a cell from
+// before `inner` and `clipped` existed has none).
+function overflowCount(o) {
+  return (
+    (o.present ? Math.max(o.elements.length, 1) : 0) +
+    (o.inner?.length ?? 0) +
+    (o.clipped?.length ?? 0)
+  );
+}
+
+// First offending selector of an overflow record, page first.
+function overflowKeys(o) {
+  return [
+    o.present ? (o.elements[0]?.selector ?? "page") : null,
+    o.inner?.[0]?.selector ?? null,
+    o.clipped?.[0]?.selector ?? null,
+  ].filter((k) => k !== null);
+}
+
+// sweep: [{width, overflow}] from a cell run with --sweep. One entry per sweep
+// width that fails, with its overflow count and a signature "selector @ width".
+function sweepFailures(sweep = []) {
+  return sweep
+    .map(({ width, overflow }) => ({
+      width,
+      count: overflowCount(overflow),
+      key: (overflowKeys(overflow)[0] ?? "page") + " @ " + width,
+    }))
+    .filter((f) => f.count > 0);
+}
+
 const capList = (list, truncated, key) => {
   if (list.length > CAP) truncated.push(key);
   return list.slice(0, CAP);
@@ -332,11 +478,10 @@ function summariseCell(cell) {
   const spaced = cell.copy.spaceDelimited !== false;
   const counts = {
     axe: cell.axe.length,
-    // The page scrolling sideways, plus boxes that overflow inside themselves
-    // (a cell from before `inner` existed has none).
+    // This width, plus every --sweep width that fails.
     overflow:
-      (cell.overflow.present ? Math.max(cell.overflow.elements.length, 1) : 0) +
-      (cell.overflow.inner?.length ?? 0),
+      overflowCount(cell.overflow) +
+      sweepFailures(cell.sweep).reduce((n, f) => n + f.count, 0),
     smallTargets: cell.targets.small.length,
     belowRepoMin: cell.targets.belowRepoMin.length,
     console: cell.console.length,
@@ -346,11 +491,19 @@ function summariseCell(cell) {
       ? (cell.copy.longUnstructuredBlocks ?? 0)
       : 0,
     repeatedBlocks: cell.copy.repeatedBlocks ?? 0,
+    repeatedFigures: cell.copy.repeatedFigures ?? 0,
+    adjacentRepeats: cell.copy.adjacentRepeats ?? 0,
   };
-  // The probe cannot know the main path, so long unstructured blocks are
-  // counted but never fail a cell; the design lens flags them on primary flows.
+  // The probe cannot know the main path or which repeat is a deliberate
+  // summary, so these are counted but never fail a cell; the design lens judges
+  // them on primary flows.
+  const counted = new Set([
+    "longUnstructuredBlocks",
+    "repeatedFigures",
+    "adjacentRepeats",
+  ]);
   const failing = Object.entries(counts)
-    .filter(([k, n]) => n > 0 && k !== "longUnstructuredBlocks")
+    .filter(([k, n]) => n > 0 && !counted.has(k))
     .map(([k]) => k);
   return {
     screen: cell.screen,
@@ -409,7 +562,8 @@ function summariseScreens(cells) {
 // and the first cell that showed it (the first captured one, when any was),
 // which gets the capture. Signature: the
 // check name, plus the rule id for axe and the first offending selector for
-// overflow (page and inner are separate). Biggest groups first.
+// overflow (page, inner, clipped and each failing --sweep width are separate).
+// Biggest groups first.
 function distinctFailures(cells) {
   const firstOf = (c) => ({
     screen: c.screen,
@@ -425,12 +579,9 @@ function distinctFailures(cells) {
       if (check === "axe") {
         for (const v of cell.axe) keys.set("axe\0" + v.rule, [check, v.rule]);
       } else if (check === "overflow") {
-        const page = cell.overflow.present
-          ? (cell.overflow.elements[0]?.selector ?? "page")
-          : null;
-        const inner = cell.overflow.inner?.[0]?.selector ?? null;
-        for (const key of [page, inner])
-          if (key !== null) keys.set("overflow\0" + key, [check, key]);
+        const swept = sweepFailures(cell.sweep).map((f) => f.key);
+        for (const key of [...overflowKeys(cell.overflow), ...swept])
+          keys.set("overflow\0" + key, [check, key]);
       } else {
         keys.set(check, [check, check]);
       }
@@ -453,7 +604,7 @@ function distinctFailures(cells) {
 
 // ---------- page code (runs in the browser; collects raw data only) ----------
 
-function pageCollect(allowScroll) {
+function pageCollect({ allowScroll, overflowOnly }) {
   const visible = (el) =>
     el.checkVisibility
       ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
@@ -490,55 +641,8 @@ function pageCollect(allowScroll) {
       visible(e),
   );
   const vw = document.documentElement.clientWidth;
-
-  // visible text, grouped by nearest block ancestor
-  const blocks = new Map();
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const t = n.nodeValue.replace(/\s+/g, " ").trim();
-    const p = n.parentElement;
-    if (
-      !t ||
-      !p ||
-      /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName) ||
-      !visible(p)
-    )
-      continue;
-    let b = p;
-    while (
-      b !== document.body &&
-      /^(inline|contents)$/.test(getComputedStyle(b).display)
-    )
-      b = b.parentElement;
-    blocks.set(b, ((blocks.get(b) ?? "") + " " + t).trim());
-  }
-  // A block is structured when a heading, list item or disclosure holds it.
-  const structuredSel =
-    "h1,h2,h3,h4,h5,h6,[role=heading],li,dd,dt,[role=listitem],details,summary";
-
   const targetSel =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=switch],[tabindex]:not([tabindex="-1"])';
-  const targets = [];
-  for (const el of document.querySelectorAll(targetSel)) {
-    const r = el.getBoundingClientRect();
-    if (!visible(el) || !r.width || !r.height) continue;
-    // A wrapping or `for=` label is part of the hit area.
-    const lr = el.labels?.[0]?.getBoundingClientRect();
-    const own = (el.textContent ?? "").trim();
-    const parentText = (el.parentElement?.textContent ?? "").trim();
-    targets.push({
-      selector: sel(el),
-      w: Math.round(r.width * 10) / 10,
-      h: Math.round(r.height * 10) / 10,
-      labelW: lr ? Math.round(lr.width * 10) / 10 : 0,
-      labelH: lr ? Math.round(lr.height * 10) / 10 : 0,
-      disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
-      inline:
-        el.tagName === "A" &&
-        getComputedStyle(el).display === "inline" &&
-        parentText.length > own.length + 10,
-    });
-  }
 
   const clipped = (el) => {
     for (
@@ -585,6 +689,90 @@ function pageCollect(allowScroll) {
       dialog: isDialog,
       wrapsTable: !!el.querySelector("table,pre"),
       declared: !!allowScroll && el.matches(allowScroll),
+    });
+  }
+
+  // Boxes that clip sideways (overflow-x hidden or clip) while their content is
+  // wider: the page-level check skips clipped elements and the scroller check
+  // skips these, so a nav that cuts off its last link shows up in neither.
+  // hiddenTargets counts the interactive descendants that stick out past a side.
+  const clippedBoxes = [];
+  for (const el of all) {
+    if (el.scrollWidth <= el.clientWidth + 1) continue;
+    const cs = getComputedStyle(el);
+    if (!/^(hidden|clip)$/.test(cs.overflowX)) continue;
+    const box = el.getBoundingClientRect();
+    let hiddenTargets = 0;
+    for (const t of el.querySelectorAll(targetSel)) {
+      const r = t.getBoundingClientRect();
+      if (!visible(t) || !r.width || !r.height) continue;
+      if (r.right > box.right + 1 || r.left < box.left - 1) hiddenTargets++;
+    }
+    clippedBoxes.push({
+      selector: sel(el),
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      ellipsis: cs.textOverflow === "ellipsis",
+      hiddenTargets,
+      declared: !!allowScroll && el.matches(allowScroll),
+    });
+  }
+
+  // A --sweep width needs the overflow figures only.
+  if (overflowOnly) {
+    return {
+      rects,
+      innerBoxes,
+      clippedBoxes,
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: vw,
+    };
+  }
+
+  // visible text, grouped by nearest block ancestor
+  const blocks = new Map();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = n.nodeValue.replace(/\s+/g, " ").trim();
+    const p = n.parentElement;
+    if (
+      !t ||
+      !p ||
+      /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName) ||
+      !visible(p)
+    )
+      continue;
+    let b = p;
+    while (
+      b !== document.body &&
+      /^(inline|contents)$/.test(getComputedStyle(b).display)
+    )
+      b = b.parentElement;
+    blocks.set(b, ((blocks.get(b) ?? "") + " " + t).trim());
+  }
+  // A block is structured when a heading, list item or disclosure holds it.
+  const structuredSel =
+    "h1,h2,h3,h4,h5,h6,[role=heading],li,dd,dt,[role=listitem],details,summary";
+
+  const targets = [];
+  for (const el of document.querySelectorAll(targetSel)) {
+    const r = el.getBoundingClientRect();
+    if (!visible(el) || !r.width || !r.height) continue;
+    // A wrapping or `for=` label is part of the hit area.
+    const lr = el.labels?.[0]?.getBoundingClientRect();
+    const own = (el.textContent ?? "").trim();
+    const parentText = (el.parentElement?.textContent ?? "").trim();
+    targets.push({
+      selector: sel(el),
+      w: Math.round(r.width * 10) / 10,
+      h: Math.round(r.height * 10) / 10,
+      labelW: lr ? Math.round(lr.width * 10) / 10 : 0,
+      labelH: lr ? Math.round(lr.height * 10) / 10 : 0,
+      disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
+      inline:
+        el.tagName === "A" &&
+        getComputedStyle(el).display === "inline" &&
+        parentText.length > own.length + 10,
     });
   }
 
@@ -667,14 +855,33 @@ function pageCollect(allowScroll) {
     return true;
   }).length;
 
+  // Visible h1 to h3, for the section lengths. Text is a UI label, trimmed.
+  const headings = [
+    ...document.querySelectorAll(
+      "h1,h2,h3,[role=heading][aria-level='1'],[role=heading][aria-level='2'],[role=heading][aria-level='3']",
+    ),
+  ]
+    .filter((el) => visible(el) && el.getBoundingClientRect().height)
+    .map((el) => ({
+      level: Number(
+        el.getAttribute("aria-level") ?? el.tagName.replace(/\D/g, ""),
+      ),
+      text: (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80),
+      top: el.getBoundingClientRect().top + window.scrollY,
+    }));
+
   return {
     blocks: [...blocks].map(([el, text]) => ({
       text,
       structured: !!el.closest(structuredSel),
+      top: Math.round(el.getBoundingClientRect().top + window.scrollY),
     })),
     targets,
     rects,
     innerBoxes,
+    clippedBoxes,
+    headings,
+    pageHeight: document.documentElement.scrollHeight,
     colours,
     declared,
     focusable,
@@ -772,7 +979,21 @@ const FLAGS = {
   "allow-scroll": "string",
   pointer: "string",
   keyboard: "number",
+  sweep: "string",
 };
+
+// "768,1023" -> [768, 1023]: the extra widths a cell's overflow is measured at.
+// Up to 12, positive whole CSS px, duplicates dropped.
+function parseSweep(text) {
+  const parts = String(text).split(",");
+  if (!parts.every((p) => /^[1-9]\d*$/.test(p)))
+    throw new Error(
+      "--sweep is comma-separated whole CSS px, e.g. 767,768,1024",
+    );
+  const widths = [...new Set(parts.map(Number))];
+  if (widths.length > 12) throw new Error("--sweep takes at most 12 widths");
+  return widths;
+}
 
 // Rejects unknown flags, flags with no value and non-numeric numbers, so a
 // typo fails loudly instead of silently probing with a default.
@@ -788,6 +1009,7 @@ function parseArgs(argv) {
       throw new Error(flag + " needs a value");
     if (FLAGS[name] === "number" && !/^\d+(\.\d+)?$/.test(value))
       throw new Error(flag + " is a number");
+    if (name === "sweep") parseSweep(value);
     out[name] = value;
   }
   return out;
@@ -814,6 +1036,9 @@ async function runCell(args, tools) {
   const minTarget = args["min-target"] ? Number(args["min-target"]) : null;
   const delay = args["delay-ms"] ? Number(args["delay-ms"]) : 0;
   const pointer = args.pointer ?? "fine";
+  const sweepWidths = args.sweep
+    ? parseSweep(args.sweep).filter((w) => w !== width)
+    : [];
   const browser = await tools.playwright.chromium.launch();
   try {
     const context = await browser.newContext({
@@ -896,7 +1121,7 @@ async function runCell(args, tools) {
         .catch(() => {
           throw new Error("--allow-scroll is a CSS selector list");
         });
-    const raw = await page.evaluate(pageCollect, allowScroll);
+    const raw = await page.evaluate(pageCollect, { allowScroll });
     const truncated = [];
     if (args.screenshot)
       await page.screenshot({ path: args.screenshot, fullPage: true });
@@ -909,11 +1134,14 @@ async function runCell(args, tools) {
       selector: v.nodes[0]?.target.flat().join(" ") ?? "",
       count: v.nodes.length,
     }));
-    const overflow = findOverflow(raw.rects, raw.clientWidth, raw.scrollWidth);
-    overflow.elements = capList(overflow.elements, truncated, "overflow");
-    const split = splitInnerOverflow(raw.innerBoxes);
-    overflow.inner = capList(split.inner, truncated, "overflow.inner");
-    overflow.allowed = capList(split.allowed, truncated, "overflow.allowed");
+    const record = overflowRecord(raw);
+    const overflow = {
+      ...record,
+      elements: capList(record.elements, truncated, "overflow"),
+      inner: capList(record.inner, truncated, "overflow.inner"),
+      allowed: capList(record.allowed, truncated, "overflow.allowed"),
+      clipped: capList(record.clipped, truncated, "overflow.clipped"),
+    };
     const targets = filterTargets(raw.targets, {
       min: 24,
       repoMin: minTarget,
@@ -943,12 +1171,39 @@ async function runCell(args, tools) {
       console: capList(consoleErrors, truncated, "console"),
       failedRequests: capList(failed, truncated, "failedRequests"),
       copy: copyFigures(raw.blocks),
+      layout: layoutFigures(raw),
       colours,
       screenshot: args.screenshot ?? null,
       truncated,
     };
+    cell.layout.sections = capList(
+      cell.layout.sections,
+      truncated,
+      "layout.sections",
+    );
     if (notes.length) cell.notes = notes;
     if (keyboard) cell.keyboard = keyboard;
+    // Last, because it resizes the page: the screenshot and keyboard pass above
+    // belong to --width.
+    if (sweepWidths.length) {
+      cell.sweep = [];
+      for (const w of sweepWidths) {
+        await page.setViewportSize({ width: w, height: 800 });
+        await page.waitForTimeout(150);
+        const r = overflowRecord(
+          await page.evaluate(pageCollect, { allowScroll, overflowOnly: true }),
+        );
+        cell.sweep.push({
+          width: w,
+          overflow: {
+            present: r.present,
+            elements: capList(r.elements, truncated, `sweep.${w}.elements`),
+            inner: capList(r.inner, truncated, `sweep.${w}.inner`),
+            clipped: capList(r.clipped, truncated, `sweep.${w}.clipped`),
+          },
+        });
+      }
+    }
     return cell;
   } finally {
     await browser.close();
@@ -1058,6 +1313,12 @@ module.exports = {
   findOverflow,
   splitInnerOverflow,
   findInnerOverflow,
+  findClipped,
+  overflowRecord,
+  sweepFailures,
+  parseSweep,
+  figureRepeats,
+  layoutFigures,
   detectTrap,
   parseArgs,
   tabOrderJumps,

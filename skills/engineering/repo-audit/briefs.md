@@ -158,6 +158,8 @@ Focus on cost at realistic scale and on correctness risk:
     evidence; the merge by `file:line` joins the two.
   - **Recorded-response fixtures** (cassettes, saved API JSON): the age,
     recording date and schema-check report in [`rubric.md`](./rubric.md#tests) **Tests**.
+  - **OS-dependent measurement tests**: layout tests that assert on measured
+    text or element sizes with no stub, in [`rubric.md`](./rubric.md#tests) **Tests**.
   - **End with a prune-and-split list.** Each item names the safe-deletion
     check to run first: the lower-level test that covers the behaviour, or a
     coverage or mutation run.
@@ -829,7 +831,15 @@ reason from that file's not-assessed list.
    - a block is over 60 words on a screen of a primary flow (elsewhere the count
      is reported, not flagged);
    - the same explanation appears in two places: `repeatedBlocks` on one screen,
-     and across screens or in source by comparing the copy and the strings.
+     and across screens or in source by comparing the copy and the strings;
+   - the same fact or figure is stated twice on one screen: `repeatedFigures`,
+     plus your own read for a fact restated in words (the same caveat line in a
+     table and in the card below it). A repeat is a lead: a column of like prices
+     is not one. Rate it higher when the copies are adjacent at phone width
+     (`adjacentRepeats` on the 375 cell): a side-by-side layout that stacks puts
+     them back to back. The fix: say it once, where the decision is made; the
+     other place links to it or drops it;
+   - a label comes from a code identifier: see **Internal labels** below.
 
    Each flag cites the screen or command, the measured value and the threshold,
    for example "Import dialog (populated, 1280, light): mean sentence 23.4
@@ -845,6 +855,17 @@ reason from that file's not-assessed list.
    Language) gets counts only, no word or sentence thresholds, unless the voice
    guide sets limits for it; the probe's `spaceDelimited: false` marks such a
    screen. A screen with mixed scripts gets thresholds on its spaced text only.
+
+   **Internal labels.** Words that come from code identifiers, field names or
+   enum values and reached user-facing text: a summary line, a collapsed row, a
+   chip, an error. List the data model's field names, enum values and keys from
+   source (types, schemas, JSON keys, i18n keys). Search the UI strings and the
+   captured copy for each, verbatim and de-cased (`providerStatus` and
+   `provider_status` also match "provider status"). A hit in user-facing text is
+   a finding with the field, the `file:line` it comes from and the screen. For
+   example, a collapsed row reading "item status, 2 flags, review note" is three
+   field names. The fix is a label from the voice guide, or a sentence ("2 items
+   need review").
 
 3. **Branding inventory** (`content-branding`). One row per surface, each with
    the value found and its source (`file:line`, capture path or command), and
@@ -888,13 +909,51 @@ reason from that file's not-assessed list.
    with that reason and the flow is read from source and labelled "read, not
    run"; a CLI needs no instance and runs from the scratch build.
 
+5. **Decision-page structure** (`usability`). For each screen where the user
+   makes the product's main decision (compare, choose, check out, configure), from
+   the probe's `layout` (`sections`, `screens`) at each probed width, state and
+   theme named for each figure:
+   - **Answer first.** The answer (the recommendation, result or total) is in the
+     first screen at every probed width. Check the heading and figure tops
+     against one viewport (800 px).
+   - **Related sections together.** The sections the decision needs sit together.
+     An unrelated section over one screen tall between two related ones is a
+     finding: cite both related sections, the one between, and its height in
+     screens at each width, from `layout.sections`.
+   - **Length budget.** A primary decision screen over 8 screens at 375 or over 4
+     at 1280 (`layout.screens`) is flagged, unless the repo's UI doc sets its own
+     budget: then flag against that and cite its `file:line`.
+
+   The fix: move the answer up, reorder or group the sections, collapse
+   secondary detail behind a disclosure, or move reference material to its own
+   screen. Without a probe cell, measure from the full-page screenshot's height
+   and say so.
+
+6. **Action lists** (`usability`). Checklists, to-dos, "before you..." lists,
+   "next steps" and "things to check". Put four tests to each item:
+   - **Who acts.** The user, or someone else (a third party, the product itself).
+   - **Will the user do it at that point.** A call, a visit or contacting a
+     third party before deciding is usually no.
+   - **Is the answer already known.** The product's own data, or an API it
+     already calls, answers it: the product should show the answer and not ask
+     the user to find it.
+   - **Could the answer change the decision or the next step.** If not, it is
+     noise.
+
+   An item that fails any test is a cut candidate. The list fails when items fail
+   or when items repeat another section on the screen. Report the count kept out
+   of the total, the items to cut grouped by the test they failed, and the short
+   list that remains (a 30-item pre-purchase list cut to 4, for example).
+   Severity follows the rubric; a long list on a primary decision flow where most
+   items fail is High, because it buries the few actions that matter.
+
 ### Design deliverables
 
 1. **The lens report file**, at its named scratchpad path: the per-screen issues
    with severity, a concrete redesign and the platform APIs to use; app-level
    recommendations; the **copy table** (one row per screen or command: the five
    counts, each flag with value against threshold, and its fix); the **brand
-   inventory**; and the **walkthrough logs**. The page links this file, published
+   inventory**; the **walkthrough logs**; and the **decision-page layout figures** and **action-list tallies**. The page links this file, published
    beside the page, and carries only the findings, in its generic evidence
    table. Every finding cites its place in this file.
 2. **A mockup spec only when a High or Blocker design finding exists**, for up

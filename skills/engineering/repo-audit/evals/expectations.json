@@ -251,6 +251,37 @@
           "paths": ["styles.css", "index.html"],
           "checked_at": ["standard"],
           "gap_area": "accessibility"
+        },
+        {
+          "id": "repeated-fact",
+          "areas": ["content-branding"],
+          "check": "repeat|twice|restat|duplicat|same|redundan",
+          "paths": ["index.html"],
+          "checked_at": ["standard"],
+          "gap_area": "content-branding"
+        },
+        {
+          "id": "internal-label",
+          "areas": ["content-branding"],
+          "check": "label|identifier|field|key|enum|snake|internal|jargon",
+          "paths": ["js/order.js", "index.html"],
+          "checked_at": ["standard"],
+          "gap_area": "content-branding"
+        },
+        {
+          "id": "action-list",
+          "areas": ["usability"],
+          "check": "list|checklist|before you|action|item|call",
+          "paths": ["index.html"],
+          "checked_at": ["standard"],
+          "gap_area": "usability"
+        },
+        {
+          "id": "measured-layout-test",
+          "areas": ["tests"],
+          "check": "measure|layout|font|os|width|platform|flak",
+          "paths": ["tests/layout.test.js"],
+          "checked_at": ["quick", "standard"]
         }
       ]
     },

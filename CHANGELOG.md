@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `repo-audit`: the UI probe measures more of what a screenshot at 1280 and 375 misses. Each primary screen also runs at 1024, and one cell runs with the new `--sweep` flag at the repo's own CSS breakpoints (each value and that value minus 1), re-measuring overflow at every width. A new `overflow.clipped` list reports boxes with `overflow: hidden` or `clip` that cut off a link or button, which neither the page-level nor the scroller check could see. Cells also carry `copy.repeatedFigures` and `copy.adjacentRepeats` (counts only, never failing; no text stored) and `layout` (page height and each heading's section height, in screens).
+- `repo-audit`: the Design lens gains two methods and two flags. Decision-page structure checks that the answer is in the first screen, that related sections sit together and that page length stays within 8 screens at 375 and 4 at 1280 (or the repo's own budget). Action lists put four tests to each item (who acts, will the user do it then, does the product already know, could it change the decision) and report the items to cut. Copy density flags the same fact or figure stated twice on one screen, and labels that come from code identifiers or field names. Highlighted states (a selected or tinted row) are captured in every theme.
+- `repo-audit`: the Tests check flags layout tests that assert on measured text or element sizes with no stub, since fonts differ by OS and the test passes locally but fails in CI (Med, High when it gates CI). The fixed key names gain `repeated-fact`, `internal-label`, `action-list`, `page-structure`, `clipped-overflow` and `measured-layout-test`, and the `static-site` eval fixture plants `repeated-fact`, `internal-label`, `action-list` and `measured-layout-test`.
+
 ## [4.1.0] - 2026-11-25
 
 Moves `repo-audit` report building into `render.py`, splits `SKILL.md` by stage, and fixes the defects found by the 2026-11-25 paid eval runs, after which all six eval fixtures pass.
