@@ -31,6 +31,7 @@ HELPERS = (
     "migrate_findings.py",
     "yaml_subset.py",
     "findings.v2.schema.json",
+    "fleet-standards.md",
 )
 
 

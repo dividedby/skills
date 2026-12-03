@@ -53,8 +53,8 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    `--exempt` adds exemptions you read beyond the ones the script finds.
    Workflow YAML is read only through `yaml_subset.py`, resolved from
    `${CLAUDE_SKILL_DIR}/shared`; if that folder is missing the three workflow
-   checks come back `error`, which is the correct reading, not something to
-   work around.
+   checks come back `error`, and if `status.py` is missing the script stops
+   naming it; both are the correct reading, not something to work around.
 
 3. **Judge the model checks** (next section) and, for any check with
    `model_reads`, read the workflow file yourself and decide it by the same
@@ -117,7 +117,10 @@ result.
 ### `ci-tests-wired`
 
 Area `repo-hygiene`, `process`. Deterministic. Some CI job must really run the
-test suite. A test command that appears only in a comment does not count; a
+test suite, in a workflow that runs on `push` or `pull_request` (`on:` as a
+string, a list or a map, with or without branch filters); a workflow that runs
+only on `workflow_dispatch`, `schedule` or another trigger does not count. A
+test command that appears only in a comment does not count; a
 reusable workflow whose implementation was not resolved is `not-assessed` ("Needs
 X: the resolved implementation of the reusable workflow ..."), never `pass`; a
 local reusable workflow is read from the repo. No workflow files is
@@ -130,7 +133,9 @@ Area `repo-hygiene`, `process`. Deterministic. The aggregate job a branch rule
 requires (`ci-ok` by default; name another with `--gate-job`) must wait
 on every job that gates a merge: each job with steps or a reusable workflow is in
 its `needs`, directly or through another job, except jobs that run after it.
-A job outside it can fail without failing the required check. No aggregate job is
+A job outside it can fail without failing the required check. `needs` reaches
+only jobs in the same workflow file, so a `format:check` step in any other
+workflow file than the one holding the aggregate job is a `fail`. No aggregate job is
 `not-applicable`.
 
 ### `workflow-parse`
@@ -157,8 +162,9 @@ decides. The checklist is `docs/standards.md` in the fleet's claude-config repo,
 read fresh on every run and recorded with its commit (ADR 0045, D3); never a
 remembered or vendored copy. The full procedure (reading the checklist, the repo
 facts, the allowlist a row's check must pass before it runs, rating) is
-`fleet-standards.md` in the sibling `repo-audit` skill folder; follow it, and
-write the row results into `--fleet`.
+`${CLAUDE_SKILL_DIR}/shared/fleet-standards.md`; follow it, and write the row
+results into `--fleet`. A failed row's finding key is
+`hygiene:fleet-standards:<row id>`.
 
 - `no-remote`: `not-assessed`, reason "Needs X: a remote". No row runs.
 - `fail` (not a fleet repo): `not-applicable`. No row runs.

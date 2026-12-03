@@ -21,14 +21,14 @@ Defers:
   workflow parsing, gate rows, the fleet section's status logic). Python
   standard library only; the model runs it and does not reimplement it.
 - `shared/` (this folder): the findings schema, the check status and run state
-  validators, and the workflow YAML-subset parser, resolved through
-  `${CLAUDE_SKILL_DIR}/shared`.
+  validators, the workflow YAML-subset parser and the fleet-standards row
+  procedure, resolved through `${CLAUDE_SKILL_DIR}/shared`.
 - Gate execution: `test-audit` runs the documented gates and the focused
   one-test command. Hygiene never does; run alone, gate rows are not assessed.
 - Security, infrastructure and UX areas: their own audit modules, not this one.
 - The fleet checklist (`docs/standards.md` in the fleet's claude-config repo),
-  read fresh with its commit recorded, and the full row procedure in the
-  `repo-audit` skill's `fleet-standards.md`.
+  read fresh with its commit recorded. Its row procedure is bundled at
+  `${CLAUDE_SKILL_DIR}/shared/fleet-standards.md`.
 
 ## When to use
 
