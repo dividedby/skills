@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "audit findings.json, schema version 2",
+  "description": "The machine-readable record of one audit run. Version 2 widens each finding (run id, skill and subject commits, domain, check id, kind, lifecycle, confidence, evidence list, rule source and revision, proof, verification, limitations); every other section is unchanged from version 1. migrate_findings.py converts a version 1 document and back. The checker in migrate_findings.py implements this schema's keywords only: $ref to $defs, type (a name or a list, null included), enum, const, pattern, required, properties, items and additionalProperties false. The value \"unknown\" in a commit, kind, lifecycle, confidence, proof type or verification field means the migrated version 1 record did not carry it; the finding's limitations say so.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile",
+    "lens_coverage",
+    "findings",
+    "go_public",
+    "scorecard",
+    "coverage"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "profile": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fact", "value", "source"],
+        "properties": {
+          "fact": {
+            "type": "string"
+          },
+          "source": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "lens_coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lens", "read", "chosen_by"],
+        "properties": {
+          "lens": {
+            "$ref": "#/$defs/lens"
+          },
+          "read": {
+            "type": "string"
+          },
+          "chosen_by": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "key",
+          "run_id",
+          "skill_commit",
+          "subject_commit",
+          "package",
+          "domain",
+          "check_id",
+          "kind",
+          "lifecycle",
+          "severity",
+          "confidence",
+          "claim",
+          "evidence",
+          "rule_source",
+          "proof",
+          "fix",
+          "effort",
+          "verification",
+          "also_reported_by",
+          "limitations"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z-]+:[^:]+:.+$"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^.+$"
+          },
+          "skill_commit": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{7,40}|unknown)$"
+          },
+          "subject_commit": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{7,40}|unknown)$"
+          },
+          "package": {
+            "type": ["string", "null"]
+          },
+          "domain": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          },
+          "check_id": {
+            "type": "string",
+            "pattern": "^[^:]+$"
+          },
+          "kind": {
+            "enum": ["quality", "process", "unknown"]
+          },
+          "lifecycle": {
+            "enum": [
+              "new",
+              "still_open",
+              "fixed",
+              "not_rechecked",
+              "not_reraised",
+              "unknown"
+            ]
+          },
+          "severity": {
+            "enum": ["blocker", "high", "med", "low"]
+          },
+          "confidence": {
+            "enum": ["high", "medium", "low", "unknown"]
+          },
+          "claim": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/evidence"
+            }
+          },
+          "rule_source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "revision"],
+            "properties": {
+              "source": {
+                "type": ["string", "null"]
+              },
+              "revision": {
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "proof": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "detail"],
+            "properties": {
+              "type": {
+                "enum": ["reproduction", "static", "unknown"]
+              },
+              "detail": {
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "fix": {
+            "type": "string"
+          },
+          "effort": {
+            "enum": ["S", "M", "L"]
+          },
+          "verification": {
+            "enum": ["verified", "unverified", "not_verifiable", "unknown"]
+          },
+          "also_reported_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/lens"
+            }
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "go_public": {
+      "type": ["object", "null"],
+      "required": [
+        "verdict",
+        "minutes_saved_per_month",
+        "basis",
+        "basis_reason",
+        "items"
+      ],
+      "properties": {
+        "verdict": {
+          "enum": ["ready", "ready_after_cleanup", "keep_private"]
+        },
+        "minutes_saved_per_month": {
+          "type": ["number", "null"]
+        },
+        "basis": {
+          "enum": ["measured", "estimated", null]
+        },
+        "basis_reason": {
+          "type": ["string", "null"]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["row", "result", "needs_history_rewrite"],
+            "properties": {
+              "needs_history_rewrite": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "scorecard": {
+      "type": "object",
+      "required": ["overall", "blockers", "areas", "packages"],
+      "properties": {
+        "overall": {
+          "$ref": "#/$defs/verdict"
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "areas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "area",
+              "applies",
+              "verdict",
+              "not_assessed_reason",
+              "top_finding"
+            ],
+            "properties": {
+              "area": {
+                "$ref": "#/$defs/area"
+              },
+              "applies": {
+                "type": "boolean"
+              },
+              "verdict": {
+                "$ref": "#/$defs/verdict"
+              },
+              "not_assessed_reason": {
+                "type": ["string", "null"]
+              },
+              "top_finding": {
+                "type": ["string", "null"]
+              }
+            }
+          }
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "package",
+              "type",
+              "verdict",
+              "not_assessed_reason",
+              "top_finding"
+            ],
+            "properties": {
+              "package": {
+                "type": "string"
+              },
+              "verdict": {
+                "$ref": "#/$defs/verdict"
+              },
+              "not_assessed_reason": {
+                "type": ["string", "null"]
+              },
+              "top_finding": {
+                "type": ["string", "null"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "area",
+          "read",
+          "ran",
+          "measured",
+          "browsed",
+          "not_assessed_reason",
+          "skipped_methods"
+        ],
+        "properties": {
+          "area": {
+            "$ref": "#/$defs/area"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "ran": {
+            "type": "boolean"
+          },
+          "measured": {
+            "type": "boolean"
+          },
+          "browsed": {
+            "type": "boolean"
+          },
+          "not_assessed_reason": {
+            "type": ["string", "null"]
+          },
+          "skipped_methods": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["method", "reason"],
+              "properties": {
+                "method": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "diff": {
+      "type": ["object", "null"],
+      "required": [
+        "previous_url",
+        "new",
+        "fixed",
+        "still_open",
+        "not_rechecked",
+        "not_reraised"
+      ],
+      "properties": {
+        "previous_url": {
+          "type": "string"
+        },
+        "new": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "still_open": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_rechecked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_reraised": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "lens": {
+      "enum": ["code", "architecture", "product", "design", "market"]
+    },
+    "verdict": {
+      "enum": ["not_ready", "ready_with_fixes", "ready", "not_assessed"]
+    },
+    "area": {
+      "enum": [
+        "code-quality",
+        "architecture",
+        "tech-stack",
+        "tests",
+        "security",
+        "privacy",
+        "data-integrity",
+        "performance",
+        "accessibility",
+        "content-branding",
+        "usability",
+        "feature-completeness",
+        "repo-hygiene",
+        "ops-release",
+        "external-facts",
+        "agent-readiness"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ref"],
+      "properties": {
+        "type": {
+          "enum": ["file", "command", "url", "text"]
+        },
+        "ref": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
