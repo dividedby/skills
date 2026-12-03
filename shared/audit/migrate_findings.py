@@ -5,7 +5,8 @@ version 2 shape and fills a placeholder ("unknown", or null) for each version 2
 field version 1 never carried, naming each in the finding's `limitations`.
 `downgrade` is the inverse: a document whose evidence entries are strings
 round-trips exactly; a one-entry evidence list comes back as a string, and a
-non-string entry as JSON text (stated in that finding's `limitations`). The
+non-string entry as JSON text (`migrate` states this in the v2 finding's
+`limitations`). The
 validator implements only the keywords findings.v2.schema.json uses.
 
 Run: python3 shared/audit/migrate_findings.py IN.json [-o OUT.json]
