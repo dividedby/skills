@@ -26,7 +26,12 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 SCRIPT = REPO / "scripts" / "build-audit-bundles.py"
 SKILL_REL = Path("skills") / "engineering" / "example-audit"
-HELPERS = ("status.py", "migrate_findings.py", "findings.v2.schema.json")
+HELPERS = (
+    "status.py",
+    "migrate_findings.py",
+    "yaml_subset.py",
+    "findings.v2.schema.json",
+)
 
 
 class HelperNotFound(Exception):
