@@ -9,6 +9,7 @@
     "skills/engineering/repo-audit/evals",
     "skills/engineering/repo-audit/scrub.py",
     "skills/engineering/repo-audit/scrub.test.py",
-    "shared/audit"
+    "shared/audit",
+    "scripts"
   ]
 }

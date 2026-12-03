@@ -46,6 +46,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check audit helper bundles are current
+        run: python3 -B scripts/build-audit-bundles.py --check
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
