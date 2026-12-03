@@ -5,6 +5,7 @@
   "include": [
     ".claude/hooks",
     "docs/agents",
+    "skills/engineering/hygiene-audit/evals",
     "skills/engineering/mac-activity/scripts",
     "skills/engineering/repo-audit/evals",
     "skills/engineering/repo-audit/scrub.py",

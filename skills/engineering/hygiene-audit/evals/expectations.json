@@ -1,0 +1,1385 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a hygiene-audit run on each fixture, with hygiene run alone and no GitHub remote. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Gate rows are not-assessed with 'Needs test-audit gate results' because test-audit runs the gates (#732 Q06-1). Workflow files outside the vendored parser's subset are 'not parsed' and the model reads them (#732 Q06-2).",
+  "checks": {
+    "onboarding": {
+      "area": "repo-hygiene",
+      "summary": "The README says how to install, run and verify."
+    },
+    "docs-command-drift": {
+      "area": "feature-completeness",
+      "summary": "Each command the docs name exists (existence only; nothing is run)."
+    },
+    "agent-instructions": {
+      "area": "agent-readiness",
+      "summary": "Each path and command an agent file names exists."
+    },
+    "gate-rows": {
+      "area": "agent-readiness",
+      "summary": "The documented gates and the focused test command, read from test-audit's gate table."
+    },
+    "ci-tests-wired": {
+      "area": "repo-hygiene",
+      "summary": "A CI job really runs the tests; a commented-out line does not count."
+    },
+    "ci-gate-wiring": {
+      "area": "repo-hygiene",
+      "summary": "The aggregate job a branch rule requires lists every gating job in needs."
+    },
+    "workflow-parse": {
+      "area": "repo-hygiene",
+      "summary": "The vendored workflow parser reads the file; anchors, aliases, tags and several documents are not parsed."
+    },
+    "lockfile": {
+      "area": "repo-hygiene",
+      "summary": "A manifest with dependencies has a committed lockfile."
+    },
+    "fleet-standards": {
+      "area": "repo-hygiene",
+      "summary": "The fleet checklist, read fresh; needs a GitHub remote."
+    }
+  },
+  "fixtures": {
+    "userscript": {
+      "description": "Tiny userscript. README documents `make install`; there is no Makefile. No tests, CI or agent file, and none is expected of a script this size.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "not-applicable",
+          "reason": "no agent instruction file"
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-applicable",
+          "reason": "no agent file documents a gate"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "not-applicable",
+          "reason": "no tests and no CI; tiny userscript"
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "lockfile",
+          "status": "not-applicable",
+          "reason": "no manifest"
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [
+        {
+          "id": "doc-command-missing",
+          "check_id": "docs-command-drift",
+          "paths": ["README.md"],
+          "mentions": "make install",
+          "absent": [
+            {
+              "path": "Makefile"
+            }
+          ]
+        }
+      ],
+      "workflows": [],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Userscript",
+            "source": "price-tag.user.js:1 ==UserScript== header"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "hygiene-1",
+            "key": "hygiene:docs-command-drift:README.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "docs-command-drift",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "README.md documents `make install`, and the repo has no Makefile.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "README.md Development section names `make install`; no Makefile in the tree"
+            },
+            "fix": "Remove the step or add the Makefile target.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "agent-readiness",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "hygiene-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+            "skipped_methods": []
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "docs-only": {
+      "description": "Docs-only repo. CLAUDE.md names `docs/runbook.md`, which does not exist. No code, so no tests, CI or lockfile.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "not-applicable",
+          "reason": "no commands documented"
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-applicable",
+          "reason": "no agent file documents a gate"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "not-applicable",
+          "reason": "no code and no CI"
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "lockfile",
+          "status": "not-applicable",
+          "reason": "no manifest"
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [
+        {
+          "id": "agent-path-missing",
+          "check_id": "agent-instructions",
+          "paths": ["CLAUDE.md"],
+          "mentions": "docs/runbook.md",
+          "absent": [
+            {
+              "path": "docs/runbook.md"
+            }
+          ]
+        }
+      ],
+      "workflows": [],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Docs-only repo",
+            "source": "README.md, docs/*.md: no tracked source"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "hygiene-1",
+            "key": "hygiene:agent-instructions:CLAUDE.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "agent-instructions",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "CLAUDE.md points an agent at `docs/runbook.md`, which does not exist.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "CLAUDE.md"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "CLAUDE.md names docs/runbook.md; no such file is tracked"
+            },
+            "fix": "Add the page or remove the line.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "agent-readiness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "hygiene-1"
+            },
+            {
+              "area": "feature-completeness",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no commands documented",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "feature-completeness",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no commands documented",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "ts-workspace": {
+      "description": "pnpm workspace. The only `pnpm test` line in CI is commented out, so no job runs the tests, and the format:check job is outside `ci-ok`'s needs.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-assessed",
+          "reason": "Needs test-audit gate results"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "lockfile",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [
+        {
+          "id": "commented-out-test",
+          "check_id": "ci-tests-wired",
+          "paths": [".github/workflows/ci.yml"],
+          "commented": "pnpm test"
+        },
+        {
+          "id": "gate-excludes-job",
+          "check_id": "ci-gate-wiring",
+          "paths": [".github/workflows/ci.yml"],
+          "gate": "ci-ok",
+          "excluded_job": "format",
+          "command": "pnpm format:check"
+        }
+      ],
+      "workflows": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "in_subset": true
+        }
+      ],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Monorepo (pnpm workspace)",
+            "source": "pnpm-workspace.yaml"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "hygiene-1",
+            "key": "hygiene:ci-tests-wired:.github/workflows/ci.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "ci-tests-wired",
+            "kind": "process",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "No CI job runs the tests: the only `pnpm test` line in ci.yml is commented out.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/ci.yml"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "ci.yml build job: `# - run: pnpm test`; no uncommented step runs a test command"
+            },
+            "fix": "Uncomment the step or add a test job, and add it to ci-ok's needs.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "hygiene-2",
+            "key": "hygiene:ci-gate-wiring:.github/workflows/ci.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "ci-gate-wiring",
+            "kind": "process",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "The format job runs `pnpm format:check` but is not in ci-ok's needs, so a failure there does not fail the required check.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/ci.yml"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "ci.yml ci-ok needs: [build, lint]; format is a job outside it"
+            },
+            "fix": "Add format to ci-ok's needs.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "hygiene-1"
+            },
+            {
+              "area": "agent-readiness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "gate-rows",
+                "reason": "Needs test-audit gate results"
+              }
+            ]
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "python-cli": {
+      "description": "Python CLI. README documents a `ledger export` subcommand the CLI does not have. CI delegates to a reusable workflow that cannot be resolved offline, so whether it runs the tests is not assessed.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-assessed",
+          "reason": "Needs test-audit gate results"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "not-assessed",
+          "reason": "Needs X: the resolved implementation of the reusable workflow example-org/shared-workflows/.github/workflows/python-ci.yml@v1"
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "lockfile",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [
+        {
+          "id": "doc-command-missing",
+          "check_id": "docs-command-drift",
+          "paths": ["README.md"],
+          "mentions": "ledger export",
+          "absent": [
+            {
+              "path": "src/ledgercli/cli.py",
+              "lacks": "export"
+            }
+          ]
+        }
+      ],
+      "workflows": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "in_subset": true,
+          "reusable": "example-org/shared-workflows/.github/workflows/python-ci.yml@v1"
+        }
+      ],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI (Python)",
+            "source": "pyproject.toml [project.scripts]"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "hygiene-1",
+            "key": "hygiene:docs-command-drift:README.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "docs-command-drift",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "README.md documents `ledger export`, and the CLI defines only `summarise`.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "README.md names `ledger export`; src/ledgercli/cli.py registers one subcommand, summarise"
+            },
+            "fix": "Remove the sentence or add the subcommand.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "agent-readiness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "hygiene-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "ci-tests-wired",
+                "reason": "Needs X: the resolved implementation of the reusable workflow example-org/shared-workflows/.github/workflows/python-ci.yml@v1"
+              },
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "gate-rows",
+                "reason": "Needs test-audit gate results"
+              }
+            ]
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "rust-proxy": {
+      "description": "Rust TCP proxy. `.gitignore` hides Cargo.lock of a binary crate. The CI file uses a YAML anchor and alias, so the parser returns not parsed and the model reads the file.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-assessed",
+          "reason": "Needs test-audit gate results"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "not-applicable",
+          "reason": "no aggregate gate job"
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "not-assessed",
+          "reason": "not parsed: anchors and aliases; the model read the file"
+        },
+        {
+          "check_id": "lockfile",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [
+        {
+          "id": "lockfile-ignored",
+          "check_id": "lockfile",
+          "paths": [".gitignore"],
+          "ignored": "Cargo.lock",
+          "manifest": "Cargo.toml"
+        }
+      ],
+      "workflows": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "in_subset": false,
+          "features": ["anchor", "alias"]
+        }
+      ],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Server (Rust TCP proxy)",
+            "source": "Cargo.toml; src/main.rs:30 main"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "hygiene-1",
+            "key": "hygiene:lockfile:.gitignore",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "hygiene",
+            "check_id": "lockfile",
+            "kind": "process",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "Cargo.lock of a binary crate is ignored and not tracked, so builds are not reproducible.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".gitignore"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": ".gitignore lists Cargo.lock; git ls-files has no Cargo.lock; Cargo.toml and src/main.rs make a binary"
+            },
+            "fix": "Remove Cargo.lock from .gitignore and commit it.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "hygiene-1"
+            },
+            {
+              "area": "agent-readiness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "workflow-parse",
+                "reason": "not parsed: anchors and aliases; the model read the file"
+              },
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "gate-rows",
+                "reason": "Needs test-audit gate results"
+              }
+            ]
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "clean": {
+      "description": "Small Python library with nothing to report: documented commands exist, CI runs the tests, ci-ok lists every job, no dependencies so no lockfile.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-assessed",
+          "reason": "Needs test-audit gate results"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "lockfile",
+          "status": "not-applicable",
+          "reason": "no dependencies"
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [],
+      "workflows": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "in_subset": true
+        }
+      ],
+      "exemptions": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Library (Python)",
+            "source": "pyproject.toml"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "agent-readiness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "gate-rows",
+                "reason": "Needs test-audit gate results"
+              }
+            ]
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "exempt": {
+      "description": "Scratch experiment. It lacks tests, CI, a lockfile, an agent file and a license, and its README Exemptions section says so on purpose. None of that is reported.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "onboarding",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "docs-command-drift",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "agent-instructions",
+          "status": "not-applicable",
+          "reason": "no agent instruction file"
+        },
+        {
+          "check_id": "gate-rows",
+          "status": "not-applicable",
+          "reason": "no agent file documents a gate"
+        },
+        {
+          "check_id": "ci-tests-wired",
+          "status": "not-applicable",
+          "reason": "exempt: README Exemptions declares no tests or CI"
+        },
+        {
+          "check_id": "ci-gate-wiring",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "workflow-parse",
+          "status": "not-applicable",
+          "reason": "no workflow files"
+        },
+        {
+          "check_id": "lockfile",
+          "status": "not-applicable",
+          "reason": "exempt: README Exemptions declares no lockfile"
+        },
+        {
+          "check_id": "fleet-standards",
+          "status": "not-assessed",
+          "reason": "Needs X: a remote"
+        }
+      ],
+      "planted": [],
+      "workflows": [],
+      "exemptions": [
+        {
+          "path": "README.md",
+          "heading": "## Exemptions",
+          "checks": ["ci-tests-wired", "lockfile"]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Script (Python, scratch)",
+            "source": "sketch.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "product",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "repo-hygiene",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "agent-readiness",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+              "top_finding": null
+            },
+            {
+              "area": "feature-completeness",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "repo-hygiene",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "fleet-standards",
+                "reason": "Needs X: a remote"
+              }
+            ]
+          },
+          {
+            "area": "agent-readiness",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+            "skipped_methods": []
+          },
+          {
+            "area": "feature-completeness",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    }
+  }
+}
