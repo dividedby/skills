@@ -1,0 +1,948 @@
+"""Deterministic checks of the hygiene-audit playbook.
+
+Standard library and git only. Reads the audited repo (tracked files through
+`git ls-files`, file text from the working tree) and never runs its code, writes
+a file or changes the repo. The model-judged checks (onboarding, docs-command-
+drift, agent-instructions) are not here; they are prose in playbook.md.
+
+Checks: ci-tests-wired, ci-gate-wiring, workflow-parse, lockfile, gate-rows and
+fleet-standards. Each yields a CheckResult with a status from the audit status
+vocabulary (shared/audit/status.py). A check that could not run is `error`, never
+`pass`. Workflow YAML is read only through shared/audit/yaml_subset.py, resolved
+at runtime from ${CLAUDE_SKILL_DIR}/shared (this folder's `shared/` when the
+variable is unset); a file outside the parser's subset is "not parsed" and the
+model reads it (`model_reads`).
+
+Run: python3 checks.py <repo> [--gate-table FILE] [--fleet FILE] [--exempt IDS]
+     [--gate-job NAME]
+Prints one JSON document: the run state and one entry per check.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+PASS = "pass"
+FAIL = "fail"
+NOT_APPLICABLE = "not-applicable"
+NOT_ASSESSED = "not-assessed"
+ERROR = "error"
+# Kept in step with shared/audit/status.py by the playbook test.
+STATUSES = frozenset({PASS, FAIL, NOT_APPLICABLE, NOT_ASSESSED, ERROR, "blocked"})
+
+GATE_REASON = "Needs test-audit gate results"
+NO_REMOTE_REASON = "Needs X: a remote"
+CHECK_IDS = (
+    "ci-tests-wired",
+    "ci-gate-wiring",
+    "workflow-parse",
+    "lockfile",
+    "gate-rows",
+    "fleet-standards",
+)
+DEFAULT_GATE_JOBS = ("ci-ok",)
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md", ".github/copilot-instructions.md")
+
+
+class HelperNotFound(Exception):
+    """A bundled helper is missing from ${CLAUDE_SKILL_DIR}/shared."""
+
+
+class StructureError(Exception):
+    """A parsed file is not shaped the way the check needs."""
+
+
+class ChecklistUnreadable(Exception):
+    """The fleet checklist has no table with the required columns."""
+
+
+@dataclass
+class CheckResult:
+    """One check's outcome.
+
+    `paths` are the evidence paths: one finding key per path when the status is
+    `fail`. `model_reads` marks a check left to the model because a workflow file
+    is outside the parser's subset. `partial` marks a check the run was due to
+    complete and could not (an error, an unreadable checklist), which makes the
+    run `partial`.
+    """
+
+    check_id: str
+    status: str
+    reason: str | None = None
+    paths: list[str] = field(default_factory=list)
+    detail: str | None = None
+    model_reads: bool = False
+    partial: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status not in STATUSES:
+            raise ValueError(f"invalid check status {self.status!r}")
+
+    def finding_keys(self) -> list[str]:
+        if self.status != FAIL:
+            return []
+        return [f"hygiene:{self.check_id}:{p}" for p in self.paths]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "check_id": self.check_id,
+            "status": self.status,
+            "reason": self.reason,
+            "keys": self.finding_keys(),
+            "detail": self.detail,
+            "model_reads": self.model_reads,
+            "partial": self.partial,
+        }
+
+
+def _error(check_id: str, err: BaseException) -> CheckResult:
+    return CheckResult(check_id, ERROR, f"{type(err).__name__}: {err}", partial=True)
+
+
+def _guard(check_id: str, fn: Callable[[], CheckResult]) -> CheckResult:
+    """Run a check; any exception is `error`, never `pass`."""
+    try:
+        return fn()
+    except Exception as err:  # noqa: BLE001  a tool failure must read as error
+        return _error(check_id, err)
+
+
+# ------------------------------------------------------------------- the repo
+
+
+class Repo:
+    """What the checks see of the audited repo: tracked paths and file text."""
+
+    def __init__(
+        self,
+        tracked: Iterable[str],
+        reader: Callable[[str], str],
+        has_remote: bool = False,
+    ) -> None:
+        self.tracked: list[str] = sorted(tracked)
+        self._reader = reader
+        self.has_remote = has_remote
+
+    def read(self, path: str) -> str:
+        return self._reader(path)
+
+    def has(self, path: str) -> bool:
+        return path in self.tracked
+
+    @classmethod
+    def from_files(cls, files: Mapping[str, str], has_remote: bool = False) -> Repo:
+        def reader(path: str) -> str:
+            try:
+                return files[path]
+            except KeyError:
+                raise FileNotFoundError(path) from None
+
+        return cls(files, reader, has_remote)
+
+    @classmethod
+    def from_git(cls, root: Path) -> Repo:
+        """Tracked files of a git checkout. Read-only git; the repo's code, hooks
+        and configured helpers do not run."""
+        root = Path(root).resolve()
+        base = [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(root),
+        ]
+        listing = _git(base + ["ls-files", "-z"])
+        tracked = [p for p in listing.split("\0") if p]
+        has_remote = bool(_git(base + ["remote"]).strip())
+
+        def reader(path: str) -> str:
+            target = (root / path).resolve()
+            if root != target and root not in target.parents:
+                raise OSError(f"{path} resolves outside the repo")
+            return target.read_text(encoding="utf-8")
+
+        return cls(tracked, reader, has_remote)
+
+
+def _git(cmd: list[str]) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise OSError(f"git failed: {proc.stderr.strip() or proc.returncode}")
+    return proc.stdout
+
+
+# -------------------------------------------------------------------- helpers
+
+
+def load_helper(name: str, skill_dir: str | None = None) -> ModuleType:
+    """Load shared/<name> from ${CLAUDE_SKILL_DIR}/shared, by path.
+
+    Never ${CLAUDE_PLUGIN_ROOT} and never the checkout's shared/audit: a per-skill
+    install carries only its own folder.
+    """
+    base = (
+        skill_dir
+        or os.environ.get("CLAUDE_SKILL_DIR")
+        or str(Path(__file__).resolve().parent)
+    )
+    path = Path(base) / "shared" / name
+    if not path.is_file():
+        raise HelperNotFound(
+            f"helper {name} not found in ${{CLAUDE_SKILL_DIR}}/shared ({path.parent}); "
+            "run scripts/build-audit-bundles.py"
+        )
+    spec = importlib.util.spec_from_file_location(f"hygiene_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise HelperNotFound(f"helper {name} cannot be loaded from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass in the helper looks itself up
+    try:
+        cast(SourceFileLoader, spec.loader).exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+# ------------------------------------------------------------------ workflows
+
+_WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+
+
+@dataclass
+class Workflow:
+    path: str
+    text: str
+    parsed: bool
+    value: Any = None
+    reason: str | None = None
+
+
+def load_workflows(repo: Repo, skill_dir: str | None = None) -> list[Workflow]:
+    """Parse every tracked workflow file with the bundled YAML-subset parser.
+
+    Raises when a file cannot be read or the parser is missing; a file outside
+    the subset is returned with `parsed` False and the parser's reason.
+    """
+    paths = [p for p in repo.tracked if _WORKFLOW.match(p)]
+    if not paths:
+        return []
+    parser = load_helper("yaml_subset.py", skill_dir)
+    out: list[Workflow] = []
+    for path in paths:
+        text = repo.read(path)
+        result = parser.parse(text)
+        if result.ok:
+            out.append(Workflow(path, text, True, value=result.value))
+        else:
+            out.append(Workflow(path, text, False, reason=result.reason))
+    return out
+
+
+def _jobs(wf: Workflow) -> dict[str, dict[str, Any]]:
+    doc = wf.value
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict) or not all(
+        isinstance(j, dict) for j in jobs.values()
+    ):
+        raise StructureError(f"{wf.path}: no `jobs` map of jobs")
+    return jobs
+
+
+def _needs(job: Mapping[str, Any]) -> list[str]:
+    needs = job.get("needs")
+    if isinstance(needs, str):
+        return [needs]
+    if isinstance(needs, list):
+        return [n for n in needs if isinstance(n, str)]
+    return []
+
+
+def _steps_run(job: Mapping[str, Any]) -> list[str]:
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [
+        s["run"] for s in steps if isinstance(s, dict) and isinstance(s.get("run"), str)
+    ]
+
+
+_RUNNERS = {
+    "pnpm", "npm", "yarn", "bun", "npx", "cargo", "go", "make", "uv", "uvx",
+    "poetry", "pipenv", "mvn", "gradle", "./gradlew", "dotnet", "swift", "deno",
+    "python", "python3", "node", "bundle", "rake",
+}  # fmt: skip
+_TEST_RUNNERS = {
+    "pytest",
+    "py.test",
+    "vitest",
+    "jest",
+    "phpunit",
+    "rspec",
+    "bats",
+    "tox",
+    "nox",
+}
+_TEST_WORDS = {"test", "tests", "pytest", "unittest", "vitest", "jest", "--test"}
+
+
+def is_test_command(command: str) -> bool:
+    """Whether one shell line runs a test suite (a runner and a test word)."""
+    for segment in re.split(r"&&|\|\||[;|\n]", command.replace("\\\n", " ")):
+        tokens = segment.split()
+        while tokens and (
+            re.match(r"[A-Za-z_]\w*=", tokens[0]) or tokens[0] in ("sudo", "time")
+        ):
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        first, rest = tokens[0], tokens[1:]
+        if first in _TEST_RUNNERS:
+            return True
+        if first in _RUNNERS and any(
+            t in _TEST_WORDS or t.startswith("test:") for t in rest
+        ):
+            return True
+    return False
+
+
+def _commented_test(wf: Workflow) -> int | None:
+    """Line number of a commented-out test command, else None."""
+    for number, line in enumerate(wf.text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped.startswith("#"):
+            continue
+        body = re.sub(r"^#+\s*(-\s*)?(run:\s*)?", "", stripped)
+        if is_test_command(body):
+            return number
+    return None
+
+
+def _not_parsed_reason(workflows: Iterable[Workflow]) -> str | None:
+    bad = [f"{w.path}: {w.reason}" for w in workflows if not w.parsed]
+    if not bad:
+        return None
+    return "not parsed: " + "; ".join(bad) + "; the model reads the file"
+
+
+def workflow_parse(workflows: list[Workflow]) -> CheckResult:
+    if not workflows:
+        return CheckResult("workflow-parse", NOT_APPLICABLE, "no workflow files")
+    reason = _not_parsed_reason(workflows)
+    if reason:
+        return CheckResult("workflow-parse", NOT_ASSESSED, reason)
+    return CheckResult("workflow-parse", PASS)
+
+
+def ci_tests_wired(workflows: list[Workflow], exempt: bool = False) -> CheckResult:
+    check = "ci-tests-wired"
+    declared = "exempt: README Exemptions declares no tests or CI"
+    if not workflows:
+        return CheckResult(
+            check, NOT_APPLICABLE, declared if exempt else "no workflow files"
+        )
+    local = {w.path for w in workflows}
+    reusable: list[str] = []
+    for wf in (w for w in workflows if w.parsed):
+        for job in _jobs(wf).values():
+            if any(is_test_command(run) for run in _steps_run(job)):
+                return CheckResult(check, PASS)
+            uses = job.get("uses")
+            if isinstance(uses, str):
+                resolved = uses.startswith("./") and uses[2:].split("@")[0] in local
+                if not resolved:
+                    reusable.append(uses)
+    unparsed = _not_parsed_reason(workflows)
+    if unparsed:
+        return CheckResult(check, NOT_ASSESSED, unparsed, model_reads=True)
+    if reusable:
+        return CheckResult(
+            check,
+            NOT_ASSESSED,
+            "Needs X: the resolved implementation of the reusable workflow "
+            + ", ".join(reusable),
+        )
+    if exempt:
+        return CheckResult(check, NOT_APPLICABLE, declared)
+    path, detail = workflows[0].path, "no step runs a test command"
+    for wf in workflows:
+        line = _commented_test(wf)
+        if line is not None:
+            path, detail = (
+                wf.path,
+                f"{wf.path}:{line}: the only test command is commented out",
+            )
+            break
+    return CheckResult(check, FAIL, paths=[path], detail=detail)
+
+
+def _covered(jobs: Mapping[str, Mapping[str, Any]], gate: str) -> set:
+    """Jobs the aggregate waits on, directly or through other needs."""
+    seen: set = set()
+    todo = list(_needs(jobs[gate]))
+    while todo:
+        job = todo.pop()
+        if job in seen or job not in jobs:
+            continue
+        seen.add(job)
+        todo.extend(_needs(jobs[job]))
+    return seen
+
+
+def ci_gate_wiring(
+    workflows: list[Workflow], gate_jobs: Iterable[str] = DEFAULT_GATE_JOBS
+) -> CheckResult:
+    check = "ci-gate-wiring"
+    if not workflows:
+        return CheckResult(check, NOT_APPLICABLE, "no workflow files")
+    failed: list[tuple[str, list[str]]] = []
+    found = False
+    for wf in (w for w in workflows if w.parsed):
+        jobs = _jobs(wf)
+        for gate in gate_jobs:
+            if gate not in jobs:
+                continue
+            found = True
+            covered = _covered(jobs, gate)
+            missing = sorted(
+                jid
+                for jid, job in jobs.items()
+                if jid != gate
+                and jid not in covered
+                and gate not in _covered(jobs, jid)  # runs after the gate (deploy)
+                and (_steps_run(job) or isinstance(job.get("uses"), str))
+            )
+            if missing:
+                failed.append((wf.path, missing))
+    if failed:
+        return CheckResult(
+            check,
+            FAIL,
+            paths=sorted({p for p, _ in failed}),
+            detail="; ".join(
+                f"{p}: jobs outside the gate's needs: {', '.join(m)}" for p, m in failed
+            ),
+        )
+    unparsed = _not_parsed_reason(workflows)
+    if unparsed:
+        return CheckResult(check, NOT_ASSESSED, unparsed, model_reads=True)
+    if not found:
+        return CheckResult(check, NOT_APPLICABLE, "no aggregate gate job")
+    return CheckResult(check, PASS)
+
+
+# ------------------------------------------------------------------- lockfile
+
+_NODE_LOCKS = (
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
+)
+_PY_LOCKS = ("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock")
+_LOCKS = {
+    "package.json": _NODE_LOCKS,
+    "pyproject.toml": _PY_LOCKS,
+    "requirements.txt": _PY_LOCKS,
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+}
+_VENDORED = ("node_modules/", "vendor/", ".venv/", "venv/")
+
+
+def _dir(path: str) -> str:
+    return path.rpartition("/")[0]
+
+
+def _array_after(text: str, start: int) -> str:
+    """Text of the TOML array whose `[` is at text[start], quotes respected."""
+    depth, quote, i = 0, "", start
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : i]
+        i += 1
+    raise ValueError("unterminated array in pyproject.toml")
+
+
+def _toml_section(text: str, name: str) -> str | None:
+    match = re.search(rf"(?m)^\[{re.escape(name)}\][ \t]*(?:#.*)?$", text)
+    if not match:
+        return None
+    rest = text[match.end() :]
+    nxt = re.search(r"(?m)^\[", rest)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def _strip_toml_comments(text: str) -> str:
+    return "\n".join(re.sub(r"^\s*#.*$", "", line) for line in text.splitlines())
+
+
+def _requirement_lines(text: str) -> list[str]:
+    lines = [ln.split(" #")[0].strip() for ln in text.splitlines()]
+    return [ln for ln in lines if ln and not ln.startswith(("#", "-"))]
+
+
+def _needs_lock(repo: Repo, manifest: str) -> tuple[bool, str]:
+    """(a lockfile is expected, why not when it is not) for one manifest."""
+    name = manifest.rpartition("/")[2]
+    text = repo.read(manifest)
+    if name == "package.json":
+        doc = json.loads(text)
+        keys = (
+            "dependencies",
+            "devDependencies",
+            "peerDependencies",
+            "optionalDependencies",
+        )
+        has = isinstance(doc, dict) and any(doc.get(k) for k in keys)
+        return has, "no dependencies"
+    if name == "pyproject.toml":
+        body = _strip_toml_comments(text)
+        for match in re.finditer(r"(?m)^\s*dependencies\s*=\s*\[", body):
+            if re.search(r"[\"']", _array_after(body, match.end() - 1)):
+                return True, ""
+        for section in ("dependency-groups", "project.optional-dependencies"):
+            part = _toml_section(body, section)
+            if part and re.search(r"[\"']", part):
+                return True, ""
+        poetry = _toml_section(body, "tool.poetry.dependencies")
+        if poetry and any(
+            k.strip().split("=")[0].strip() not in ("", "python")
+            for k in poetry.splitlines()
+            if "=" in k
+        ):
+            return True, ""
+        return False, "no dependencies"
+    if name == "requirements.txt":
+        lines = _requirement_lines(text)
+        if not lines:
+            return False, "no dependencies"
+        pinned = all("==" in ln or " @ " in ln or "--hash" in ln for ln in lines)
+        return (not pinned), "every requirement is pinned"
+    if name == "Cargo.toml":
+        body = _strip_toml_comments(text)
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            part = _toml_section(body, section)
+            if part and part.strip():
+                return True, ""
+        binary = repo.has(
+            _dir(manifest) + "/src/main.rs" if _dir(manifest) else "src/main.rs"
+        )
+        return (binary or "[[bin]]" in body), "a library with no dependencies"
+    if name == "go.mod":
+        return bool(re.search(r"(?m)^\s*require\b", text)), "no dependencies"
+    return False, "not a manifest"
+
+
+def _gitignored(repo: Repo, names: Iterable[str]) -> str | None:
+    if not repo.has(".gitignore"):
+        return None
+    lines = {ln.strip() for ln in repo.read(".gitignore").splitlines()}
+    for name in names:
+        if lines & {name, "/" + name, "**/" + name}:
+            return name
+    return None
+
+
+def lockfile(repo: Repo, exempt: bool = False) -> CheckResult:
+    check = "lockfile"
+    manifests = [
+        p
+        for p in repo.tracked
+        if p.rpartition("/")[2] in _LOCKS
+        and not any(v in "/" + p for v in ("/" + x for x in _VENDORED))
+    ]
+    if not manifests:
+        return CheckResult(check, NOT_APPLICABLE, "no manifest")
+    paths: list[str] = []
+    details: list[str] = []
+    needing = 0
+    for manifest in manifests:
+        needed = _needs_lock(repo, manifest)[0]
+        if not needed:
+            continue
+        needing += 1
+        candidates = _LOCKS[manifest.rpartition("/")[2]]
+        directory = _dir(manifest)
+        found = False
+        while True:
+            if any(
+                repo.has(f"{directory}/{c}" if directory else c) for c in candidates
+            ):
+                found = True
+                break
+            if not directory:
+                break
+            directory = _dir(directory)
+        if found:
+            continue
+        ignored = _gitignored(repo, candidates)
+        paths.append(".gitignore" if ignored else manifest)
+        details.append(
+            f"{manifest}: no committed lockfile"
+            + (f" ({ignored} is in .gitignore)" if ignored else "")
+        )
+    if not needing:
+        return CheckResult(check, NOT_APPLICABLE, "no dependencies")
+    if paths:
+        if exempt:
+            return CheckResult(
+                check, NOT_APPLICABLE, "exempt: README Exemptions declares no lockfile"
+            )
+        return CheckResult(
+            check, FAIL, paths=sorted(set(paths)), detail="; ".join(details)
+        )
+    return CheckResult(check, PASS)
+
+
+# ----------------------------------------------------------------- exemptions
+
+_EXEMPTION_WORDS = {
+    "ci-tests-wired": re.compile(r"\bno (?:tests?|ci)\b", re.IGNORECASE),
+    "lockfile": re.compile(r"\bno lock ?files?\b", re.IGNORECASE),
+}
+
+
+def declared_exemptions(repo: Repo) -> frozenset:
+    """Check ids the README's Exemptions section says are absent on purpose."""
+    if not repo.has("README.md"):
+        return frozenset()
+    lines = repo.read("README.md").splitlines()
+    section: list[str] = []
+    inside = False
+    for line in lines:
+        heading = re.match(r"^#{1,6}\s*(.*?)\s*#*\s*$", line)
+        if heading:
+            inside = heading.group(1).lower() in ("exemptions", "exemption")
+            continue
+        if inside:
+            section.append(line)
+    text = "\n".join(section)
+    return frozenset(
+        c for c, pattern in _EXEMPTION_WORDS.items() if pattern.search(text)
+    )
+
+
+# ------------------------------------------------------------------ gate rows
+
+_GATE_HEADING = re.compile(
+    r"^#{1,6}\s*(?:gates?|checks?|verify|verification)\b", re.IGNORECASE
+)
+
+
+def documented_gates(repo: Repo) -> dict[str, list[str]]:
+    """Agent file path -> the commands its gates section lists (first code span
+    of each bullet). Files with no such section are left out."""
+    out: dict[str, list[str]] = {}
+    for path in AGENT_FILES:
+        if not repo.has(path):
+            continue
+        inside, commands = False, []
+        for line in repo.read(path).splitlines():
+            if re.match(r"^#{1,6}\s", line):
+                inside = bool(_GATE_HEADING.match(line))
+            elif inside and re.match(r"^\s*[-*]\s", line):
+                span = re.search(r"`([^`]+)`", line)
+                if span:
+                    commands.append(" ".join(span.group(1).split()))
+        if commands:
+            out[path] = commands
+    return out
+
+
+def gate_rows(repo: Repo, gate_table: Mapping[str, str] | None = None) -> CheckResult:
+    """Standalone (no table): not assessed. Composed: judged from test-audit's
+    gate table, a mapping of gate command to check status."""
+    check = "gate-rows"
+    documented = documented_gates(repo)
+    if not documented:
+        return CheckResult(check, NOT_APPLICABLE, "no agent file documents a gate")
+    if gate_table is None:
+        return CheckResult(check, NOT_ASSESSED, GATE_REASON)
+    table = {" ".join(c.split()): s for c, s in gate_table.items()}
+    failed: list[str] = []
+    errored: list[str] = []
+    unknown: list[str] = []
+    for path, commands in documented.items():
+        for command in commands:
+            status = table.get(command)
+            if status is not None and status not in STATUSES:
+                raise ValueError(
+                    f"invalid check status {status!r} for gate {command!r}"
+                )
+            if status == FAIL:
+                failed.append(path)
+            elif status == ERROR:
+                errored.append(command)
+            elif status not in (PASS, NOT_APPLICABLE):
+                unknown.append(command)
+    if errored:
+        return CheckResult(
+            check, ERROR, "gate run failed: " + ", ".join(errored), partial=True
+        )
+    if failed:
+        return CheckResult(check, FAIL, paths=sorted(set(failed)))
+    if unknown:
+        return CheckResult(check, NOT_ASSESSED, f"{GATE_REASON}: " + ", ".join(unknown))
+    return CheckResult(check, PASS)
+
+
+# -------------------------------------------------------------- fleet section
+
+_CHECKLIST_COLUMNS = ("id", "requirement", "applies to", "check", "source")
+
+
+def parse_checklist(text: str) -> list[dict[str, str]]:
+    """Rows of the fleet checklist, found by header name. Raises
+    ChecklistUnreadable when no table has the required columns."""
+    header: list[str] | None = None
+    rows: list[dict[str, str]] = []
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            if rows:
+                break
+            header = None
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if header is None:
+            names = [c.lower() for c in cells]
+            header = names if all(c in names for c in _CHECKLIST_COLUMNS) else None
+            continue
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            continue
+        rows.append(dict(zip(header, cells)))
+    if header is None or not rows:
+        raise ChecklistUnreadable(
+            "no table with the columns " + ", ".join(_CHECKLIST_COLUMNS)
+        )
+    return rows
+
+
+@dataclass
+class FleetInput:
+    """What the model hands the fleet section.
+
+    `ownership` is the ownership test's result: "pass", "fail" or "no-remote"
+    (None: not run). `checklist` is the text read fresh from the checklist
+    repo, `commit` the commit it was read at, `read_error` why it could not be
+    read. `row_results` maps each row id to its status once the model has run
+    the rows.
+    """
+
+    ownership: str | None = None
+    checklist: str | None = None
+    commit: str | None = None
+    read_error: str | None = None
+    row_results: Mapping[str, str] | None = None
+
+
+def fleet_standards(fleet: FleetInput) -> CheckResult:
+    check = "fleet-standards"
+    if fleet.ownership == "no-remote":
+        return CheckResult(check, NOT_ASSESSED, NO_REMOTE_REASON)
+    if fleet.ownership == "fail":
+        return CheckResult(check, NOT_APPLICABLE, "not a fleet repo")
+    if fleet.ownership is None:
+        return CheckResult(
+            check, NOT_ASSESSED, "Needs X: the ownership test result", partial=True
+        )
+    if fleet.ownership != "pass":
+        raise ValueError(f"unknown ownership result {fleet.ownership!r}")
+
+    def unreadable(why: str) -> CheckResult:
+        return CheckResult(
+            check, NOT_ASSESSED, f"checklist unreadable: {why}", partial=True
+        )
+
+    if fleet.checklist is None:
+        return unreadable(fleet.read_error or "not read")
+    if not fleet.commit:
+        return unreadable("its commit was not recorded")
+    try:
+        rows = parse_checklist(fleet.checklist)
+    except ChecklistUnreadable as err:
+        return unreadable(str(err))
+    if fleet.row_results is None:
+        return CheckResult(check, NOT_ASSESSED, "rows not run", partial=True)
+    results = dict(fleet.row_results)
+    ids = [r.get("id", "") for r in rows]
+    for status in results.values():
+        if status not in STATUSES:
+            raise ValueError(f"invalid check status {status!r}")
+    errored = [i for i in ids if results.get(i) == ERROR]
+    failed = [i for i in ids if results.get(i) == FAIL]
+    open_rows = [
+        i for i in ids if results.get(i) not in (PASS, FAIL, ERROR, NOT_APPLICABLE)
+    ]
+    if errored:
+        return CheckResult(
+            check, ERROR, "rows failed to run: " + ", ".join(errored), partial=True
+        )
+    if failed:
+        return CheckResult(
+            check, FAIL, paths=failed, detail=f"checklist {fleet.commit}"
+        )
+    if open_rows:
+        return CheckResult(
+            check,
+            NOT_ASSESSED,
+            "rows not checked: " + ", ".join(open_rows),
+            partial=True,
+        )
+    return CheckResult(check, PASS)
+
+
+# ------------------------------------------------------------------------ run
+
+
+def run_state(results: Iterable[CheckResult]) -> str:
+    """`failed` when every check errored, `partial` when any could not finish,
+    else `complete`. A check left to the model (not parsed) or to test-audit
+    (gate rows alone) does not make a run partial."""
+    items = list(results)
+    if items and all(r.status == ERROR for r in items):
+        return "failed"
+    if any(r.partial or r.status == ERROR for r in items):
+        return "partial"
+    return "complete"
+
+
+def run(
+    repo: Repo,
+    *,
+    gate_table: Mapping[str, str] | None = None,
+    fleet: FleetInput | None = None,
+    exemptions: Iterable[str] = (),
+    gate_jobs: Iterable[str] = DEFAULT_GATE_JOBS,
+    skill_dir: str | None = None,
+) -> list[CheckResult]:
+    """Every deterministic check, in CHECK_IDS order. Standalone passes no
+    `gate_table`; composed passes test-audit's. Everything else is the same."""
+    exempt = set(exemptions)
+    with contextlib.suppress(Exception):  # an unreadable README exempts nothing
+        exempt |= declared_exemptions(repo)
+    workflows: list[Workflow] | None = None
+    load_error: BaseException | None = None
+    try:
+        workflows = load_workflows(repo, skill_dir)
+    except Exception as err:  # noqa: BLE001
+        load_error = err
+
+    def with_workflows(
+        check_id: str, fn: Callable[[list[Workflow]], CheckResult]
+    ) -> CheckResult:
+        def go() -> CheckResult:
+            if workflows is None:
+                assert load_error is not None
+                raise load_error
+            return fn(workflows)
+
+        return _guard(check_id, go)
+
+    if fleet is None:
+        fleet = FleetInput(ownership=None if repo.has_remote else "no-remote")
+    gates = list(gate_jobs)
+    return [
+        with_workflows(
+            "ci-tests-wired", lambda w: ci_tests_wired(w, "ci-tests-wired" in exempt)
+        ),
+        with_workflows("ci-gate-wiring", lambda w: ci_gate_wiring(w, gates)),
+        with_workflows("workflow-parse", workflow_parse),
+        _guard("lockfile", lambda: lockfile(repo, "lockfile" in exempt)),
+        _guard("gate-rows", lambda: gate_rows(repo, gate_table)),
+        _guard("fleet-standards", lambda: fleet_standards(fleet)),
+    ]
+
+
+def finding_keys(results: Iterable[CheckResult]) -> list[str]:
+    return sorted(k for r in results for k in r.finding_keys())
+
+
+def report(results: list[CheckResult]) -> dict[str, Any]:
+    return {
+        "run_state": run_state(results),
+        "keys": finding_keys(results),
+        "checks": [r.as_dict() for r in results],
+    }
+
+
+def _load_json(path: str) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    parser.add_argument("repo")
+    parser.add_argument(
+        "--gate-table", help="JSON file: gate command -> check status (composed run)"
+    )
+    parser.add_argument("--fleet", help="JSON file with FleetInput fields")
+    parser.add_argument(
+        "--exempt", default="", help="comma-separated check ids the README exempts"
+    )
+    parser.add_argument(
+        "--gate-job",
+        action="append",
+        help="aggregate job a branch rule requires (repeatable; default ci-ok)",
+    )
+    args = parser.parse_args(argv)
+    exempt = [c for c in args.exempt.split(",") if c]
+    try:
+        repo = Repo.from_git(Path(args.repo))
+    except Exception as err:  # noqa: BLE001
+        results = [_error(c, err) for c in CHECK_IDS]
+        print(json.dumps(report(results), indent=2))
+        return 0
+    try:
+        table = _load_json(args.gate_table) if args.gate_table else None
+        fleet = FleetInput(**_load_json(args.fleet)) if args.fleet else None
+    except Exception as err:  # noqa: BLE001  unreadable input is an error, not a pass
+        results = [_error(c, err) for c in CHECK_IDS]
+        print(json.dumps(report(results), indent=2))
+        return 0
+    print(
+        json.dumps(
+            report(
+                run(
+                    repo,
+                    gate_table=table,
+                    fleet=fleet,
+                    exemptions=exempt,
+                    gate_jobs=args.gate_job or DEFAULT_GATE_JOBS,
+                )
+            ),
+            indent=2,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
