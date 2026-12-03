@@ -4,7 +4,7 @@ Skills are organized into bucket folders under skills/:
 
 Each skill is registered in `.claude-plugin/plugin.json` (`skills[]`) and linked from the top-level `README.md` with a one-line description — enforced by the `check-skill-registration` Stop hook.
 
-`shared/audit/` holds files authored once for the audit skills (the findings schema v2, its migrator and the migration matrix); they are not skills and are not registered.
+`shared/audit/` holds files authored once for the audit skills (the findings schema v2, its migrator, the migration matrix and `sources.md`, the source registry); they are not skills and are not registered.
 
 A bucket's own `README.md` is **not** required by default. Add one only when either: (a) the repo has ≥3 buckets and the top-level README is getting long, or (b) a single bucket holds ≥3 skills and a localized index aids navigation.
 
