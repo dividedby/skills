@@ -360,9 +360,7 @@ def _triggers(wf: Workflow) -> set[str]:
     on = doc.get("on") if isinstance(doc, dict) else None
     if isinstance(on, str):
         return {on}
-    if isinstance(on, list):
-        return {e for e in on if isinstance(e, str)}
-    if isinstance(on, dict):
+    if isinstance(on, (list, dict)):
         return {e for e in on if isinstance(e, str)}
     return set()
 

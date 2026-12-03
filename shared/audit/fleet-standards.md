@@ -166,8 +166,9 @@ numbers (test code, and fixtures and snapshots) and the fixture share; the flag
 follows the row's limits as written. Its limits are house rules, so say that on
 the report. A flag asks for the audit's test-suite
 review, when it has one, which reuses these numbers; the flag is not a finding
-there. It is a Low finding keyed by its row id (`fs-<row id>`), whose fix line
-points at that review's prune-and-split list. It asks for a look, not a change.
+there. It is a Low finding keyed by its row id (the calling skill names the
+key format), whose fix line points at that review's prune-and-split list.
+It asks for a look, not a change.
 
 Evidence is what the check returned, short: the matched path, the printed
 value, or "no `CHANGELOG.md`". Never print a secret, a personal address or a
@@ -211,5 +212,5 @@ Write the results to a scratchpad file (`fleet-standards.md`): the source and
 commit, the repo facts, then one line per row with id, result, severity,
 kind, evidence, fix and source. Give the path to any other reviewer in the audit;
 it may add context a row could not see. Fails
-enter the audit's findings like any other, with finding id
-`fs-<row id>`.
+enter the audit's findings like any other, keyed by row id in the form
+the calling skill names.

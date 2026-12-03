@@ -163,8 +163,8 @@ read fresh on every run and recorded with its commit (ADR 0045, D3); never a
 remembered or vendored copy. The full procedure (reading the checklist, the repo
 facts, the allowlist a row's check must pass before it runs, rating) is
 `${CLAUDE_SKILL_DIR}/shared/fleet-standards.md`; follow it, and write the row
-results into `--fleet`. Under this skill a failed row's finding key is
-`hygiene:fleet-standards:<row id>`, not the `fs-<row id>` id that file names.
+results into `--fleet`. A failed row's finding key is
+`hygiene:fleet-standards:<row id>`.
 
 - `no-remote`: `not-assessed`, reason "Needs X: a remote". No row runs.
 - `fail` (not a fleet repo): `not-applicable`. No row runs.
