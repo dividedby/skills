@@ -7,7 +7,8 @@ drift, agent-instructions) are not here; they are prose in playbook.md.
 
 Checks: ci-tests-wired, ci-gate-wiring, workflow-parse, lockfile, gate-rows and
 fleet-standards. Each yields a CheckResult with a status from the audit status
-vocabulary (shared/audit/status.py). A check that could not run is `error`, never
+vocabulary (shared/status.py, the bundled shared/audit/status.py, loaded once by
+`load_helper`). A check that could not run is `error`, never
 `pass`. Workflow YAML is read only through shared/audit/yaml_subset.py, resolved
 at runtime from ${CLAUDE_SKILL_DIR}/shared (this folder's `shared/` when the
 variable is unset); a file outside the parser's subset is "not parsed" and the
@@ -34,14 +35,6 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
-
-PASS = "pass"
-FAIL = "fail"
-NOT_APPLICABLE = "not-applicable"
-NOT_ASSESSED = "not-assessed"
-ERROR = "error"
-# Kept in step with shared/audit/status.py by the playbook test.
-STATUSES = frozenset({PASS, FAIL, NOT_APPLICABLE, NOT_ASSESSED, ERROR, "blocked"})
 
 GATE_REASON = "Needs test-audit gate results"
 NO_REMOTE_REASON = "Needs X: a remote"
@@ -89,8 +82,7 @@ class CheckResult:
     partial: bool = False
 
     def __post_init__(self) -> None:
-        if self.status not in STATUSES:
-            raise ValueError(f"invalid check status {self.status!r}")
+        _status.validate_check_status(self.status)
 
     def finding_keys(self) -> list[str]:
         if self.status != FAIL:
@@ -218,6 +210,15 @@ def load_helper(name: str, skill_dir: str | None = None) -> ModuleType:
         raise
     return module
 
+
+# The one status vocabulary: shared/audit/status.py, bundled as shared/status.py.
+_status = load_helper("status.py")
+PASS: str = _status.PASS
+FAIL: str = _status.FAIL
+NOT_APPLICABLE: str = _status.NOT_APPLICABLE
+NOT_ASSESSED: str = _status.NOT_ASSESSED
+ERROR: str = _status.ERROR
+STATUSES: frozenset[str] = _status.CHECK_STATUSES
 
 # ------------------------------------------------------------------ workflows
 
@@ -349,6 +350,48 @@ def workflow_parse(workflows: list[Workflow]) -> CheckResult:
     return CheckResult("workflow-parse", PASS)
 
 
+_MERGE_TRIGGERS = frozenset({"push", "pull_request"})
+
+
+def _triggers(wf: Workflow) -> set[str]:
+    """Event names a parsed workflow runs on: `on:` as a string, a sequence or a
+    map (the parser keeps `on` a string key)."""
+    doc = wf.value
+    on = doc.get("on") if isinstance(doc, dict) else None
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, list):
+        return {e for e in on if isinstance(e, str)}
+    if isinstance(on, dict):
+        return {e for e in on if isinstance(e, str)}
+    return set()
+
+
+def _local_call(uses: Any, local: set[str]) -> str | None:
+    """Path of the same-repo reusable workflow a `uses:` names, if tracked."""
+    if isinstance(uses, str) and uses.startswith("./"):
+        path = uses[2:].split("@")[0]
+        if path in local:
+            return path
+    return None
+
+
+def _on_merge_path(workflows: list[Workflow]) -> set[str]:
+    """Parsed workflow paths that run on push or pull_request, plus the local
+    reusable workflows they call, transitively."""
+    local = {w.path for w in workflows}
+    parsed = {w.path: w for w in workflows if w.parsed}
+    reached = {p for p, w in parsed.items() if _triggers(w) & _MERGE_TRIGGERS}
+    todo = list(reached)
+    while todo:
+        for job in _jobs(parsed[todo.pop()]).values():
+            called = _local_call(job.get("uses"), local)
+            if called in parsed and called not in reached:
+                reached.add(called)
+                todo.append(called)
+    return reached
+
+
 def ci_tests_wired(workflows: list[Workflow], exempt: bool = False) -> CheckResult:
     check = "ci-tests-wired"
     declared = "exempt: README Exemptions declares no tests or CI"
@@ -357,16 +400,23 @@ def ci_tests_wired(workflows: list[Workflow], exempt: bool = False) -> CheckResu
             check, NOT_APPLICABLE, declared if exempt else "no workflow files"
         )
     local = {w.path for w in workflows}
+    live = _on_merge_path(workflows)
     reusable: list[str] = []
+    off_path: list[Workflow] = []  # run tests, but not on push or pull_request
     for wf in (w for w in workflows if w.parsed):
         for job in _jobs(wf).values():
             if any(is_test_command(run) for run in _steps_run(job)):
-                return CheckResult(check, PASS)
+                if wf.path in live:
+                    return CheckResult(check, PASS)
+                off_path.append(wf)
+                continue
             uses = job.get("uses")
-            if isinstance(uses, str):
-                resolved = uses.startswith("./") and uses[2:].split("@")[0] in local
-                if not resolved:
-                    reusable.append(uses)
+            if (
+                wf.path in live
+                and isinstance(uses, str)
+                and _local_call(uses, local) is None
+            ):
+                reusable.append(uses)
     unparsed = _not_parsed_reason(workflows)
     if unparsed:
         return CheckResult(check, NOT_ASSESSED, unparsed, model_reads=True)
@@ -380,14 +430,20 @@ def ci_tests_wired(workflows: list[Workflow], exempt: bool = False) -> CheckResu
     if exempt:
         return CheckResult(check, NOT_APPLICABLE, declared)
     path, detail = workflows[0].path, "no step runs a test command"
-    for wf in workflows:
-        line = _commented_test(wf)
-        if line is not None:
-            path, detail = (
-                wf.path,
-                f"{wf.path}:{line}: the only test command is commented out",
-            )
-            break
+    if off_path:
+        wf = off_path[0]
+        events = ", ".join(sorted(_triggers(wf))) or "no trigger"
+        path = wf.path
+        detail = f"{wf.path}: runs tests only on {events}, not on push or pull_request"
+    else:
+        for wf in workflows:
+            line = _commented_test(wf)
+            if line is not None:
+                path, detail = (
+                    wf.path,
+                    f"{wf.path}:{line}: the only test command is commented out",
+                )
+                break
     return CheckResult(check, FAIL, paths=[path], detail=detail)
 
 
@@ -404,21 +460,42 @@ def _covered(jobs: Mapping[str, Mapping[str, Any]], gate: str) -> set:
     return seen
 
 
+_FORMAT_CHECK = re.compile(
+    r"format:check|\bruff\s+format\b[^\n;|&]*--check|\bprettier\b[^\n;|&]*--check"
+    r"|\bblack\b[^\n;|&]*--check|\bcargo\s+fmt\b[^\n;|&]*--check"
+)
+
+
+def _has_format_check(job: Mapping[str, Any]) -> bool:
+    return any(_FORMAT_CHECK.search(run) for run in _steps_run(job))
+
+
 def ci_gate_wiring(
     workflows: list[Workflow], gate_jobs: Iterable[str] = DEFAULT_GATE_JOBS
 ) -> CheckResult:
+    """The aggregate gate must wait on every job that gates a merge. `needs`
+    reaches only jobs in the same file, so a format check in another workflow
+    file is outside the gate unless a covered job calls that file."""
     check = "ci-gate-wiring"
     if not workflows:
         return CheckResult(check, NOT_APPLICABLE, "no workflow files")
-    failed: list[tuple[str, list[str]]] = []
-    found = False
-    for wf in (w for w in workflows if w.parsed):
+    gates = list(gate_jobs)
+    local = {w.path for w in workflows}
+    parsed = [w for w in workflows if w.parsed]
+    failed: list[tuple[str, str]] = []  # (evidence path, detail)
+    gate_files: set[str] = set()
+    called: set[str] = set()  # files a covered job calls: inside the gate
+    for wf in parsed:
         jobs = _jobs(wf)
-        for gate in gate_jobs:
+        for gate in gates:
             if gate not in jobs:
                 continue
-            found = True
+            gate_files.add(wf.path)
             covered = _covered(jobs, gate)
+            for jid in covered:
+                target = _local_call(jobs[jid].get("uses"), local)
+                if target:
+                    called.add(target)
             missing = sorted(
                 jid
                 for jid, job in jobs.items()
@@ -428,20 +505,38 @@ def ci_gate_wiring(
                 and (_steps_run(job) or isinstance(job.get("uses"), str))
             )
             if missing:
-                failed.append((wf.path, missing))
+                failed.append(
+                    (
+                        wf.path,
+                        f"{wf.path}: jobs outside the gate's needs: {', '.join(missing)}",
+                    )
+                )
+    if gate_files:
+        for wf in parsed:
+            if wf.path in gate_files or wf.path in called:
+                continue
+            outside = sorted(
+                jid for jid, job in _jobs(wf).items() if _has_format_check(job)
+            )
+            if outside:
+                where = ", ".join(sorted(gate_files))
+                detail = (
+                    f"{wf.path}: format check in job {', '.join(outside)} is in a "
+                    f"different file from the gate ({where}); "
+                    "`needs` cannot reach across files"
+                )
+                failed.append((wf.path, detail))
     if failed:
         return CheckResult(
             check,
             FAIL,
             paths=sorted({p for p, _ in failed}),
-            detail="; ".join(
-                f"{p}: jobs outside the gate's needs: {', '.join(m)}" for p, m in failed
-            ),
+            detail="; ".join(d for _, d in failed),
         )
     unparsed = _not_parsed_reason(workflows)
     if unparsed:
         return CheckResult(check, NOT_ASSESSED, unparsed, model_reads=True)
-    if not found:
+    if not gate_files:
         return CheckResult(check, NOT_APPLICABLE, "no aggregate gate job")
     return CheckResult(check, PASS)
 
@@ -693,10 +788,11 @@ def gate_rows(repo: Repo, gate_table: Mapping[str, str] | None = None) -> CheckR
     for path, commands in documented.items():
         for command in commands:
             status = table.get(command)
-            if status is not None and status not in STATUSES:
-                raise ValueError(
-                    f"invalid check status {status!r} for gate {command!r}"
-                )
+            if status is not None:
+                try:
+                    _status.validate_check_status(status)
+                except ValueError as err:
+                    raise ValueError(f"{err} for gate {command!r}") from None
             if status == FAIL:
                 failed.append(path)
             elif status == ERROR:
@@ -794,8 +890,7 @@ def fleet_standards(fleet: FleetInput) -> CheckResult:
     results = dict(fleet.row_results)
     ids = [r.get("id", "") for r in rows]
     for status in results.values():
-        if status not in STATUSES:
-            raise ValueError(f"invalid check status {status!r}")
+        _status.validate_check_status(status)
     errored = [i for i in ids if results.get(i) == ERROR]
     failed = [i for i in ids if results.get(i) == FAIL]
     open_rows = [

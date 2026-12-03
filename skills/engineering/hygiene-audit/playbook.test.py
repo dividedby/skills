@@ -195,6 +195,130 @@ class CiWiringTests(unittest.TestCase):
                 self.assertEqual(result_for(files, check_id).status, checks.ERROR)
 
 
+FORMAT_WORKFLOW = "name: format\n\non: [push]\n\njobs:\n" + job(
+    "format", "pnpm format:check"
+)
+
+
+class CrossFileGateTests(unittest.TestCase):
+    """`needs` cannot reach across workflow files."""
+
+    def test_a_format_check_in_another_workflow_file_fails(self):
+        files = workflow(job("build", "pnpm test"), GATE.format(needs="[build]"))
+        files[".github/workflows/format.yml"] = FORMAT_WORKFLOW
+        got = result_for(files, "ci-gate-wiring")
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertEqual(
+            got.finding_keys(), ["hygiene:ci-gate-wiring:.github/workflows/format.yml"]
+        )
+        self.assertIn("ci.yml", got.detail or "")
+
+    def test_a_format_check_in_the_gate_file_and_covered_passes(self):
+        files = workflow(
+            job("build", "pnpm test"),
+            job("format", "pnpm format:check"),
+            GATE.format(needs="[build, format]"),
+        )
+        self.assertEqual(result_for(files, "ci-gate-wiring").status, checks.PASS)
+
+    def test_a_format_workflow_called_by_a_covered_job_passes(self):
+        files = workflow(
+            job("build", "pnpm test"),
+            "  format:\n    uses: ./.github/workflows/format.yml\n",
+            GATE.format(needs="[build, format]"),
+        )
+        files[".github/workflows/format.yml"] = FORMAT_WORKFLOW.replace(
+            "[push]", "workflow_call"
+        )
+        self.assertEqual(result_for(files, "ci-gate-wiring").status, checks.PASS)
+
+    def test_a_format_check_with_no_gate_anywhere_is_not_applicable(self):
+        files = workflow(job("build", "pnpm test"))
+        files[".github/workflows/format.yml"] = FORMAT_WORKFLOW
+        self.assertEqual(
+            result_for(files, "ci-gate-wiring").status, checks.NOT_APPLICABLE
+        )
+
+    def test_an_unparsed_other_file_is_not_assessed_not_passed(self):
+        files = workflow(job("build", "pnpm test"), GATE.format(needs="[build]"))
+        files[".github/workflows/format.yml"] = (
+            "on: [push]\njobs:\n  a:\n    runs-on: &r ubuntu\n"
+        )
+        got = result_for(files, "ci-gate-wiring")
+        self.assertEqual(got.status, checks.NOT_ASSESSED)
+        self.assertTrue(got.model_reads)
+
+
+def ci_with(on: str, *, tests: bool = True) -> dict[str, str]:
+    return {
+        ".github/workflows/ci.yml": f"name: ci\n\n{on}\n\njobs:\n"
+        + job("build", "pnpm test" if tests else "pnpm build")
+    }
+
+
+class TriggerTests(unittest.TestCase):
+    """A test step counts only in a workflow that runs on push or pull_request."""
+
+    def test_the_on_forms_that_run_on_a_merge_event_pass(self):
+        forms = {
+            "string push": "on: push",
+            "string pull_request": "on: pull_request",
+            "sequence": "on: [push, workflow_dispatch]",
+            "block sequence": "on:\n  - pull_request",
+            "map": "on:\n  push:\n  workflow_dispatch:",
+            "map with branch filters": "on:\n  pull_request:\n    branches: [main]",
+            "flow map": "on: {push: {branches: [main]}}",
+        }
+        for label, on in forms.items():
+            with self.subTest(label):
+                got = result_for(ci_with(on), "ci-tests-wired")
+                self.assertEqual(got.status, checks.PASS)
+
+    def test_a_workflow_with_no_merge_trigger_does_not_count(self):
+        forms = {
+            "dispatch only": "on: workflow_dispatch",
+            "schedule only": "on:\n  schedule:\n    - cron: '0 3 * * 1'",
+            "sequence": "on: [workflow_dispatch, schedule]",
+            "map": "on:\n  workflow_dispatch:\n  release:\n    types: [published]",
+        }
+        for label, on in forms.items():
+            with self.subTest(label):
+                got = result_for(ci_with(on), "ci-tests-wired")
+                self.assertEqual(got.status, checks.FAIL)
+                self.assertEqual(
+                    got.finding_keys(),
+                    ["hygiene:ci-tests-wired:.github/workflows/ci.yml"],
+                )
+                self.assertIn("not on push or pull_request", got.detail or "")
+
+    def test_a_dispatch_only_test_workflow_beside_a_build_only_push_one_fails(self):
+        files = ci_with("on: push", tests=False)
+        files[".github/workflows/nightly.yml"] = ci_with("on: workflow_dispatch")[
+            ".github/workflows/ci.yml"
+        ]
+        got = result_for(files, "ci-tests-wired")
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertEqual(
+            got.finding_keys(), ["hygiene:ci-tests-wired:.github/workflows/nightly.yml"]
+        )
+
+    def test_a_push_workflow_with_tests_passes_beside_a_dispatch_only_one(self):
+        files = ci_with("on: push")
+        files[".github/workflows/nightly.yml"] = ci_with(
+            "on: workflow_dispatch", tests=False
+        )[".github/workflows/ci.yml"]
+        self.assertEqual(result_for(files, "ci-tests-wired").status, checks.PASS)
+
+    def test_a_reusable_test_workflow_called_only_from_dispatch_does_not_count(self):
+        files = {
+            ".github/workflows/ci.yml": "on: workflow_dispatch\n\njobs:\n"
+            "  call:\n    uses: ./.github/workflows/t.yml\n",
+            ".github/workflows/t.yml": "on: workflow_call\n\njobs:\n"
+            + job("t", "cargo test"),
+        }
+        self.assertEqual(result_for(files, "ci-tests-wired").status, checks.FAIL)
+
+
 class LockfileTests(unittest.TestCase):
     def test_a_manifest_with_dependencies_and_no_lockfile_fails_on_the_manifest(self):
         files = {"package.json": '{"dependencies": {"left-pad": "^1"}}'}
@@ -572,6 +696,10 @@ class StatusVocabularyTests(unittest.TestCase):
         self.assertEqual(checks.STATUSES, status.CHECK_STATUSES)
         for value in checks.STATUSES:
             status.validate_check_status(value)
+
+    def test_a_status_outside_the_vocabulary_raises(self):
+        with self.assertRaises(ValueError):
+            checks.CheckResult("x", "green")
 
     def test_run_states_are_known(self):
         for results in ([], [checks.CheckResult("x", checks.ERROR)]):
