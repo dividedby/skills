@@ -348,19 +348,45 @@ class ExpectationTests(unittest.TestCase):
                             row,
                         )
 
-    def test_a_manual_required_criterion_seen_only_by_automation_is_never_a_pass(self):
+    def test_a_criterion_seen_only_by_automation_is_never_a_pass(self):
         seen = []
         for name, exp in FIXTURE_EXPECTATIONS.items():
             for row in exp["checks"]:
-                if CATALOG[row["check_id"]][
-                    "method"
-                ] != "automated" and automation_only(row):
+                if automation_only(row):
                     seen.append((name, row["check_id"]))
                     with self.subTest(fixture=name, check=row["check_id"]):
                         self.assertEqual(row["status"], "not-assessed")
                         self.assertEqual(row["reason"], REASONS["manual-required"])
-        # The case is exercised, not just allowed.
-        self.assertEqual(seen, [("no-safari", "reflow")])
+        # The case is exercised for automated and manual-required criteria alike.
+        self.assertEqual(
+            seen,
+            [
+                ("no-safari", c)
+                for c in (
+                    "contrast-minimum",
+                    "no-keyboard-trap",
+                    "focus-visible",
+                    "reflow",
+                )
+            ],
+        )
+
+    def test_a_run_has_a_manual_reviewer_or_it_has_none(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            rows = exp["checks"]
+            lacking = [r for r in rows if r["reason"] == REASONS["manual-required"]]
+            reviewed = [r for r in rows if "manual-review" in r["evidence"]]
+            with self.subTest(name):
+                # One run cannot both lack a reviewer and cite a review.
+                self.assertFalse(lacking and reviewed)
+                if exp["inputs"].get("manual_review") == "unavailable":
+                    self.assertFalse(reviewed)
+                    self.assertEqual(
+                        {r["check_id"] for r in lacking},
+                        {c for c, v in CATALOG.items() if v["method"] != "real-device"},
+                    )
+                else:
+                    self.assertFalse(lacking)
 
     def test_evidence_kinds_are_known(self):
         known = set(KINDS["automated"]) | set(KINDS["judged"])
@@ -467,13 +493,13 @@ class ExpectationTests(unittest.TestCase):
                 )
                 self.assertEqual(CATALOG[row["check_id"]]["wcag"], item["wcag"])
 
-    def test_a_clean_page_with_no_device_is_not_assessed_rather_than_ready(self):
+    def test_a_clean_unattended_run_is_not_assessed_rather_than_ready(self):
         exp = FIXTURE_EXPECTATIONS["no-safari"]
         self.assertEqual(exp["findings_json"]["findings"], [])
         self.assertEqual(exp["run_state"], "partial")
         card = exp["findings_json"]["scorecard"]["areas"][0]
         self.assertEqual(card["verdict"], "not_assessed")
-        self.assertEqual(card["not_assessed_reason"], REASONS["real-device"])
+        self.assertEqual(card["not_assessed_reason"], REASONS["manual-required"])
 
     def test_no_output_claims_wcag_conformance(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():

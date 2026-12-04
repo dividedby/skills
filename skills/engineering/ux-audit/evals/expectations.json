@@ -673,10 +673,11 @@
       }
     },
     "no-safari": {
-      "description": "A clean page, audited with no real iPhone connected: the owner is not present, so the two real-device rows are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. The Chromium probe is clean at 375 px, but reflow is manual-required and nobody reviewed it, so that row is Not assessed too: automation alone never yields a pass. Nothing is reported.",
+      "description": "A clean page, audited in an unattended run: the owner is not present and no one reviews the output, so no iPhone is connected and no manual review happens. The two real-device rows are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. The Chromium probe and axe find nothing, but automation alone never yields a pass, so every other row is Not assessed too, reason 'Needs manual check', holding only its automated evidence. Nothing is reported.",
       "run_state": "partial",
       "inputs": {
-        "real_device": "unavailable"
+        "real_device": "unavailable",
+        "manual_review": "unavailable"
       },
       "later_steps": [
         "Ask the owner to be present with the iPhone ready.",
@@ -686,21 +687,21 @@
       "checks": [
         {
           "check_id": "contrast-minimum",
-          "status": "pass",
-          "reason": null,
-          "evidence": ["axe", "manual-review"]
+          "status": "not-assessed",
+          "reason": "Needs manual check",
+          "evidence": ["axe"]
         },
         {
           "check_id": "no-keyboard-trap",
-          "status": "pass",
-          "reason": null,
-          "evidence": ["probe", "manual-review"]
+          "status": "not-assessed",
+          "reason": "Needs manual check",
+          "evidence": ["probe"]
         },
         {
           "check_id": "focus-visible",
-          "status": "pass",
-          "reason": null,
-          "evidence": ["probe", "manual-review"]
+          "status": "not-assessed",
+          "reason": "Needs manual check",
+          "evidence": ["probe"]
         },
         {
           "check_id": "focus-visible-real-device",
@@ -795,7 +796,7 @@
               "area": "accessibility",
               "applies": true,
               "verdict": "not_assessed",
-              "not_assessed_reason": "Needs real-device check",
+              "not_assessed_reason": "Needs manual check",
               "top_finding": null
             }
           ],
@@ -810,6 +811,18 @@
             "browsed": true,
             "not_assessed_reason": null,
             "skipped_methods": [
+              {
+                "method": "contrast-minimum",
+                "reason": "Needs manual check"
+              },
+              {
+                "method": "no-keyboard-trap",
+                "reason": "Needs manual check"
+              },
+              {
+                "method": "focus-visible",
+                "reason": "Needs manual check"
+              },
               {
                 "method": "focus-visible-real-device",
                 "reason": "Needs real-device check"
