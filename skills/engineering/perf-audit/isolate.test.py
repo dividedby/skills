@@ -367,8 +367,8 @@ class SessionTests(NeedsIsolation):
 
     def test_a_missing_command_is_127_and_a_signal_is_128_plus_it(self):
         missing = in_session("no-such-command-for-isolate-test")
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn("isolate:", missing.stderr)
+        self.assertEqual(missing.returncode, 127)
+        self.assertIn("command not found", missing.stderr)
         killed = in_session("sh", "-c", "kill -9 $$")
         self.assertEqual(killed.returncode, 137)
 

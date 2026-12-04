@@ -1255,19 +1255,31 @@ def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int, bool]:
     `timeout <duration>`, `nice [-n <number>]` and `python <isolate.py> run
     $B/net --`. `env -i` drops what was set before it. Any other wrapper, or
     wrapper option, is refused.
+
+    `isolate.py run` execs its arguments unchanged, so after it a `NAME=value`
+    word would be run as the program: there an assignment counts only inside an
+    `env` invocation (`run $B/net -- env -i NAME=value ... <command>`).
     """
     env: dict[str, str] = {}
     seen: set[str] = set()
     isolated = False
+    in_env = False  # the words just read are `env` and its assignments
     i = 0
     while i < len(words):
         word = words[i]
+        if not _ASSIGN.match(word) and word != "env":
+            in_env = False
         if _isolate_run(words, i):
             if isolated:
                 raise _Refused("isolate.py run is nested")
             isolated = True
             i += 5
         elif _ASSIGN.match(word):
+            if isolated and not in_env:
+                raise _Refused(
+                    f"{word.split('=', 1)[0]}=... straight after isolate.py run would "
+                    "be run as the program: set it with `env NAME=value <command>`"
+                )
             name, value = word.split("=", 1)
             if name not in ENV_NAMES:
                 raise _Refused(f"the environment variable {name} is not listed")
@@ -1280,6 +1292,7 @@ def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int, bool]:
             env[name] = value
             i += 1
         elif word == "env":
+            in_env = True
             i += 1
             if words[i : i + 1] == ["-i"]:
                 env.clear()

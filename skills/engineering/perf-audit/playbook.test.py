@@ -2901,7 +2901,11 @@ class LoopbackTests(unittest.TestCase):
                 segments = checks._segments(checks._tokens(command))
                 # A lone URL names a page and runs nothing, so it needs no wrapper.
                 if len(segments) == 1 and not checks._SCHEME.match(command):
-                    wrapped = f"{RUN} {command.removeprefix('$ ')}"
+                    body = command.removeprefix("$ ")
+                    # `run` execs its arguments as given: settings go through `env`.
+                    if checks._ASSIGN.match(body):
+                        body = f"env {body}"
+                    wrapped = f"{RUN} {body}"
                     self.assertEqual(
                         checks.local_only_problems(self._wrap(wrapped, "Measure")),
                         [],
@@ -3379,7 +3383,12 @@ class IsolationRuleTests(unittest.TestCase):
         (f"{RUN} lighthouse http://127.0.0.1:3000/ --quiet", False),
         (f'{RUN} hyperfine "node a.js"', False),
         (f"{RUN} node server.js > $B/perf/server.log 2>&1 &", False),
-        (f"{RUN} GOPROXY=off GONOPROXY=none go test ./...", False),
+        (f"{RUN} env GOPROXY=off GONOPROXY=none go test ./...", False),
+        # `run` execs its arguments as given: a bare assignment would be the program.
+        (f"{RUN} GOPROXY=off GONOPROXY=none go test ./...", True),
+        (f"{RUN} timeout 60 CI=1 node a.js", True),
+        (f"{RUN} env -i PATH=$PATH CI=1 node a.js", False),
+        (f"CI=1 {RUN} node a.js", False),
         ('python3 "$CLAUDE_SKILL_DIR/isolate.py" run $B/net -- node a.js', False),
         ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/net', False),
         ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" probe $B/net', False),
@@ -3440,7 +3449,8 @@ class IsolationRuleTests(unittest.TestCase):
             "curl http://127.0.0.1:1/ http://example.com/",
         ):
             with self.subTest(command):
-                problems = self.measure(f"{RUN} {command}")
+                body = f"env {command}" if checks._ASSIGN.match(command) else command
+                problems = self.measure(f"{RUN} {body}")
                 self.assertTrue(problems)
                 self.assertTrue(
                     any(

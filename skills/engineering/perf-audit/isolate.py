@@ -300,6 +300,11 @@ def run(session: str, command: list[str]) -> int:
     if problem or state is None:
         print(f"isolate: {shown}: {problem}", file=sys.stderr)
         return EXIT_NO_SESSION
+    if shutil.which(command[0]) is None:
+        # Resolved here, so the code is 127 on both platforms (sandbox-exec would
+        # answer 71 for a command it cannot exec).
+        print(f"isolate: {shown}: command not found", file=sys.stderr)
+        return 127
     argv = command
     if state["mode"] == SANDBOX:
         argv = ["sandbox-exec", "-p", PROFILE, *command]

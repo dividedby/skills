@@ -366,8 +366,9 @@ python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- env -i PATH="$PATH" HOME=
   pnpm -C "$B/perf/<build>" start &
 ```
 
-Every invocation of an installed tool names the tools folder
-(`python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...`),
+`run` execs its arguments unchanged, so a setting goes through `env`, never straight
+after `--`. Every invocation of an installed tool names the tools folder
+(`python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- env pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...`),
 since the tools are not in the repo's copy.
 
 **Finding the probe.** This skill does not bundle it, and a standalone install of
