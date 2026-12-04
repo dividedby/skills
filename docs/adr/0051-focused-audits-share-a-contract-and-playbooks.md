@@ -1,6 +1,6 @@
 # Focused audits share a contract and playbooks
 
-> **Status: Proposed** — drafted for maintainer review (2026-12-04). **Amends [ADR 0042](./0042-repo-audit-becomes-a-read-only-report.md).**
+> **Status: Accepted** — maintainer decision (2026-12-04). **Amends [ADR 0042](./0042-repo-audit-becomes-a-read-only-report.md).**
 
 ## Context
 
