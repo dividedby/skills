@@ -31,7 +31,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # perf-audit's isolate.py makes an unprivileged user and network namespace.
+      # Ubuntu 24.04 restricts that through AppArmor; lift it for the test run.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run all standalone self-tests
+        env:
+          # isolate.test.py fails, instead of skipping, when isolation is unavailable.
+          PERF_AUDIT_REQUIRE_ISOLATION: "1"
         run: |
           set -e
           shopt -s nullglob globstar

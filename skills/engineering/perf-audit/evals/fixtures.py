@@ -1,6 +1,6 @@
-"""Generate the perf-audit eval fixtures: three small synthetic git repos.
+"""Generate the perf-audit eval fixtures: four small synthetic git repos.
 
-Each is a one-page static web site with a committed results file,
+Each is a one-page static web site. Three have a committed results file,
 `perf/lab-results.json`, that holds synthetic Lighthouse lab runs for three
 builds: baseline A, baseline A' (the same build measured again, the A/A pair
 that sets the noise band) and candidate B. The numbers are declared here, not
@@ -15,6 +15,9 @@ browser run and no network call by the generator.
   below-floor     B was measured three times before the run budget ran out,
                   under the five-run floor; the three runs look like a large
                   regression, and no verdict is given on them
+  no-isolation    the run-time isolation probe reported `unavailable`, so
+                  nothing was measured: no results file, and the lab row is
+                  Not assessed with the probe's reason
 
 Tool and build versions are placeholders (`0.0.0-fixture`, the site's own
 `package.json` version); no real tool release is named. Nothing here is real
@@ -40,6 +43,7 @@ FIXTURES = [
     "lcp-regression",
     "within-noise",
     "below-floor",
+    "no-isolation",
 ]
 MARKER = ".eval-fixture-root"
 
@@ -52,6 +56,9 @@ Commit = tuple[str, dict[str, File]]
 _BASE_EPOCH = 1768478400
 
 _TOOLS = {"lighthouse": "0.0.0-fixture", "chromium": "0.0.0-fixture"}
+# The isolation every planted measurement says it ran under (a synthetic value,
+# like the tool versions: nothing here was run).
+_ISOLATION = "netns"
 _BASELINE_BUILD = "1.0.0"
 _CANDIDATE_BUILD = "1.1.0"
 
@@ -138,6 +145,16 @@ is build {candidate}.
 """
 
 
+_NO_RUNS_README = """\
+# {name}
+
+{blurb}
+
+There are no lab runs: the audit could not establish run-time network isolation,
+so it measured nothing.
+"""
+
+
 def _package(name: str, version: str) -> str:
     return (
         json.dumps({"name": name, "version": version, "private": True}, indent=2) + "\n"
@@ -159,6 +176,7 @@ def _measurement(
         "role": role,
         "build": build,
         "tool_versions": dict(_TOOLS),
+        "environment": {"isolation": _ISOLATION},
         "cache": "cold",
         "runs": [
             {"lcp_ms": a, "tbt_ms": b, "cls": c} for a, b, c in zip(lcp_ms, tbt_ms, cls)
@@ -178,6 +196,27 @@ def _site(
     measurements: list[dict],
 ) -> list[Commit]:
     page = {"title": title, "blurb": blurb}
+    measured = bool(measurements)
+    results: list[Commit] = (
+        [
+            (
+                "Record the lab runs",
+                {"perf/lab-results.json": _file(_results(measurements))},
+            )
+        ]
+        if measured
+        else []
+    )
+    readme = (
+        _README.format(
+            name=name,
+            blurb=blurb,
+            baseline=_BASELINE_BUILD,
+            candidate=_CANDIDATE_BUILD,
+        )
+        if measured
+        else _NO_RUNS_README.format(name=name, blurb=blurb)
+    )
     return [
         (
             "Add the page and its styles",
@@ -195,23 +234,8 @@ def _site(
                 "package.json": _file(_package(name, _CANDIDATE_BUILD)),
             },
         ),
-        (
-            "Record the lab runs",
-            {"perf/lab-results.json": _file(_results(measurements))},
-        ),
-        (
-            "Document it",
-            {
-                "README.md": _file(
-                    _README.format(
-                        name=name,
-                        blurb=blurb,
-                        baseline=_BASELINE_BUILD,
-                        candidate=_CANDIDATE_BUILD,
-                    )
-                )
-            },
-        ),
+        *results,
+        ("Document it", {"README.md": _file(readme)}),
     ]
 
 
@@ -326,10 +350,21 @@ def _below_floor() -> list[Commit]:
     )
 
 
+def _no_isolation() -> list[Commit]:
+    return _site(
+        "canal-locks",
+        "Canal lock times",
+        "A one-page canal lock timetable.",
+        _DEFERRED,
+        [],
+    )
+
+
 _BUILDERS = {
     "lcp-regression": _lcp_regression,
     "within-noise": _within_noise,
     "below-floor": _below_floor,
+    "no-isolation": _no_isolation,
 }
 
 

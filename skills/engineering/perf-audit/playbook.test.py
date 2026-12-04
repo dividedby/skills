@@ -7,6 +7,12 @@ inside the A/A noise band is inconclusive; a measurement below its floor is Not
 assessed; a record without its tool, versions, run count, spread or environment
 is refused; no command targets a host that is not loopback.
 
+Run-time isolation (isolate.py) is tested in isolate.test.py; here only the
+rules checks.py applies to it: every measured command outside Setup runs under
+`isolate.py run`, a lab record names its isolation, sets measured under different
+isolation are not compared, and a probe that said `unavailable` leaves the lab
+rows Not assessed.
+
 Needs only the standard library.
 
 Run: python3 -B skills/engineering/perf-audit/playbook.test.py
@@ -52,6 +58,8 @@ CATALOG = EXPECTATIONS["checks"]
 FIXTURES = EXPECTATIONS["fixtures"]
 REASONS = EXPECTATIONS["reasons"]
 FIXTURE_NAMES = sorted(FIXTURES)
+# The fixtures that measured something; the others have no lab runs.
+MEASURED_NAMES = [n for n in FIXTURE_NAMES if FIXTURES[n]["comparison"]]
 LAB = "lab-lcp-regression"
 
 
@@ -68,13 +76,30 @@ def lab_runs(name: str) -> dict[str, list[int]]:
 
 def run_input(name: str) -> dict[str, Any]:
     """The `evaluate` input a run of this fixture would hand the script."""
-    exp, runs = FIXTURES[name], lab_runs(name)
+    exp = FIXTURES[name]
+    if not exp["comparison"]:
+        # The probe said `unavailable`: the lab row is a gap with the probe's reason.
+        return {
+            "budget": exp["inputs"]["budget"],
+            "comparisons": [
+                {
+                    "check_id": LAB,
+                    "klass": "page-load",
+                    "metric": "lcp_ms",
+                    "missing": "isolation",
+                    "why": exp["inputs"]["isolation_reason"],
+                }
+            ],
+            "findings": exp["findings_json"]["findings"],
+        }
+    runs = lab_runs(name)
     measurements = [
         {
             "id": m["id"],
             "role": m["role"],
             "tool": m["tool"],
             "tool_versions": m["tool_versions"],
+            "environment": m["environment"],
             "build": m["build"],
             "cache": m["cache"],
             "runs": runs[m["id"]],
@@ -120,6 +145,7 @@ def comparison(runs: dict[str, list[int]], **over: Any) -> dict[str, Any]:
                 "role": role,
                 "tool": "lighthouse",
                 "tool_versions": {"lighthouse": "1.0.0", "chromium": "2.0.0"},
+                "environment": {"isolation": "netns"},
                 "build": "1.0.0",
                 "cache": "cold",
                 "runs": values,
@@ -176,7 +202,7 @@ class CatalogAgreesWithTheFixtures(unittest.TestCase):
                 self.assertEqual(checks.STATUS_OF[outcome], status)
 
     def test_the_noise_band_is_the_fixtures_formula(self):
-        for name in FIXTURE_NAMES:
+        for name in MEASURED_NAMES:
             runs = lab_runs(name)
             with self.subTest(name):
                 self.assertEqual(
@@ -298,7 +324,7 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(checks.noise_band(ap, a), want)
 
     def test_the_fixtures_deltas_classify_as_expected(self):
-        for name in FIXTURE_NAMES:
+        for name in MEASURED_NAMES:
             comp = FIXTURES[name]["comparison"]
             if comp["delta_ms"] is None:
                 continue
@@ -450,7 +476,7 @@ class MeasurementRecordTests(unittest.TestCase):
             evaluate_one(bad)
 
     def test_evaluate_emits_the_records_the_fixtures_expect(self):
-        for name in FIXTURE_NAMES:
+        for name in MEASURED_NAMES:
             with self.subTest(name):
                 out = checks.evaluate(run_input(name))
                 self.assertEqual(
@@ -514,6 +540,9 @@ class EvaluateTests(unittest.TestCase):
                     out["checks"], [{"area": "performance", **r} for r in exp["checks"]]
                 )
                 self.assertEqual(out["run_state"], exp["run_state"])
+                if not exp["comparison"]:
+                    self.assertEqual(out["comparisons"], [])
+                    continue
                 (comp,) = out["comparisons"]
                 want = exp["comparison"]
                 self.assertEqual(comp["noise_band"], want["noise_band_ms"])
@@ -1772,6 +1801,9 @@ SPAN_CASES = [
     ("(cd x && npm ci)", True),
 ]
 
+# The wrapper every command outside Setup runs under.
+RUN = 'python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net --'
+
 # Markdown shapes: (label, document, is a problem reported).
 MARKDOWN_SHAPES = [
     (
@@ -1781,12 +1813,12 @@ MARKDOWN_SHAPES = [
     ),
     (
         "continuation of an allowed command",
-        "## Run\n\n```sh\ntimeout 60 \\\n  node a.js \\\n  --flag\n```\n",
+        f"## Run\n\n```sh\n{RUN} \\\n  timeout 60 \\\n  node a.js \\\n  --flag\n```\n",
         False,
     ),
     (
         "comment and blank lines in a fence",
-        "## Run\n\n```sh\n# measure\n\nnode a.js\n```\n",
+        f"## Run\n\n```sh\n# measure\n\n{RUN} node a.js\n```\n",
         False,
     ),
     ("prompt in a fence", "## Run\n\n```console\n$ pip install x\n```\n", True),
@@ -1887,12 +1919,12 @@ MARKDOWN_SHAPES = [
     ),
     (
         "a CRLF block of allowed commands",
-        "## Run\n\n```sh\r\nnode a.js\r\nnode b.js\r\n```\r\n",
+        f"## Run\n\n```sh\r\n{RUN} node a.js\r\n{RUN} node b.js\r\n```\r\n",
         False,
     ),
     (
         "a continuation after a comment-like word in an argument",
-        "## Run\n\n```sh\nnode a.js a#b \\\n  --flag\n```\n",
+        f"## Run\n\n```sh\n{RUN} node a.js a#b \\\n  --flag\n```\n",
         False,
     ),
 ]
@@ -2713,9 +2745,9 @@ class LoopbackTests(unittest.TestCase):
                 self.assertTrue(checks.local_only_problems(doc))
 
     def test_a_loopback_command_in_setup_and_a_host_in_a_measured_command(self):
-        ok = "## Setup\n\n```sh\npnpm install\n```\n## Run\n\n`curl http://localhost:1/`\n"
+        ok = f"## Setup\n\n```sh\npnpm install\n```\n## Run\n\n`{RUN} curl http://localhost:1/`\n"
         self.assertEqual(checks.local_only_problems(ok), [])
-        bad = "## Setup\n\n```sh\npnpm install\n```\n## Run\n\n`curl https://example.com/`\n"
+        bad = f"## Setup\n\n```sh\npnpm install\n```\n## Run\n\n`{RUN} curl https://example.com/`\n"
         self.assertTrue(checks.local_only_problems(bad))
 
     def test_links_and_prose_outside_commands_are_not_commands(self):
@@ -2853,14 +2885,33 @@ class LoopbackTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(bool(checks.local_only_problems(doc)), refused)
 
-    def test_every_allowlisted_form_is_allowed_in_and_out_of_setup(self):
+    def test_every_allowlisted_form_is_allowed_in_setup_and_under_the_wrapper_out_of_it(
+        self,
+    ):
         for command in ALLOWED + ALLOWED_ROUND2:
             with self.subTest(command):
                 self.assertEqual(checks.measurement_refusals(command), [])
-                for section in ("Measure", "Setup"):
-                    self.assertEqual(
-                        checks.local_only_problems(self._wrap(command, section)), []
+                self.assertEqual(
+                    checks.local_only_problems(self._wrap(command, "Setup")), []
+                )
+                # Outside Setup the only thing missing is the wrapper.
+                problems = checks.local_only_problems(self._wrap(command, "Measure"))
+                for problem in problems:
+                    self.assertIn(checks.ISOLATION_ADVICE, problem)
+                segments = checks._segments(checks._tokens(command))
+                # A lone URL names a page and runs nothing, so it needs no wrapper.
+                if len(segments) == 1 and not checks._SCHEME.match(command):
+                    body = command.removeprefix("$ ")
+                    # `run` execs its arguments as given: settings go through `env`.
+                    if checks._ASSIGN.match(body):
+                        body = f"env {body}"
+                    wrapped = f"{RUN} {body}"
+                    wrapped_problems = checks.local_only_problems(
+                        self._wrap(wrapped, "Measure")
                     )
+                    # cd, sleep, kill and wait are top-level commands only.
+                    top_level = segments[0][0] in checks.UNISOLATED_TOOLS
+                    self.assertEqual(bool(wrapped_problems), top_level)
 
     def test_a_backslash_continues_a_line_only_as_its_very_last_character(self):
         cases = (
@@ -3316,6 +3367,280 @@ class LoopbackTests(unittest.TestCase):
                 self.assertTrue(any(needle in f" {c} " for c in refused_in_setup))
 
 
+class IsolationRuleTests(unittest.TestCase):
+    """The rules checks.py applies to run-time isolation (#827)."""
+
+    @staticmethod
+    def measure(command: str) -> list[str]:
+        return checks.local_only_problems(f"## Measure\n\n```sh\n{command}\n```\n")
+
+    # (command, a problem is reported outside Setup)
+    CASES = (
+        ("node a.js", True),
+        ("lighthouse http://127.0.0.1:3000/ --quiet", True),
+        ("curl -s http://127.0.0.1:3000/", True),
+        ('hyperfine "node a.js"', True),
+        (f"{RUN} node a.js", False),
+        (f'{RUN} env -i PATH="$PATH" HOME="$B/home" timeout 60 node a.js', False),
+        (f"{RUN} lighthouse http://127.0.0.1:3000/ --quiet", False),
+        (f'{RUN} hyperfine "node a.js"', False),
+        (f"{RUN} node server.js > $B/perf/server.log 2>&1 &", False),
+        (f"{RUN} env GOPROXY=off GONOPROXY=none go test ./...", False),
+        # cd, sleep, kill and wait are the shell's, not what the wrapper runs.
+        (f"{RUN} wait", True),
+        (f"{RUN} kill $!", True),
+        (f"{RUN} sleep 2", True),
+        (f"{RUN} cd $B/perf", True),
+        # An assignment counts at the very start or as an `env` argument only.
+        (f"timeout 60 CI=1 {RUN} node a.js", True),
+        (f"time CI=1 {RUN} node a.js", True),
+        (f"nice CI=1 {RUN} node a.js", True),
+        (f"nice -n 5 CI=1 {RUN} node a.js", True),
+        (f"{RUN} time CI=1 node a.js", True),
+        (f"{RUN} nice CI=1 node a.js", True),
+        (f"{RUN} env timeout 60 CI=1 node a.js", True),
+        (f"CI=1 timeout 60 {RUN} node a.js", False),
+        (f"{RUN} timeout 60 env CI=1 node a.js", False),
+        (f"{RUN} env -i PATH=$PATH CI=1 timeout 60 node a.js", False),
+        # `run` execs its arguments as given: a bare assignment would be the program.
+        (f"{RUN} GOPROXY=off GONOPROXY=none go test ./...", True),
+        (f"{RUN} timeout 60 CI=1 node a.js", True),
+        (f"{RUN} env -i PATH=$PATH CI=1 node a.js", False),
+        (f"CI=1 {RUN} node a.js", False),
+        ('python3 "$CLAUDE_SKILL_DIR/isolate.py" run $B/net -- node a.js', False),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/net', False),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" probe $B/net', False),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" stop $B/net', False),
+        ("cd $B/perf/x", False),
+        ("sleep 2", False),
+        ("kill $!", False),
+        ("wait", False),
+        # Only the segments that are wrapped are covered.
+        (f"{RUN} node a.js && node b.js", True),
+        (f"{RUN} node a.js ; curl http://127.0.0.1:1/", True),
+        (f"{RUN} node a.js & node b.js", True),
+        (f"{RUN} node a.js | node b.js", True),
+        (f"cd x && {RUN} node a.js", False),
+        (f"{RUN} node a.js & sleep 1 ; kill $!", False),
+        # Not the wrapper: another session, no `--`, nothing after it, another
+        # script, another subcommand, nested.
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/other -- node a.js', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net node a.js', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net --', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/other.py" run $B/net -- node a.js', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" status $B/net', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/other', True),
+        ('python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/net extra', True),
+        (f"{RUN} {RUN} node a.js", True),
+        # `start`, `probe` and `stop` take no part in the wrapper's own command.
+        (f"pnpm_config_pm_on_fail=ignore pnpm exec {RUN} node a.js", True),
+        (
+            'pnpm_config_pm_on_fail=ignore pnpm exec python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/net',
+            True,
+        ),
+    )
+
+    def test_a_command_outside_setup_runs_under_isolate_run_or_is_one_of_the_exempt(
+        self,
+    ):
+        for command, refused in self.CASES:
+            with self.subTest(command):
+                self.assertEqual(bool(self.measure(command)), refused)
+
+    def test_a_missing_wrapper_is_named_as_that_and_not_as_an_allowlist_gap(self):
+        (problem,) = self.measure("node a.js")
+        self.assertIn(checks.ISOLATION_ADVICE, problem)
+        self.assertNotIn(checks.ALLOWLIST_ADVICE, problem)
+        self.assertTrue(problem.startswith("node a.js: "))
+
+    def test_the_wrapper_does_not_widen_the_allowlist(self):
+        for command in (
+            "pip install x",
+            "node a.js && git fetch origin",
+            "NPM_CONFIG_REGISTRY=http://127.0.0.1:1/ node a.js",
+            "GOFLAGS=-mod=mod go test ./...",
+            "pnpm start",
+            "pnpm_config_pm_on_fail=ignore pnpm start",
+            "cargo bench --offline",
+            "go test ./...",
+            "node $(echo a.js)",
+            "curl http://127.0.0.1:1/ http://example.com/",
+        ):
+            with self.subTest(command):
+                body = f"env {command}" if checks._ASSIGN.match(command) else command
+                problems = self.measure(f"{RUN} {body}")
+                self.assertTrue(problems)
+                self.assertTrue(
+                    any(
+                        checks.ALLOWLIST_ADVICE in p or "example.com" in p
+                        for p in problems
+                    )
+                )
+
+    def test_the_wrapper_is_not_needed_in_setup_and_does_nothing_there(self):
+        for command in ("pnpm install", f"{RUN} pnpm install"):
+            with self.subTest(command):
+                doc = f"## Setup\n\n```sh\n{command}\n```\n"
+                self.assertEqual(checks.local_only_problems(doc), [])
+
+    def test_the_allowlist_alone_does_not_ask_for_the_wrapper(self):
+        self.assertEqual(checks.measurement_refusals("node a.js"), [])
+        self.assertTrue(
+            checks.measurement_refusals("node a.js", require_isolation=True)
+        )
+        self.assertEqual(
+            checks.measurement_refusals(f"{RUN} node a.js", require_isolation=True), []
+        )
+
+    def test_the_playbook_starts_the_session_and_wraps_its_measured_commands(self):
+        text = (HERE / "playbook.md").read_text(encoding="utf-8")
+        setup, rest = checks.split_setup(text)
+        commands = checks.commands_of(rest)
+        for sub in ("start", "probe", "stop"):
+            with self.subTest(sub):
+                self.assertTrue(
+                    any(f'isolate.py" {sub} $B/net' in c for c in commands), sub
+                )
+        # The pre-flight, the app, every Lighthouse run and the evaluation.
+        for needle in ("probe.js", "lighthouse http", "start &", "checks.py"):
+            with self.subTest(needle):
+                wrapped = [c for c in commands if needle in c]
+                self.assertTrue(wrapped)
+                self.assertTrue(
+                    all(c.startswith(RUN.removesuffix(" --")) for c in wrapped), wrapped
+                )
+        self.assertEqual(checks.local_only_problems(text), [])
+        self.assertEqual(
+            [c for c in checks.commands_of(setup) if "isolate.py" in c], []
+        )
+
+    def test_the_playbook_states_the_limit_the_maintainer_accepted(self):
+        text = " ".join((HERE / "playbook.md").read_text(encoding="utf-8").split())
+        self.assertRegex(
+            text,
+            r"swallows the refusal and exits 0 is still measured, since nothing "
+            r"left the machine, but no `error` is raised",
+        )
+
+    # ---- the isolation a record carries
+
+    def test_a_lab_record_names_the_isolation_it_ran_under(self):
+        base = record()
+        self.assertEqual(checks.validate_measurement(base), [])
+        gone = {k: v for k, v in base.items() if k != "environment"}
+        cases = {
+            "missing": gone,
+            "empty": {**base, "environment": {}},
+            "not a mapping": {**base, "environment": "netns"},
+            "not a mode": {**base, "environment": {"isolation": "none"}},
+            "unavailable is not a mode a measurement ran under": {
+                **base,
+                "environment": {"isolation": "unavailable"},
+            },
+        }
+        for label, bad in cases.items():
+            with self.subTest(label):
+                problems = checks.validate_measurement(bad)
+                self.assertTrue(any("environment.isolation" in p for p in problems))
+        for mode in checks.ISOLATION_MODES:
+            with self.subTest(mode):
+                ok = {**base, "environment": {"isolation": mode}}
+                self.assertEqual(checks.validate_measurement(ok), [])
+        self.assertEqual(checks.ISOLATION_MODES, ("sandbox-exec", "netns"))
+
+    def test_every_class_of_record_needs_it(self):
+        for klass in checks.FLOORS:
+            with self.subTest(klass):
+                bad = record()
+                if klass != "page-load":
+                    bad = {**bad, "warmups": 3}
+                del bad["environment"]
+                self.assertTrue(
+                    any(
+                        "environment.isolation" in p
+                        for p in checks.validate_measurement(bad, klass)
+                    )
+                )
+
+    def test_sets_measured_under_different_isolation_are_not_compared(self):
+        comp = comparison({**CLEAN, "candidate": FIVE})
+        self.assertEqual(row_of(evaluate_one(comp), LAB)["outcome"], "inconclusive")
+        for role in ("baseline", "baseline-repeat", "candidate"):
+            with self.subTest(role):
+                mixed = copy.deepcopy(comp)
+                next(m for m in mixed["measurements"] if m["role"] == role)[
+                    "environment"
+                ] = {"isolation": "sandbox-exec"}
+                with self.assertRaisesRegex(ValueError, "different isolation"):
+                    evaluate_one(mixed)
+
+    def test_a_comparison_without_the_isolation_is_refused_and_not_decided(self):
+        comp = comparison({**CLEAN, "candidate": FIVE})
+        del comp["measurements"][2]["environment"]
+        with self.assertRaisesRegex(ValueError, "environment.isolation"):
+            evaluate_one(comp)
+
+    # ---- the probe said `unavailable`
+
+    def unavailable(self, **over: Any) -> dict[str, Any]:
+        return {
+            "check_id": LAB,
+            "klass": "page-load",
+            "metric": "lcp_ms",
+            "missing": "isolation",
+            **over,
+        }
+
+    def test_with_no_isolation_the_lab_row_is_not_assessed_with_the_probes_reason(
+        self,
+    ):
+        out = evaluate_one(
+            self.unavailable(why="user namespaces are disabled on this host")
+        )
+        row = row_of(out, LAB)
+        self.assertEqual(
+            (row["status"], row["outcome"], row["evidence"]),
+            ("not-assessed", "isolation-missing", []),
+        )
+        self.assertEqual(
+            row["reason"],
+            "Needs run-time network isolation: user namespaces are disabled on this host",
+        )
+        self.assertEqual(out["run_state"], "partial")
+        self.assertEqual(out["comparisons"], [])
+        self.assertEqual(
+            (out["coverage"]["ran"], out["coverage"]["measured"]), (False, False)
+        )
+        self.assertEqual(out["areas"]["performance"]["verdict"], "not_assessed")
+        self.assertEqual(
+            out["areas"]["performance"]["not_assessed_reason"], row["reason"]
+        )
+
+    def test_the_reason_is_still_given_when_the_probe_gave_none(self):
+        row = row_of(evaluate_one(self.unavailable()), LAB)
+        self.assertEqual(row["reason"], "Needs run-time network isolation")
+        self.assertEqual(row["status"], "not-assessed")
+
+    def test_a_row_cannot_be_both_isolation_missing_and_an_error(self):
+        with self.assertRaises(ValueError):
+            evaluate_one(self.unavailable(error="boom"))
+
+    def test_an_isolated_set_that_failed_is_an_error_naming_the_command(self):
+        line = "isolate: pnpm start: exit 1 under loopback-only network"
+        row = row_of(
+            evaluate_one(
+                {
+                    "check_id": LAB,
+                    "klass": "page-load",
+                    "metric": "lcp_ms",
+                    "error": line,
+                }
+            ),
+            LAB,
+        )
+        self.assertEqual((row["status"], row["reason"]), ("error", line))
+
+
 class CommandLineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -3358,9 +3683,13 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(self.run_cli("findings", json.dumps(broken)).returncode, 1)
 
     def test_hosts_exits_non_zero_on_a_remote_host_only(self):
-        ok = self.run_cli("hosts", "```sh\nlighthouse http://127.0.0.1:1/\n```\n")
+        ok = self.run_cli(
+            "hosts", f"```sh\n{RUN} lighthouse http://127.0.0.1:1/\n```\n"
+        )
         self.assertEqual(ok.returncode, 0)
-        bad = self.run_cli("hosts", "```sh\nlighthouse https://example.com/\n```\n")
+        bad = self.run_cli(
+            "hosts", f"```sh\n{RUN} lighthouse https://example.com/\n```\n"
+        )
         self.assertEqual(bad.returncode, 1)
         self.assertIn("example.com", bad.stdout)
 
@@ -3460,10 +3789,12 @@ class PlaybookTests(unittest.TestCase):
             *(reason for _, reason in checks.MISSING.values()),
         }
         quoted = [
-            q
+            q.removesuffix(": <why>")
             for q in re.findall(r'"([^"]+)"', text)
             if re.match(
-                r"(Inconclusive|Below the|No field|Needs dep|Untrusted|No base)", q
+                r"(Inconclusive|Below the|No field|Needs dep|Needs run|Untrusted"
+                r"|No base)",
+                q,
             )
         ]
         self.assertTrue(quoted)
