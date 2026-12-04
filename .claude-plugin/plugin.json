@@ -1,6 +1,7 @@
 {
   "name": "dividedby-skills",
   "skills": [
+    "./skills/engineering/arch-audit",
     "./skills/engineering/council",
     "./skills/engineering/data-audit",
     "./skills/engineering/hygiene-audit",
