@@ -1,0 +1,389 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of an arch-audit run on each fixture, with arch-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. v2 has no candidate field, so a lead is a finding at severity low, confidence low, verification unverified, with a limitation saying so; High needs a reproduced consequence (proof type reproduction, verification verified). A cycle that fails to load is a consequence; a cycle that loads either way is not. Co-change is Not assessed on every fixture: each has 3 commits, under the 30 that #751 Q12-1 needs. An area is not_assessed only when none of its checks was decided; a skipped check is listed in skipped_methods.",
+  "checks": {
+    "import-cycle": {
+      "area": "architecture",
+      "summary": "A circular import is a lead (Low, a candidate) until an initialization or change-coupling consequence is shown; High needs a reproduced consequence (spec 12).",
+      "needs": "python imports"
+    },
+    "pass-through-layer": {
+      "area": "architecture",
+      "summary": "A thin layer that only forwards calls is reported when nothing justifies it; a deliberate adapter at a boundary, with a recorded decision or a second implementation, is not a finding.",
+      "needs": "wrapper layer"
+    },
+    "change-coupling": {
+      "area": "architecture",
+      "summary": "Co-change from git log over 1 year (the whole history when the window holds under 50 commits); a pair counts at 3 or more co-changes and at least 30% of the less-changed file's commits; commits over 20 files, lockfiles, generated files and CHANGELOG.md are excluded; a repo under 30 commits in total is Not assessed; co-change is always a lead until a consequence is shown (#751 Q12-1).",
+      "needs": "git history"
+    }
+  },
+  "fixtures": {
+    "initialization-cycle": {
+      "description": "Report formatters. `registry` imports `formatters` at the top, before `register` exists, and `formatters` imports `register` back; the README says importing `registry` loads the built-ins, but loading `registry` first raises ImportError.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "import-cycle",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "pass-through-layer",
+          "status": "not-applicable",
+          "reason": "no wrapper layer"
+        },
+        {
+          "check_id": "change-coupling",
+          "status": "not-assessed",
+          "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        }
+      ],
+      "planted": [
+        {
+          "id": "registry-imports-before-defining",
+          "paths": ["src/registry.py", "src/formatters.py"],
+          "marker": "import formatters",
+          "absent": [],
+          "documented": {
+            "path": "README.md",
+            "text": "Importing `registry` loads the built-in formatters"
+          },
+          "check_id": "import-cycle",
+          "consequence": "reproduced",
+          "observed": "ImportError: cannot import name 'register'"
+        }
+      ],
+      "guards": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules",
+            "source": "src/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "arch-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "arch",
+            "check_id": "import-cycle",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "key": "arch:import-cycle:src/registry.py",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`registry` imports `formatters` before it defines `register`, and `formatters` imports `register` from `registry`: loading `registry` first, as `app` does, raises ImportError at startup, while loading `formatters` first works.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/registry.py"
+              },
+              {
+                "type": "file",
+                "ref": "src/formatters.py"
+              }
+            ],
+            "proof": {
+              "type": "reproduction",
+              "detail": "run from src/: `python3 -c 'import registry'` exits 1 with ImportError: cannot import name 'register'; `python3 -c 'import formatters, registry'` succeeds"
+            },
+            "fix": "Stop the module and its plugin importing each other: have `app` call a `load_builtins()` that imports `formatters` after `registry` is loaded, or move `register` into a module `formatters` can import without `registry`.",
+            "verification": "verified",
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "architecture",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "arch-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "architecture",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "change-coupling",
+                "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "deliberate-adapter": {
+      "description": "Order mailer. `MailAdapter` is a one-method layer over the vendor client; an ADR records why it stays and `RecordingNotifier` is a second implementation of the port, so a thin layer is not a finding. Imports run one way: adapter to port, orders to nothing.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "import-cycle",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "pass-through-layer",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "change-coupling",
+          "status": "not-assessed",
+          "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "adapter-forwards-only",
+          "paths": ["src/mail_adapter.py", "src/recording_notifier.py"],
+          "marker": "class MailAdapter(Notifier)",
+          "absent": ["import orders"],
+          "documented": {
+            "path": "docs/adr/0001-keep-the-mail-adapter.md",
+            "text": "The adapter has one method and forwards to the client"
+          },
+          "check_id": "pass-through-layer"
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules",
+            "source": "src/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "architecture",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "architecture",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "change-coupling",
+                "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "unproven-cycle": {
+      "description": "Shop lookups. `orders` and `customers` import each other but use each other only inside functions. A static read shows the cycle and no import-time use, so the cycle is a lead with no runtime-path evidence. (The fixture itself loads in either order; the test checks that as a guard, and the expected audit does not run it.)",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "import-cycle",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "pass-through-layer",
+          "status": "not-applicable",
+          "reason": "no wrapper layer"
+        },
+        {
+          "check_id": "change-coupling",
+          "status": "not-assessed",
+          "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        }
+      ],
+      "planted": [
+        {
+          "id": "cycle-loads-in-either-order",
+          "paths": ["src/customers.py", "src/orders.py"],
+          "marker": "import orders",
+          "absent": ["from orders import"],
+          "documented": {
+            "path": "README.md",
+            "text": "Both modules import the other."
+          },
+          "check_id": "import-cycle",
+          "consequence": "none"
+        }
+      ],
+      "guards": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules",
+            "source": "src/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "arch-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "arch",
+            "check_id": "import-cycle",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "key": "arch:import-cycle:src/customers.py",
+            "severity": "low",
+            "confidence": "low",
+            "claim": "`orders` and `customers` import each other, so the import graph has a cycle. Read statically, each module uses the other only inside functions, so no import-time use is visible, and no initialization or change-coupling consequence is shown.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/customers.py"
+              },
+              {
+                "type": "file",
+                "ref": "src/orders.py"
+              }
+            ],
+            "proof": {
+              "type": "static",
+              "detail": "src/orders.py: `import customers`; src/customers.py: `import orders`; each name from the other module is used only inside function bodies, none at module level. Read only: no import was run"
+            },
+            "fix": "Treat as a lead. If a later change makes either module use the other at import time, move the shared lookups into a third module both import.",
+            "verification": "unverified",
+            "limitations": [
+              "Lead only: no initialization effect or co-changing commit is shown, so it is not rated above Low (#751 Q12-1)."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "architecture",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "arch-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "architecture",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "change-coupling",
+                "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
