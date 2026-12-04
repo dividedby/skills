@@ -3,8 +3,9 @@
 How `arch-audit` answers one question: where does the way this repo is put
 together make a concrete change or a failure harder than it has to be? The same
 playbook runs standalone and under an orchestrator; the keys and statuses it
-produces do not depend on which. It reasons from the code and its history. It
-asks nothing of the maintainer, writes no glossary or ADR into the repo, and
+produces do not depend on which. It reasons from the code and its history. Its
+only question to the maintainer is the one-time trust question before running
+code (see Trust and execution); it writes no glossary or ADR into the repo and
 proposes no refactor for looks alone.
 
 Two kinds of check, one catalog:
