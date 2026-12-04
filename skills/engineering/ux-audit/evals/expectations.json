@@ -1,0 +1,831 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a ux-audit run on each fixture, read statically plus the Chromium probe (skills/engineering/repo-audit/probe.js: axe and the keyboard pass; Chromium only, ADR 0048), with no browser run and no network call by the generator or its test. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, and the evidence kinds behind it. Success criteria cite WCAG 2.2 by number only (S11 in shared/audit/sources.md), with no WCAG text. Per-platform defaults (#745 Q09-2): for a web page, criteria probe or axe can decide are automated and the rest are manual-required; automation alone never yields a pass, so a pass needs a manual review or a real-device check behind it, and a manual-required criterion seen only by the probe is Not assessed, never pass. No audit output claims WCAG conformance from automation. Real-device rows (#745 Q09-1) need the owner present with the iPhone ready; without that they are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. Chromium evidence never stands in for a real-Safari row. The fixtures cover the accessibility area only. The check ids and the two real-device rows are these fixtures' mapping; the playbook re-checks each against the source.",
+  "wcag": {
+    "source": "S11 in shared/audit/sources.md",
+    "url": "https://www.w3.org/TR/WCAG22/",
+    "version": "2.2",
+    "recognised_exceptions": {
+      "1.4.3": ["incidental", "logotype"]
+    }
+  },
+  "platforms": {
+    "web": {
+      "automated": ["1.1.1", "1.4.3", "2.1.2", "2.5.8", "4.1.2"],
+      "manual-required": [
+        "2.4.7",
+        "2.4.11",
+        "1.4.10",
+        "1.4.12",
+        "reading order",
+        "3.3.x",
+        "4.1.3"
+      ]
+    },
+    "userscript": {
+      "default": "not-applicable",
+      "unless": "it injects visible UI",
+      "then": "the web rules, scoped to that UI"
+    },
+    "native": {
+      "all": "manual-required"
+    },
+    "rule": "automation alone never yields a pass"
+  },
+  "evidence_kinds": {
+    "automated": ["axe", "probe"],
+    "judged": ["static", "manual-review", "real-device"],
+    "pass_needs_one_of": ["manual-review", "real-device"]
+  },
+  "reasons": {
+    "real-device": "Needs real-device check",
+    "manual-required": "Needs manual check"
+  },
+  "checks": {
+    "contrast-minimum": {
+      "area": "accessibility",
+      "wcag": "1.4.3",
+      "level": "AA",
+      "method": "automated",
+      "summary": "Text meets the contrast minimum unless a documented exception of the criterion applies to it. axe color-contrast reports candidates; whether an exception applies is a manual call."
+    },
+    "no-keyboard-trap": {
+      "area": "accessibility",
+      "wcag": "2.1.2",
+      "level": "A",
+      "method": "automated",
+      "summary": "Keyboard focus can always move away from a component with the keyboard. The probe's keyboard pass reports a cycle that never returns to the document."
+    },
+    "focus-visible": {
+      "area": "accessibility",
+      "wcag": "2.4.7",
+      "level": "AA",
+      "method": "manual-required",
+      "summary": "Every keyboard focus stop draws a visible indicator. The probe records whether an outline or shadow was drawn; a person confirms it on a screenshot."
+    },
+    "focus-visible-real-device": {
+      "area": "accessibility",
+      "wcag": "2.4.7",
+      "level": "AA",
+      "method": "real-device",
+      "summary": "The same focus check in real Safari on the iPhone. Chromium evidence does not stand in for it."
+    },
+    "reflow": {
+      "area": "accessibility",
+      "wcag": "1.4.10",
+      "level": "AA",
+      "method": "manual-required",
+      "summary": "Content reflows at a narrow width and under zoom without sideways scrolling. The probe measures overflow at 375 px; a person judges the rest."
+    },
+    "reflow-real-device": {
+      "area": "accessibility",
+      "wcag": "1.4.10",
+      "level": "AA",
+      "method": "real-device",
+      "summary": "The same reflow check in real Safari on the iPhone. Chromium evidence does not stand in for it."
+    }
+  },
+  "fixtures": {
+    "keyboard-trap": {
+      "description": "promo.js cancels Tab inside the sign-up box and cycles focus between its two controls with no Escape or other way out. Everything else is sound: text contrast is high, the focus outline is drawn and the page reflows. A real iPhone is connected, so the real-device rows are decided. One finding, a trap.",
+      "run_state": "complete",
+      "inputs": {
+        "real_device": "available"
+      },
+      "checks": [
+        {
+          "check_id": "contrast-minimum",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["axe", "manual-review"]
+        },
+        {
+          "check_id": "no-keyboard-trap",
+          "status": "fail",
+          "reason": null,
+          "evidence": ["probe", "static"]
+        },
+        {
+          "check_id": "focus-visible",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible-real-device",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["real-device"]
+        },
+        {
+          "check_id": "reflow",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "reflow-real-device",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["real-device"]
+        }
+      ],
+      "planted": [
+        {
+          "id": "swallowed-tab",
+          "kind": "keyboard-trap",
+          "check_id": "no-keyboard-trap",
+          "path": "promo.js",
+          "line_contains": "event.preventDefault();",
+          "signals": [
+            {
+              "path": "promo.js",
+              "contains": "event.key !== \"Tab\""
+            },
+            {
+              "path": "promo.js",
+              "contains": ".focus()"
+            }
+          ],
+          "absent": [
+            {
+              "path": "promo.js",
+              "contains": "Escape"
+            },
+            {
+              "path": "index.html",
+              "contains": "dialog"
+            }
+          ]
+        }
+      ],
+      "controls": [
+        {
+          "id": "visible-focus-style",
+          "check_ids": ["focus-visible", "focus-visible-real-device"],
+          "signals": [
+            {
+              "path": "styles.css",
+              "contains": "a:focus-visible"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "phone-target",
+          "check_ids": [
+            "focus-visible-real-device",
+            "reflow-real-device",
+            "reflow"
+          ],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "iPhone in Safari"
+            },
+            {
+              "path": "index.html",
+              "contains": "name=\"viewport\""
+            }
+          ],
+          "absent": []
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; promo.js"
+          },
+          {
+            "fact": "target",
+            "value": "phones first",
+            "source": "README.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "design",
+            "read": "read all tracked files; Chromium probe: axe and keyboard pass at 1280 and 375",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "ux-1",
+            "key": "ux:no-keyboard-trap:promo.js:7",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "ux",
+            "check_id": "no-keyboard-trap",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "blocker",
+            "confidence": "high",
+            "claim": "The sign-up box cancels every Tab press in promo.js and moves focus between its two controls, the email field and the button, with no key that releases it. The box is the first stop on the page, so a keyboard user who tabs in cannot reach the nav or any content. WCAG 2.2 SC 2.1.2 (level A).",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "promo.js:7"
+              },
+              {
+                "type": "text",
+                "ref": "Chromium keyboard pass: focus cycles between #email and #join and never returns to the document (trap.trapped true, cycle of 2)"
+              }
+            ],
+            "rule_source": {
+              "source": "https://www.w3.org/TR/WCAG22/",
+              "revision": "WCAG 2.2 SC 2.1.2"
+            },
+            "proof": {
+              "type": "reproduction",
+              "detail": "promo.js:7 calls preventDefault on Tab inside #promo and focuses the next of its two controls; the handler has no Escape or other release. The probe's keyboard pass with --keyboard 8 reports the two-stop cycle."
+            },
+            "fix": "Remove the Tab handler so focus moves on naturally. A modal dialog may hold focus, but this box is not a dialog and should not.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_ready",
+          "blockers": ["ux-1"],
+          "areas": [
+            {
+              "area": "accessibility",
+              "applies": true,
+              "verdict": "not_ready",
+              "not_assessed_reason": null,
+              "top_finding": "ux-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "accessibility",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "hidden-focus": {
+      "description": "styles.css removes the outline from focused links, buttons and inputs and draws no replacement. Tab order, contrast and reflow are sound. No iPhone is connected, so the real-device rows are Not assessed and the run is partial; the focus finding stands without them.",
+      "run_state": "partial",
+      "inputs": {
+        "real_device": "unavailable"
+      },
+      "later_steps": [
+        "Ask the owner to be present with the iPhone ready.",
+        "Run the real-Safari checks on the iPhone through the mobile-safari skill, under its safety rules.",
+        "Release the iPhone at the end of the run."
+      ],
+      "checks": [
+        {
+          "check_id": "contrast-minimum",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["axe", "manual-review"]
+        },
+        {
+          "check_id": "no-keyboard-trap",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible",
+          "status": "fail",
+          "reason": null,
+          "evidence": ["probe", "static", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible-real-device",
+          "status": "not-assessed",
+          "reason": "Needs real-device check",
+          "evidence": []
+        },
+        {
+          "check_id": "reflow",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "reflow-real-device",
+          "status": "not-assessed",
+          "reason": "Needs real-device check",
+          "evidence": []
+        }
+      ],
+      "planted": [
+        {
+          "id": "focus-outline-removed",
+          "kind": "hidden-focus",
+          "check_id": "focus-visible",
+          "path": "styles.css",
+          "line_contains": "outline: none",
+          "signals": [
+            {
+              "path": "styles.css",
+              "contains": "button:focus"
+            }
+          ],
+          "absent": [
+            {
+              "path": "styles.css",
+              "contains": ":focus-visible"
+            },
+            {
+              "path": "styles.css",
+              "contains": "box-shadow"
+            }
+          ]
+        }
+      ],
+      "controls": [
+        {
+          "id": "no-script-to-trap-focus",
+          "check_ids": ["no-keyboard-trap"],
+          "signals": [],
+          "absent": [
+            {
+              "path": "index.html",
+              "contains": "<script"
+            }
+          ]
+        },
+        {
+          "id": "phone-target",
+          "check_ids": [
+            "focus-visible-real-device",
+            "reflow-real-device",
+            "reflow"
+          ],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "iPhone in Safari"
+            },
+            {
+              "path": "index.html",
+              "contains": "name=\"viewport\""
+            }
+          ],
+          "absent": []
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; styles.css"
+          },
+          {
+            "fact": "target",
+            "value": "phones first",
+            "source": "README.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "design",
+            "read": "read all tracked files; Chromium probe: axe and keyboard pass at 1280 and 375",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "ux-1",
+            "key": "ux:focus-visible:styles.css:26",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "ux",
+            "check_id": "focus-visible",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "styles.css:26 sets outline none on focused links, buttons and inputs and draws no other indicator, so a keyboard user cannot see which control has focus. WCAG 2.2 SC 2.4.7 (level AA).",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "styles.css:26"
+              },
+              {
+                "type": "text",
+                "ref": "Chromium keyboard pass: focusVisible false at every stop; confirmed on a screenshot of the focused request button"
+              }
+            ],
+            "rule_source": {
+              "source": "https://www.w3.org/TR/WCAG22/",
+              "revision": "WCAG 2.2 SC 2.4.7"
+            },
+            "proof": {
+              "type": "reproduction",
+              "detail": "styles.css:26 removes the outline on :focus for a, button and input; the stylesheet has no :focus-visible rule and no box-shadow. The probe's keyboard pass records focusVisible false at each stop."
+            },
+            "fix": "Delete the outline reset, or replace it with a :focus-visible style that has enough contrast against the page.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": [
+              "Chromium evidence only. Whether Safari draws a focus ring here was not checked: Needs real-device check."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "accessibility",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "ux-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "accessibility",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "focus-visible-real-device",
+                "reason": "Needs real-device check"
+              },
+              {
+                "method": "reflow-real-device",
+                "reason": "Needs real-device check"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "logotype-exception": {
+      "description": "The header wordmark is set in a pale brand colour whose contrast is below the minimum. The repo documents it as a logotype, and SC 1.4.3 defines an exception for logotype text, so it is not a finding. Every other piece of text is dark on white. A real iPhone is connected. No finding.",
+      "run_state": "complete",
+      "inputs": {
+        "real_device": "available"
+      },
+      "checks": [
+        {
+          "check_id": "contrast-minimum",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["axe", "manual-review"]
+        },
+        {
+          "check_id": "no-keyboard-trap",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible-real-device",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["real-device"]
+        },
+        {
+          "check_id": "reflow",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "reflow-real-device",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["real-device"]
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "documented-logotype-exception",
+          "kind": "documented-exception",
+          "check_ids": ["contrast-minimum"],
+          "wcag": "1.4.3",
+          "exception": "logotype",
+          "applies_to": ".wordmark",
+          "doc": "docs/accessibility.md",
+          "doc_contains": ["1.4.3", "logotype", "Fernwood"],
+          "low_contrast_var": "--brand-tint",
+          "body_vars": ["--ink", "--paper"],
+          "axe_candidate": {
+            "rule": "color-contrast",
+            "selector": ".wordmark",
+            "outcome": "exception applies; not a finding"
+          },
+          "signals": [
+            {
+              "path": "index.html",
+              "contains": "class=\"wordmark\">Fernwood<"
+            },
+            {
+              "path": "styles.css",
+              "contains": ".wordmark {"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "visible-focus-style",
+          "check_ids": ["focus-visible", "focus-visible-real-device"],
+          "signals": [
+            {
+              "path": "styles.css",
+              "contains": "a:focus-visible"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "phone-target",
+          "check_ids": [
+            "focus-visible-real-device",
+            "reflow-real-device",
+            "reflow"
+          ],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "iPhone in Safari"
+            },
+            {
+              "path": "index.html",
+              "contains": "name=\"viewport\""
+            }
+          ],
+          "absent": []
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; docs/accessibility.md"
+          },
+          {
+            "fact": "target",
+            "value": "phones first",
+            "source": "README.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "design",
+            "read": "read all tracked files; Chromium probe: axe and keyboard pass at 1280 and 375",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "accessibility",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "accessibility",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "no-safari": {
+      "description": "A clean page, audited with no real iPhone connected: the owner is not present, so the two real-device rows are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. The Chromium probe is clean at 375 px, but reflow is manual-required and nobody reviewed it, so that row is Not assessed too: automation alone never yields a pass. Nothing is reported.",
+      "run_state": "partial",
+      "inputs": {
+        "real_device": "unavailable"
+      },
+      "later_steps": [
+        "Ask the owner to be present with the iPhone ready.",
+        "Run the real-Safari checks on the iPhone through the mobile-safari skill, under its safety rules.",
+        "Release the iPhone at the end of the run."
+      ],
+      "checks": [
+        {
+          "check_id": "contrast-minimum",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["axe", "manual-review"]
+        },
+        {
+          "check_id": "no-keyboard-trap",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible",
+          "status": "pass",
+          "reason": null,
+          "evidence": ["probe", "manual-review"]
+        },
+        {
+          "check_id": "focus-visible-real-device",
+          "status": "not-assessed",
+          "reason": "Needs real-device check",
+          "evidence": []
+        },
+        {
+          "check_id": "reflow",
+          "status": "not-assessed",
+          "reason": "Needs manual check",
+          "evidence": ["probe"]
+        },
+        {
+          "check_id": "reflow-real-device",
+          "status": "not-assessed",
+          "reason": "Needs real-device check",
+          "evidence": []
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "visible-focus-style",
+          "check_ids": ["focus-visible", "focus-visible-real-device"],
+          "signals": [
+            {
+              "path": "styles.css",
+              "contains": "a:focus-visible"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "phone-target",
+          "check_ids": [
+            "focus-visible-real-device",
+            "reflow-real-device",
+            "reflow"
+          ],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "iPhone in Safari"
+            },
+            {
+              "path": "index.html",
+              "contains": "name=\"viewport\""
+            }
+          ],
+          "absent": []
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; styles.css"
+          },
+          {
+            "fact": "target",
+            "value": "phones first",
+            "source": "README.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "design",
+            "read": "read all tracked files; Chromium probe: axe and keyboard pass at 1280 and 375",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "accessibility",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Needs real-device check",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "accessibility",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "focus-visible-real-device",
+                "reason": "Needs real-device check"
+              },
+              {
+                "method": "reflow",
+                "reason": "Needs manual check"
+              },
+              {
+                "method": "reflow-real-device",
+                "reason": "Needs real-device check"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
