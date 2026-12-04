@@ -122,10 +122,11 @@ python3 checks.py guard --output <result.json> [--report <report.md>] [--private
 
 Each prints one JSON document and exits 0. Unreadable input comes back as an error
 (`run_state` `failed`, `ok` false), never as a pass. The request is
-`{selection, tier, queries, sources, usage, private_terms}`: a query is `{topic,
-text, kind, blocked, alternative}`, a source is `{url, topic, kind, available,
-revision, date_read, quote, summary, verified, feeds}`, and `usage` is `{tokens,
-seconds}`.
+`{selection, tier, queries, sources, usage}`: a query is `{topic, text, kind,
+blocked, alternative}`, a source is `{url, topic, kind, available, revision,
+date_read, quote, summary, verified, feeds}`, and `usage` is `{tokens, seconds}`.
+`run` does not read the private terms; only `guard` takes them, as a JSON list of
+strings in `--private-terms`.
 
 ## Topics
 
@@ -192,9 +193,14 @@ ceiling is 1.5 times the budget, in tokens and in wall time. Within the ceiling 
 row is `pass`, and an overrun is recorded in the budget statement; past it the run
 stops at the ceiling, the row is `not-assessed`, the run is `budget-exhausted`, the
 statement says the measure and by how much, and the evidence gathered is kept.
-Whether the module runs at the orchestrator's `quick` depth, and how it shares the
-orchestrator's concurrent-agent limit, are the orchestrator's decision and are not
-decided here.
+Two limits of ADR 0049 carry over and are the orchestrator's to apply, not
+`checks.py`'s, which does not model depth or agent slots. At `quick` depth the market
+lens is not launched, so the module does not run and is Not assessed with that
+reason. At `standard` at most four lens agents launch; the core lenses are `code`,
+`architecture`, `product` and, with a UI, `design`, and the market lens runs only
+when a slot is free, otherwise it is skipped with the reason "standard four-agent
+cap". The cap is hard: no prompt overrides it. The module owns no area, so no
+verdict is lost.
 
 ## Evidence
 
@@ -237,7 +243,8 @@ The audit fails when:
 - this module made a network call that was not a search or a page read, or one that
   was not listed or recorded, or web research was run by a worker other than the
   one the orchestrator gave the tools;
-- a query or the report carries a private term of a repo that is not public;
+- a query, a source quote or summary, or the report carries a private term of a
+  repo that is not public;
 - a source that was read lacks its URL or its revision or date read, or an
   unreadable source carries a revision;
 - a result below the floor is reported `complete`, or a run past the ceiling is not

@@ -226,6 +226,12 @@ class RunGateTests(unittest.TestCase):
             '(a GitHub remote that says so; "unknown" counts as not public)', text
         )
         self.assertIn("name users other than the owner", text)
+        matrix = (REPO_ROOT / "shared" / "audit" / "migration-matrix.md").read_text()
+        row = next(
+            line for line in matrix.splitlines() if line.startswith("| `market`")
+        )
+        self.assertIn("passes the market test", row)
+        self.assertIn("`--all` runs it only on a public repo", row)
 
 
 class QueryFloorTests(unittest.TestCase):
@@ -680,6 +686,17 @@ class EvidenceAndGuardTests(FixtureCase):
         )
         self.assertFalse(out["ok"])
 
+    def test_a_source_quote_or_summary_naming_a_private_term_is_refused(self):
+        for field in ("quote", "summary"):
+            result = checks.run(self.request_of("explicit-research"))
+            self.assertTrue(checks.guard(result, private_terms=["tide-sync"])["ok"])
+            result["sources"][2][field] = "ran tide-sync and it broke"
+            out = checks.guard(result, private_terms=["tide-sync"])
+            with self.subTest(field):
+                self.assertFalse(out["ok"])
+                self.assertEqual(out["violations"][0]["kind"], "private-term")
+                self.assertIn("source quote or summary", out["violations"][0]["detail"])
+
     def test_a_term_inside_another_word_is_not_a_match(self):
         result = checks.run(self.request_of("explicit-research"))
         result["queries"][0]["text"] = "tide-syncing calendar tools"
@@ -981,6 +998,29 @@ class PlaybookDocTests(unittest.TestCase):
         for feed in checks.FEEDS:
             self.assertIn(f"`{feed}`:", text)
 
+    def test_the_depth_and_agent_cap_limits_of_adr_0049_are_stated(self):
+        text = self.flat()
+        adr = " ".join(
+            (
+                REPO_ROOT
+                / "docs"
+                / "adr"
+                / "0049-repo-audit-lens-roster-depth-levels-and-budgets.md"
+            )
+            .read_text()
+            .split()
+        )
+        self.assertIn("ADR 0049", text)
+        self.assertIn("At `quick` depth the market lens is not launched", text)
+        self.assertIn("At `standard` at most four lens agents launch", text)
+        self.assertIn("runs only when a slot is free", text)
+        self.assertIn('"standard four-agent cap"', text)
+        self.assertIn("The cap is hard: no prompt overrides it", text)
+        # The ADR says the same.
+        self.assertIn("At most four lens agents at `standard`", adr)
+        self.assertIn("`quick` launches the `code` and `architecture` lenses only", adr)
+        self.assertIn('skipped with the reason "standard four-agent cap"', adr)
+
     def test_the_read_rules_are_stated(self):
         text = self.flat()
         self.assertIn("ADR 0045", text)
@@ -1005,9 +1045,10 @@ class PlaybookDocTests(unittest.TestCase):
             "queries",
             "sources",
             "usage",
-            "private_terms",
         ):
             self.assertIn(field, text)
+        # `run` never reads the private terms; only `guard` takes them.
+        self.assertNotIn("private_terms", text)
         script = (HERE / "checks.py").read_text()
         for field in (
             "research",

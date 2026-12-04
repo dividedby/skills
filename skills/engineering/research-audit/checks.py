@@ -773,7 +773,7 @@ def guard(
 
     - `rated`: the module owns no area and rates nothing, so a finding, an area
       entry, a coverage entry or a severity or verdict anywhere in it is refused.
-    - `private-term`: a query, quote or the report carries a term the caller names
+    - `private-term`: a query, a source quote or summary, or the report carries a term the caller names
       as private to the audited repo (its name or owner): the queries go to a
       public service.
     """
@@ -792,10 +792,22 @@ def guard(
     sent = [str(q.get("text", "")) for q in output.get("queries") or []] + [
         str(q.get("alternative") or "") for q in output.get("queries") or []
     ]
+    quoted = [
+        str(s.get(field) or "")
+        for s in output.get("sources") or []
+        for field in ("quote", "summary")
+    ]
     for term in terms:
         if any(_mentions(text, term) for text in sent):
             violations.append(
                 {"kind": "private-term", "detail": "a query names a private term"}
+            )
+        if any(_mentions(text, term) for text in quoted):
+            violations.append(
+                {
+                    "kind": "private-term",
+                    "detail": "a source quote or summary names a private term",
+                }
             )
         if report and _mentions(report, term):
             violations.append(
