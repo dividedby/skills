@@ -250,7 +250,7 @@
       }
     },
     "unproven-cycle": {
-      "description": "Shop lookups. `orders` and `customers` import each other but use each other only inside functions, so both import orders load and the calls work: the cycle is a lead with no runtime-path evidence.",
+      "description": "Shop lookups. `orders` and `customers` import each other but use each other only inside functions. A static read shows the cycle and no import-time use, so the cycle is a lead with no runtime-path evidence. (The fixture itself loads in either order; the test checks that as a guard, and the expected audit does not run it.)",
       "run_state": "complete",
       "checks": [
         {
@@ -330,7 +330,7 @@
             "key": "arch:import-cycle:src/customers.py",
             "severity": "low",
             "confidence": "low",
-            "claim": "`orders` and `customers` import each other, so the import graph has a cycle. Both import orders load and each module uses the other only at call time, so no initialization or change-coupling consequence is shown.",
+            "claim": "`orders` and `customers` import each other, so the import graph has a cycle. Read statically, each module uses the other only inside functions, so no import-time use is visible, and no initialization or change-coupling consequence is shown.",
             "evidence": [
               {
                 "type": "file",
@@ -343,7 +343,7 @@
             ],
             "proof": {
               "type": "static",
-              "detail": "src/orders.py: `import customers`; src/customers.py: `import orders`; no import order fails and no call path hits a half-loaded module"
+              "detail": "src/orders.py: `import customers`; src/customers.py: `import orders`; each name from the other module is used only inside function bodies, none at module level. Read only: no import was run"
             },
             "fix": "Treat as a lead. If a later change makes either module use the other at import time, move the shared lookups into a third module both import.",
             "verification": "unverified",

@@ -312,6 +312,32 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(graph["mail_adapter"], {"ports"})
         self.assertEqual(graph["orders"], set())
 
+    def test_the_lead_cycle_has_no_import_time_use_of_the_other_module(self):
+        # What the expected finding's static proof says: each module names the
+        # other only inside function bodies, never at module level.
+        repo = self.first["unproven-cycle"]
+        for mod, other in (("orders", "customers"), ("customers", "orders")):
+            tree = ast.parse((repo / "src" / f"{mod}.py").read_text())
+            top_level = [
+                n
+                for n in tree.body
+                if not isinstance(
+                    n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.Expr)
+                )
+            ]
+            with self.subTest(mod):
+                for node in top_level:
+                    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                    self.assertNotIn(other, names)
+                inside = [
+                    n.id
+                    for fn in tree.body
+                    if isinstance(fn, ast.FunctionDef)
+                    for n in ast.walk(fn)
+                    if isinstance(n, ast.Name)
+                ]
+                self.assertIn(other, inside)
+
     def test_change_coupling_is_not_assessed_below_the_commit_minimum(self):
         # #751 Q12-1: under 30 commits in total the row is Not assessed, and the
         # reason states the count the run saw.
