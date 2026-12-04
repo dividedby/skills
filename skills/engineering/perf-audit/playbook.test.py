@@ -2906,10 +2906,12 @@ class LoopbackTests(unittest.TestCase):
                     if checks._ASSIGN.match(body):
                         body = f"env {body}"
                     wrapped = f"{RUN} {body}"
-                    self.assertEqual(
-                        checks.local_only_problems(self._wrap(wrapped, "Measure")),
-                        [],
+                    wrapped_problems = checks.local_only_problems(
+                        self._wrap(wrapped, "Measure")
                     )
+                    # cd, sleep, kill and wait are top-level commands only.
+                    top_level = segments[0][0] in checks.UNISOLATED_TOOLS
+                    self.assertEqual(bool(wrapped_problems), top_level)
 
     def test_a_backslash_continues_a_line_only_as_its_very_last_character(self):
         cases = (
@@ -3384,6 +3386,22 @@ class IsolationRuleTests(unittest.TestCase):
         (f'{RUN} hyperfine "node a.js"', False),
         (f"{RUN} node server.js > $B/perf/server.log 2>&1 &", False),
         (f"{RUN} env GOPROXY=off GONOPROXY=none go test ./...", False),
+        # cd, sleep, kill and wait are the shell's, not what the wrapper runs.
+        (f"{RUN} wait", True),
+        (f"{RUN} kill $!", True),
+        (f"{RUN} sleep 2", True),
+        (f"{RUN} cd $B/perf", True),
+        # An assignment counts at the very start or as an `env` argument only.
+        (f"timeout 60 CI=1 {RUN} node a.js", True),
+        (f"time CI=1 {RUN} node a.js", True),
+        (f"nice CI=1 {RUN} node a.js", True),
+        (f"nice -n 5 CI=1 {RUN} node a.js", True),
+        (f"{RUN} time CI=1 node a.js", True),
+        (f"{RUN} nice CI=1 node a.js", True),
+        (f"{RUN} env timeout 60 CI=1 node a.js", True),
+        (f"CI=1 timeout 60 {RUN} node a.js", False),
+        (f"{RUN} timeout 60 env CI=1 node a.js", False),
+        (f"{RUN} env -i PATH=$PATH CI=1 timeout 60 node a.js", False),
         # `run` execs its arguments as given: a bare assignment would be the program.
         (f"{RUN} GOPROXY=off GONOPROXY=none go test ./...", True),
         (f"{RUN} timeout 60 CI=1 node a.js", True),

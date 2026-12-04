@@ -1256,30 +1256,34 @@ def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int, bool]:
     $B/net --`. `env -i` drops what was set before it. Any other wrapper, or
     wrapper option, is refused.
 
-    `isolate.py run` execs its arguments unchanged, so after it a `NAME=value`
-    word would be run as the program: there an assignment counts only inside an
-    `env` invocation (`run $B/net -- env -i NAME=value ... <command>`).
+    A `NAME=value` word counts only at the very start of the command (the
+    shell's prefix assignments) or as an argument of `env`. After `timeout`,
+    `time`, `nice` or `isolate.py run --`, which exec their arguments unchanged,
+    it would be run as the program, so it is refused: use `env NAME=value`.
     """
     env: dict[str, str] = {}
     seen: set[str] = set()
     isolated = False
     in_env = False  # the words just read are `env` and its assignments
+    started = False  # a word other than a prefix assignment has been read
     i = 0
     while i < len(words):
         word = words[i]
         if not _ASSIGN.match(word) and word != "env":
             in_env = False
+        if _ASSIGN.match(word) and started and not in_env:
+            raise _Refused(
+                f"{word.split('=', 1)[0]}=... after a wrapper would be run as the "
+                "program: set it with `env NAME=value <command>`"
+            )
+        if not _ASSIGN.match(word):
+            started = True
         if _isolate_run(words, i):
             if isolated:
                 raise _Refused("isolate.py run is nested")
             isolated = True
             i += 5
         elif _ASSIGN.match(word):
-            if isolated and not in_env:
-                raise _Refused(
-                    f"{word.split('=', 1)[0]}=... straight after isolate.py run would "
-                    "be run as the program: set it with `env NAME=value <command>`"
-                )
             name, value = word.split("=", 1)
             if name not in ENV_NAMES:
                 raise _Refused(f"the environment variable {name} is not listed")
@@ -1560,6 +1564,10 @@ def _refusals(command: str, require_isolation: bool = False) -> list[str]:
         try:
             env, start, isolated = _prefix(words)
             _check_command(words[start:], env)
+            if isolated and words[start] in UNISOLATED_TOOLS:
+                raise _Refused(
+                    f"{words[start]} is run by the shell, not under isolate.py run"
+                )
             if (
                 require_isolation
                 and not isolated
