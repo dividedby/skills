@@ -1,0 +1,434 @@
+"""Generate the infra-audit eval fixtures: five small synthetic git repos.
+
+Each plants one infra situation; `expectations.json` says what an audit must
+report for it, with no live collector and no scanner run by the generator.
+
+  compose-privileged   a Compose service runs `privileged: true` on
+                       `network_mode: host` and nothing says why
+  compose-justified    the same service, with its privileges justified in
+                       docs/privileges.md; nothing is reported
+  iac-no-collector     an OpenTofu repo with a remote backend, a managed
+                       certificate and server backups; drift, deployed TLS,
+                       backup history and restore evidence need a live
+                       collector, so they are not assessed
+  cis-matching         the host declares Docker Engine 23.0.6, the Docker
+                       version these fixtures declare the CIS rows for (a
+                       pairing made up to test the version gate, not read from
+                       the benchmark), so the row applies and the service
+                       misses it
+  cis-nonmatching      the same Compose file with Docker Engine 27.1.1
+                       declared; the row is not applied and nothing is reported
+
+Nothing here is real data: hosts end in `.invalid`, no file holds a credential.
+The CIS Docker Benchmark is linked and cited by recommendation number only; its
+text is not copied. The output is deterministic: running the generator twice
+gives the same commit and tree SHAs. Nothing is written inside this repo; the
+caller names the output directory.
+
+Run: python3 fixtures.py <outdir> [--only compose-privileged,cis-matching]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+FIXTURES = [
+    "compose-privileged",
+    "compose-justified",
+    "iac-no-collector",
+    "cis-matching",
+    "cis-nonmatching",
+]
+MARKER = ".eval-fixture-root"
+
+# A file is its text and whether it is executable.
+File = tuple[str, bool]
+# A commit is its message and the files it adds or changes.
+Commit = tuple[str, dict[str, File]]
+
+# 2026-01-15T12:00:00Z; each commit is one minute after the last.
+_BASE_EPOCH = 1768478400
+
+
+class FixtureError(Exception):
+    pass
+
+
+def _file(text: str, exe: bool = False) -> File:
+    return (text, exe)
+
+
+# ------------------------------------------------------------ compose, relay
+
+_RELAY_DOCKERFILE = """\
+FROM alpine:3.19.1
+COPY relay.sh /usr/local/bin/relay.sh
+HEALTHCHECK CMD ["/usr/local/bin/relay.sh", "--check"]
+ENTRYPOINT ["/usr/local/bin/relay.sh"]
+"""
+
+_RELAY_SH = """\
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = "--check" ]; then
+  exec ip link show tun0 > /dev/null
+fi
+
+ip tuntap add dev tun0 mode tun
+ip link set tun0 up
+exec relayd --upstream "$RELAY_UPSTREAM"
+"""
+
+# The service block is the same text in both relay fixtures; only the comment
+# above `services:` differs.
+_RELAY_SERVICE = """\
+services:
+  relay:
+    build: ./relay
+    image: acme/relay:{tag}
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    environment:
+      RELAY_UPSTREAM: upstream.example.invalid:9000
+"""
+
+_RELAY_README = """\
+# relay-node
+
+Runs the `relay` container, which forwards traffic between the host's network
+interfaces and an upstream peer.
+
+## Run
+
+    docker compose up -d
+"""
+
+_RELAY_PRIVILEGES = """\
+# Privileges
+
+## relay
+
+- `privileged: true`: relay creates the `tun0` tunnel device when it starts,
+  which an unprivileged container cannot do.
+- `network_mode: host`: relay forwards packets between the host's own
+  interfaces, so it must share the host network namespace.
+
+Reviewed 2026-01-15 by the maintainers. Revisit when the tunnel moves to
+userspace.
+"""
+
+
+def _relay_base(tag: str) -> dict[str, File]:
+    return {
+        "docker-compose.yml": _file(_RELAY_SERVICE.format(tag=tag)),
+        "relay/Dockerfile": _file(_RELAY_DOCKERFILE),
+        "relay/relay.sh": _file(_RELAY_SH, exe=True),
+    }
+
+
+def _compose_privileged() -> list[Commit]:
+    return [
+        ("Add the relay service", _relay_base("1.4.1")),
+        ("Document how to run it", {"README.md": _file(_RELAY_README)}),
+        (
+            "Bump the relay image",
+            {"docker-compose.yml": _file(_RELAY_SERVICE.format(tag="1.4.2"))},
+        ),
+    ]
+
+
+def _compose_justified() -> list[Commit]:
+    pointer = "# relay's privileges are justified in docs/privileges.md.\n"
+    return [
+        ("Add the relay service", _relay_base("1.4.1")),
+        ("Document how to run it", {"README.md": _file(_RELAY_README)}),
+        (
+            "Document why relay needs its privileges",
+            {
+                "docs/privileges.md": _file(_RELAY_PRIVILEGES),
+                "docker-compose.yml": _file(
+                    pointer + _RELAY_SERVICE.format(tag="1.4.2")
+                ),
+            },
+        ),
+    ]
+
+
+# ------------------------------------------------------- compose, notes app
+
+_APP_COMPOSE = """\
+services:
+  app:
+    image: acme/notes:2.3.0
+    restart: unless-stopped
+    user: "10001:10001"
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      NOTES_BACKEND: https://api.example.invalid
+"""
+
+_APP_README = """\
+# notes-host
+
+Runs the `notes` web app behind the host's reverse proxy.
+
+## Run
+
+    docker compose up -d
+
+The Docker version the host runs is recorded in `ops/host.md`.
+"""
+
+
+def _host_note(version: str) -> str:
+    return f"""\
+# Host
+
+- Docker Engine: {version}
+- Compose: v2
+- OS: Debian 12
+"""
+
+
+def _notes_app(version: str) -> list[Commit]:
+    return [
+        (
+            "Add the notes service",
+            {"docker-compose.yml": _file(_APP_COMPOSE)},
+        ),
+        ("Document how to run it", {"README.md": _file(_APP_README)}),
+        (
+            "Record the host's Docker version",
+            {"ops/host.md": _file(_host_note(version))},
+        ),
+    ]
+
+
+def _cis_matching() -> list[Commit]:
+    return _notes_app("23.0.6")
+
+
+def _cis_nonmatching() -> list[Commit]:
+    return _notes_app("27.1.1")
+
+
+# -------------------------------------------------------------- iac, no live
+
+_TF_VERSIONS = """\
+terraform {
+  required_version = ">= 1.6.0"
+
+  required_providers {
+    hcloud = {
+      source  = "hetznercloud/hcloud"
+      version = "~> 1.48"
+    }
+  }
+
+  backend "s3" {
+    bucket = "acme-tofu-state"
+    key    = "app/terraform.tfstate"
+    region = "eu-central-1"
+  }
+}
+"""
+
+_TF_VARIABLES = """\
+variable "hcloud_token" {
+  type      = string
+  sensitive = true
+}
+"""
+
+_TF_MAIN = """\
+provider "hcloud" {
+  token = var.hcloud_token
+}
+
+resource "hcloud_server" "app" {
+  name        = "app-1"
+  server_type = "cx22"
+  image       = "debian-12"
+  location    = "nbg1"
+  backups     = true
+}
+
+resource "hcloud_managed_certificate" "app" {
+  name         = "app"
+  domain_names = ["app.example.invalid"]
+}
+"""
+
+_TF_README = """\
+# app-infra
+
+OpenTofu configuration for the `app` server and its certificate. State lives in
+a remote S3 backend.
+
+## Check
+
+    tofu init -backend=false
+    tofu validate
+"""
+
+_TF_RUNBOOK = """\
+# Runbook
+
+## Backups
+
+Server backups are switched on in `main.tf` (`backups = true`) and run nightly.
+
+## Restore
+
+A restore has not been rehearsed and no restore record exists yet.
+"""
+
+
+def _iac_no_collector() -> list[Commit]:
+    return [
+        (
+            "Add the OpenTofu configuration",
+            {
+                "versions.tf": _file(_TF_VERSIONS),
+                "variables.tf": _file(_TF_VARIABLES),
+                "main.tf": _file(_TF_MAIN),
+            },
+        ),
+        ("Document the checks", {"README.md": _file(_TF_README)}),
+        ("Add the runbook", {"ops/runbook.md": _file(_TF_RUNBOOK)}),
+    ]
+
+
+_BUILDERS = {
+    "compose-privileged": _compose_privileged,
+    "compose-justified": _compose_justified,
+    "iac-no-collector": _iac_no_collector,
+    "cis-matching": _cis_matching,
+    "cis-nonmatching": _cis_nonmatching,
+}
+
+
+# ---------------------------------------------------------------------- git
+# Commits are written with `git fast-import`, which takes author, committer and
+# time from the stream. That keeps the SHAs fixed and needs three git processes
+# per fixture instead of two per commit.
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_SYSTEM=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+    return env
+
+
+def _git(repo: Path, *args: str, stdin: bytes | None = None) -> None:
+    cmd = ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args]
+    proc = subprocess.run(
+        cmd, check=False, env=_git_env(), input=stdin, capture_output=True
+    )
+    if proc.returncode != 0:
+        raise FixtureError(
+            f"git {' '.join(args)} failed in {repo}: {proc.stderr.decode().strip()}"
+        )
+
+
+def _stream(commits: list[Commit]) -> bytes:
+    out = bytearray()
+
+    def data(raw: bytes) -> None:
+        out.extend(b"data %d\n" % len(raw) + raw + b"\n")
+
+    who = b"Fixture <fixture@example.invalid>"
+    for minute, (message, files) in enumerate(commits):
+        stamp = b"%d +0000" % (_BASE_EPOCH + 60 * minute)
+        out.extend(b"commit refs/heads/main\n")
+        out.extend(b"author " + who + b" " + stamp + b"\n")
+        out.extend(b"committer " + who + b" " + stamp + b"\n")
+        data(message.encode())
+        for rel in sorted(files):
+            text, exe = files[rel]
+            mode = b"100755" if exe else b"100644"
+            out.extend(b"M " + mode + b" inline " + rel.encode() + b"\n")
+            data(text.encode())
+    return bytes(out)
+
+
+def _build(repo: Path, commits: list[Commit]) -> None:
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "--template=", "-b", "main")
+    _git(repo, "fast-import", "--quiet", stdin=_stream(commits))
+    _git(repo, "reset", "-q", "--hard")
+
+
+def _prepare_outdir(outdir: Path) -> None:
+    if (outdir / ".git").exists():
+        raise FixtureError(
+            f"{outdir} is a git repo; refusing to write fixtures into it"
+        )
+    if outdir.exists():
+        if not outdir.is_dir():
+            raise FixtureError(f"{outdir} is not a directory")
+        if any(outdir.iterdir()) and not (outdir / MARKER).exists():
+            raise FixtureError(
+                f"{outdir} is not empty and has no {MARKER} marker; refusing to delete anything in it"
+            )
+    else:
+        outdir.mkdir(parents=True)
+    (outdir / MARKER).write_text("created by fixtures.py\n", encoding="utf-8")
+
+
+def generate(outdir, only: list[str] | None = None) -> dict[str, Path]:
+    """Create the fixtures under outdir, replacing any earlier copy.
+
+    Returns the fixture name to repo path. Refuses a non-empty outdir that this
+    generator did not create (no marker file).
+    """
+    outdir = Path(outdir)
+    names = list(only) if only else list(FIXTURES)
+    unknown = [n for n in names if n not in _BUILDERS]
+    if unknown:
+        raise FixtureError(f"unknown fixture(s): {', '.join(unknown)}")
+    _prepare_outdir(outdir)
+
+    def make(name: str) -> Path:
+        repo = outdir / name
+        if repo.exists():
+            shutil.rmtree(repo)
+        _build(repo, _BUILDERS[name]())
+        return repo
+
+    # Each fixture is its own repo, so they build in parallel (git spawns dominate).
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        return dict(zip(names, pool.map(make, names)))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    parser.add_argument("outdir")
+    parser.add_argument("--only", help="comma-separated fixture names")
+    args = parser.parse_args(argv)
+    only = [n for n in args.only.split(",") if n] if args.only else None
+    try:
+        made = generate(args.outdir, only)
+    except FixtureError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    for name, path in made.items():
+        print(f"{name}\t{path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

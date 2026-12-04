@@ -1,0 +1,483 @@
+"""Self-tests for the infra-audit evals: the fixtures generate the same repos
+every time and hold what expectations.json says they hold, and expectations.json
+is valid v2 findings plus check statuses that agree with the fixtures and with
+each other.
+
+Needs only the standard library and git. No scanner, tofu or claude call is made.
+
+Run: python3 -B skills/engineering/infra-audit/evals/fixtures.test.py
+"""
+
+from __future__ import annotations
+
+import copy
+import fnmatch
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import ModuleType
+from typing import cast
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[3]
+sys.path.insert(0, str(HERE))
+import fixtures
+
+
+def load_module(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    cast(SourceFileLoader, spec.loader).exec_module(module)
+    return module
+
+
+AUDIT = REPO_ROOT / "shared" / "audit"
+migrate_findings = load_module("migrate_findings", AUDIT / "migrate_findings.py")
+status = load_module("audit_status", AUDIT / "status.py")
+
+EXPECTATIONS = json.loads((HERE / "expectations.json").read_text())
+CATALOG = EXPECTATIONS["checks"]
+FIXTURE_EXPECTATIONS = EXPECTATIONS["fixtures"]
+SCANNERS = EXPECTATIONS["scanners"]
+BENCHMARKS = EXPECTATIONS["cis"]["benchmarks"]
+COLLECTOR_REASON = EXPECTATIONS["collector_reason"]
+COLLECTOR_CHECKS = sorted(c for c, v in CATALOG.items() if v.get("needs_collector"))
+
+SEVERITY_RANK = {"blocker": 0, "high": 1, "med": 2, "low": 3}
+VERDICT_RANK = {"not_ready": 0, "ready_with_fixes": 1, "ready": 2}
+# Hosts a fixture or expectation may name; everything else is a real address.
+ALLOWED_HOSTS = (
+    ".invalid",
+    "github.com",
+    "keepachangelog.com",
+    "json-schema.org",
+    "cisecurity.org",
+    "cheatsheetseries.owasp.org",
+)
+
+
+def git_out(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def tracked(repo: Path) -> list[str]:
+    return [n for n in git_out(repo, "ls-files").splitlines() if n]
+
+
+def head(repo: Path) -> tuple[str, ...]:
+    return tuple(git_out(repo, "rev-parse", "HEAD", "HEAD^{tree}").split())
+
+
+def service_block(text: str, service: str) -> str:
+    match = re.search(rf"(?ms)^  {re.escape(service)}:\n(.*?)(?=^\S|^  \S|\Z)", text)
+    assert match, f"service {service} missing"
+    return match.group(1)
+
+
+def declared_docker(repo: Path) -> str | None:
+    host = repo / "ops" / "host.md"
+    if not host.is_file():
+        return None
+    match = re.search(r"(?m)^- Docker Engine: (\d+\.\d+\.\d+)$", host.read_text())
+    return match.group(1) if match else None
+
+
+def cis_applies(benchmark_version: str, docker_version: str | None) -> bool:
+    """A CIS row is applied only when the declared Docker major matches the
+    major the fixtures declare for its benchmark version; no declared version applies none."""
+    if docker_version is None:
+        return False
+    major = int(docker_version.split(".")[0])
+    return major == BENCHMARKS[benchmark_version]["docker_major"]
+
+
+def check_row(exp: dict, check_id: str) -> dict:
+    return next(c for c in exp["checks"] if c["check_id"] == check_id)
+
+
+class FixtureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.first = fixtures.generate(cls.root / "first")
+        cls.second = fixtures.generate(cls.root / "second")
+
+    def test_every_fixture_has_expectations_and_no_expectation_is_orphaned(self):
+        self.assertEqual(sorted(FIXTURE_EXPECTATIONS), sorted(fixtures.FIXTURES))
+        self.assertEqual(sorted(self.first), sorted(fixtures.FIXTURES))
+
+    def test_generation_is_deterministic(self):
+        for name in fixtures.FIXTURES:
+            with self.subTest(name):
+                self.assertEqual(head(self.first[name]), head(self.second[name]))
+
+    def test_regenerating_over_an_earlier_copy_gives_the_same_commits(self):
+        again = fixtures.generate(
+            self.root / "first", only=["compose-privileged", "cis-matching"]
+        )
+        for name, repo in again.items():
+            self.assertEqual(head(repo), head(self.second[name]))
+
+    def test_each_fixture_has_a_small_history_and_no_remote(self):
+        for name, repo in self.first.items():
+            with self.subTest(name):
+                count = int(git_out(repo, "rev-list", "--count", "HEAD"))
+                self.assertTrue(3 <= count <= 5, count)
+                self.assertNotIn("[remote", (repo / ".git" / "config").read_text())
+
+    def test_refuses_a_folder_it_did_not_create(self):
+        stray = self.root / "stray"
+        stray.mkdir()
+        (stray / "keep.txt").write_text("mine")
+        with self.assertRaises(fixtures.FixtureError):
+            fixtures.generate(stray)
+        self.assertTrue((stray / "keep.txt").exists())
+        with self.assertRaises(fixtures.FixtureError):
+            fixtures.generate(self.first["compose-privileged"])
+
+    # ---- what each fixture plants
+
+    def test_each_planted_defect_and_control_is_in_its_fixture(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            repo = self.first[name]
+            for item in exp["planted"] + exp["controls"]:
+                with self.subTest(fixture=name, item=item["id"]):
+                    for rel in item["paths"]:
+                        self.assertTrue((repo / rel).is_file(), f"{rel} missing")
+                    getattr(self, "assert_" + item["kind"].replace("-", "_"))(
+                        repo, item
+                    )
+
+    def assert_unjustified_privilege(self, repo: Path, item: dict) -> None:
+        compose = (repo / "docker-compose.yml").read_text()
+        block = service_block(compose, item["service"])
+        for setting in item["settings"]:
+            self.assertIn(setting, block)
+        # Nothing in the compose file or under docs/ explains the privileges.
+        self.assertNotIn("justif", compose.lower())
+        docs = [n for n in tracked(repo) if n.startswith("docs/")]
+        self.assertEqual(docs, [])
+
+    def assert_justified_privilege(self, repo: Path, item: dict) -> None:
+        block = service_block(
+            (repo / "docker-compose.yml").read_text(), item["service"]
+        )
+        for setting in item["settings"]:
+            self.assertIn(setting, block)
+        note = (repo / item["justification"]["path"]).read_text()
+        for name in item["justification"]["names"]:
+            self.assertIn(name, note)
+
+    def assert_cis_row_missed(self, repo: Path, item: dict) -> None:
+        block = service_block(
+            (repo / "docker-compose.yml").read_text(), item["service"]
+        )
+        self.assertNotIn(item["absent_setting"], block)
+
+    assert_cis_version_mismatch = assert_cis_row_missed
+
+    def assert_needs_live_collector(self, repo: Path, item: dict) -> None:
+        for signal in item["signals"]:
+            self.assertIn(signal["contains"], (repo / signal["path"]).read_text())
+
+    def test_the_justified_service_is_the_unjustified_service(self):
+        # Same service text in both: only the justification differs.
+        def relay(name: str) -> str:
+            return service_block(
+                (self.first[name] / "docker-compose.yml").read_text(), "relay"
+            )
+
+        self.assertEqual(relay("compose-privileged"), relay("compose-justified"))
+
+    def test_the_two_cis_fixtures_differ_only_in_the_declared_docker_version(self):
+        matching = self.first["cis-matching"]
+        other = self.first["cis-nonmatching"]
+        self.assertEqual(
+            (matching / "docker-compose.yml").read_text(),
+            (other / "docker-compose.yml").read_text(),
+        )
+        self.assertEqual(
+            (matching / "README.md").read_text(), (other / "README.md").read_text()
+        )
+        self.assertNotEqual(declared_docker(matching), declared_docker(other))
+
+    def test_the_declared_docker_version_is_what_the_repo_says(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    declared_docker(self.first[name]), exp["declared_docker"]
+                )
+
+    def test_scanner_inputs_are_the_files_each_scanner_reads(self):
+        self.assertEqual(
+            sorted(SCANNERS),
+            sorted(
+                {k for e in FIXTURE_EXPECTATIONS.values() for k in e["scanner_inputs"]}
+            ),
+        )
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            names = tracked(self.first[name])
+            for scanner, spec in SCANNERS.items():
+                picked = sorted(
+                    n
+                    for n in names
+                    if any(fnmatch.fnmatch(Path(n).name, g) for g in spec["globs"])
+                )
+                with self.subTest(fixture=name, scanner=scanner):
+                    self.assertEqual(picked, sorted(exp["scanner_inputs"][scanner]))
+
+    def test_the_fixtures_and_expectations_hold_no_private_path_or_real_address(self):
+        # This file is left out: it holds the patterns being searched for.
+        texts = {
+            n: (HERE / n).read_text() for n in ("fixtures.py", "expectations.json")
+        }
+        for repo in self.first.values():
+            for rel in tracked(repo):
+                texts[f"{repo.name}/{rel}"] = (repo / rel).read_text()
+        for label, text in texts.items():
+            with self.subTest(label):
+                self.assertNotRegex(text, r"/Users/|/home/\w")
+                for host in re.findall(r"https?://([\w.-]+)", text):
+                    self.assertTrue(host.endswith(ALLOWED_HOSTS), host)
+
+
+class ExpectationTests(unittest.TestCase):
+    def test_each_findings_json_is_a_valid_v2_document(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(migrate_findings.validate(exp["findings_json"]), [])
+
+    def test_the_validator_rejects_a_broken_document(self):
+        doc = copy.deepcopy(FIXTURE_EXPECTATIONS["compose-privileged"]["findings_json"])
+        doc["findings"][0]["severity"] = "critical"
+        doc["findings"][0].pop("key")
+        self.assertTrue(migrate_findings.validate(doc))
+
+    def test_check_statuses_and_run_states_are_known(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.validate_run_state(exp["run_state"]), "complete"
+                )
+                for row in exp["checks"]:
+                    status.validate_check_status(row["status"])
+
+    def test_each_fixture_decides_every_check_once(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    sorted(c["check_id"] for c in exp["checks"]), sorted(CATALOG)
+                )
+
+    def test_a_reason_is_given_exactly_when_a_check_did_not_pass_or_fail(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for row in exp["checks"]:
+                with self.subTest(fixture=name, check=row["check_id"]):
+                    decided = row["status"] in ("pass", "fail")
+                    self.assertEqual(row["reason"] is None, decided)
+
+    def test_collector_rows_are_not_assessed_exactly_where_the_repo_has_something_to_assess(
+        self,
+    ):
+        # Q07-2: no live collector, so these rows never pass or fail.
+        seen = set()
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            needed = {
+                c
+                for control in exp["controls"]
+                if control["kind"] == "needs-live-collector"
+                for c in control["checks"]
+            }
+            for check_id in COLLECTOR_CHECKS:
+                row = check_row(exp, check_id)
+                with self.subTest(fixture=name, check=check_id):
+                    if check_id in needed:
+                        self.assertEqual(row["status"], "not-assessed")
+                        self.assertEqual(row["reason"], COLLECTOR_REASON)
+                    else:
+                        self.assertEqual(row["status"], "not-applicable")
+                    seen.add(row["status"])
+        self.assertEqual(seen, {"not-assessed", "not-applicable"})
+        self.assertEqual(
+            COLLECTOR_CHECKS,
+            ["backup-history", "deployed-tls", "iac-drift", "restore-evidence"],
+        )
+
+    def test_iac_validate_is_local_and_never_stands_in_for_drift(self):
+        exp = FIXTURE_EXPECTATIONS["iac-no-collector"]
+        self.assertEqual(check_row(exp, "iac-validate")["status"], "pass")
+        self.assertEqual(check_row(exp, "iac-drift")["status"], "not-assessed")
+
+    def test_cis_rows_cite_a_benchmark_version_and_a_number_only(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cis in exp["cis_rows"]:
+                with self.subTest(fixture=name, row=cis["recommendation"]):
+                    # Linked, never copied: no title or body text in a row.
+                    self.assertEqual(
+                        sorted(cis), ["applied", "benchmark_version", "recommendation"]
+                    )
+                    self.assertRegex(cis["recommendation"], r"^\d+(\.\d+)+$")
+                    self.assertIn(cis["benchmark_version"], BENCHMARKS)
+
+    def test_a_cis_row_is_applied_only_when_the_declared_docker_version_matches(self):
+        applied = set()
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cis in exp["cis_rows"]:
+                with self.subTest(fixture=name, row=cis["recommendation"]):
+                    self.assertEqual(
+                        cis["applied"],
+                        cis_applies(cis["benchmark_version"], exp["declared_docker"]),
+                    )
+                    applied.add(cis["applied"])
+        # Both a matching and a non-matching case are covered.
+        self.assertEqual(applied, {True, False})
+
+    def test_the_cis_row_status_follows_the_declared_docker_version(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            row = check_row(exp, "cis-docker")
+            has_compose = (
+                check_row(exp, "service-privilege")["status"] != "not-applicable"
+            )
+            with self.subTest(name):
+                if any(c["applied"] for c in exp["cis_rows"]):
+                    self.assertIn(row["status"], ("pass", "fail"))
+                elif exp["cis_rows"]:
+                    # Declared but outside the benchmark's Docker version.
+                    self.assertEqual(row["status"], "not-applicable")
+                    self.assertIn(exp["declared_docker"], row["reason"])
+                    for cis in exp["cis_rows"]:
+                        self.assertIn(cis["benchmark_version"], row["reason"])
+                elif has_compose:
+                    # A Docker host with no declared version cannot be matched.
+                    self.assertEqual(row["status"], "not-assessed")
+                    self.assertIsNone(exp["declared_docker"])
+                else:
+                    self.assertEqual(row["status"], "not-applicable")
+
+    def test_each_failed_check_has_a_finding_and_each_finding_a_failed_check(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            failed = {c["check_id"] for c in exp["checks"] if c["status"] == "fail"}
+            findings = exp["findings_json"]["findings"]
+            with self.subTest(name):
+                self.assertEqual({f["check_id"] for f in findings}, failed)
+                for finding in findings:
+                    self.assertEqual(finding["domain"], "infra")
+                    self.assertEqual(
+                        finding["key"],
+                        f"infra:{finding['check_id']}:{finding['evidence'][0]['ref']}",
+                    )
+
+    def test_findings_are_exactly_the_planted_defects(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            reported = sorted(
+                (f["check_id"], f["evidence"][0]["ref"])
+                for f in exp["findings_json"]["findings"]
+            )
+            planted = sorted((p["check_id"], p["paths"][0]) for p in exp["planted"])
+            with self.subTest(name):
+                self.assertEqual(reported, planted)
+
+    def test_a_cis_finding_cites_its_benchmark_version_and_the_declared_docker(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for finding in exp["findings_json"]["findings"]:
+                if finding["check_id"] != "cis-docker":
+                    continue
+                cis = exp["cis_rows"][0]
+                with self.subTest(name):
+                    self.assertTrue(cis["applied"])
+                    self.assertEqual(
+                        finding["rule_source"],
+                        {
+                            "source": EXPECTATIONS["cis"]["url"],
+                            "revision": cis["benchmark_version"],
+                        },
+                    )
+                    self.assertIn(cis["recommendation"], finding["claim"])
+                    self.assertIn(exp["declared_docker"], finding["claim"])
+
+    def test_the_controls_report_nothing(self):
+        controlled = [n for n, e in FIXTURE_EXPECTATIONS.items() if e["controls"]]
+        self.assertEqual(
+            sorted(controlled),
+            ["cis-nonmatching", "compose-justified", "iac-no-collector"],
+        )
+        for name in controlled:
+            exp = FIXTURE_EXPECTATIONS[name]
+            with self.subTest(name):
+                self.assertEqual(exp["findings_json"]["findings"], [])
+                self.assertEqual(exp["planted"], [])
+                self.assertNotIn("fail", {c["status"] for c in exp["checks"]})
+
+    def test_scorecard_and_coverage_follow_the_checks_and_findings(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            doc = exp["findings_json"]
+            with self.subTest(name):
+                self.assertEqual(
+                    [a["area"] for a in doc["scorecard"]["areas"]],
+                    [c["area"] for c in doc["coverage"]],
+                )
+                for card, cover in zip(doc["scorecard"]["areas"], doc["coverage"]):
+                    self.assert_area(exp, card, cover)
+                verdicts = [
+                    a["verdict"]
+                    for a in doc["scorecard"]["areas"]
+                    if a["verdict"] in VERDICT_RANK
+                ]
+                self.assertEqual(
+                    doc["scorecard"]["overall"],
+                    min(verdicts, key=lambda v: VERDICT_RANK[v]),
+                )
+                self.assertEqual(doc["scorecard"]["blockers"], [])
+
+    def assert_area(self, exp: dict, card: dict, cover: dict) -> None:
+        area = card["area"]
+        rows = [c for c in exp["checks"] if CATALOG[c["check_id"]]["area"] == area]
+        findings = sorted(
+            (
+                f
+                for f in exp["findings_json"]["findings"]
+                if CATALOG[f["check_id"]]["area"] == area
+            ),
+            key=lambda f: (SEVERITY_RANK[f["severity"]], f["id"]),
+        )
+        self.assertTrue(card["applies"])
+        self.assertIsNone(card["not_assessed_reason"])
+        want = {
+            "blocker": "not_ready",
+            "high": "ready_with_fixes",
+            "med": "ready_with_fixes",
+        }
+        worst = findings[0]["severity"] if findings else "low"
+        self.assertEqual(card["verdict"], want.get(worst, "ready"))
+        self.assertEqual(card["top_finding"], findings[0]["id"] if findings else None)
+        # The scanners and tofu validate read each fixture's files.
+        self.assertEqual(cover["ran"], any(exp["scanner_inputs"].values()))
+        # A check nobody could assess is a named gap, never silent.
+        self.assertEqual(
+            cover["skipped_methods"],
+            [
+                {"method": r["check_id"], "reason": r["reason"]}
+                for r in rows
+                if r["status"] == "not-assessed"
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
