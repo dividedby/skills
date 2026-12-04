@@ -23,6 +23,8 @@
     "skills/engineering/perf-audit/playbook.test.py",
     "skills/engineering/repo-audit/evals",
     "skills/engineering/repo-audit/scrub.py",
+    "skills/engineering/repo-audit/selector_parser.py",
+    "skills/engineering/repo-audit/selector_parser.test.py",
     "skills/engineering/repo-audit/scrub.test.py",
     "skills/engineering/research-audit/checks.py",
     "skills/engineering/research-audit/evals",
