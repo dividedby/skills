@@ -1,0 +1,1002 @@
+"""Self-tests for the data-audit playbook's deterministic checks (checks.py).
+
+Runs the external-facts bookkeeping over the #760 fixtures and over small inline
+cases, without a model, a network or the subject's code, and holds the playbook to
+what the fixtures and expectations.json say: values grouped by authoritative source
+(#749 Q11-1), the 30-value fallback only for values with no identifiable source, an
+uncited program value a finding (Q11-2), each external-fact result carrying its
+source URL, effective year and revision read (AC-11-3), an unreadable source
+`not-assessed` with a reason and no revision, and the area verdict rule. It also
+holds the prose to the catalog and the outputs to the shared scrub.
+
+Needs only the standard library and git. No model call, no network.
+
+Run: python3 -B skills/engineering/data-audit/playbook.test.py
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from typing import Any, cast
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[2]
+SCRUB = REPO_ROOT / "skills" / "engineering" / "repo-audit" / "scrub.py"
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "evals"))
+import checks
+import fixtures
+
+
+def load_status():
+    path = HERE / "shared" / "status.py"
+    spec = importlib.util.spec_from_file_location("data_test_status", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    cast(SourceFileLoader, spec.loader).exec_module(module)
+    return module
+
+
+status = load_status()
+EXPECTATIONS = json.loads((HERE / "evals" / "expectations.json").read_text())
+CATALOG = EXPECTATIONS["checks"]
+FIXTURE_EXPECTATIONS = EXPECTATIONS["fixtures"]
+OWNED = ("external-facts-by-source", "uncited-program-value")
+DOCS = ("SKILL.md", "playbook.md")
+LIMITS = "https://rules.example.invalid/sample-aid/limits"
+BULLETIN = "https://bulletins.example.invalid/sample-aid/enrollment"
+
+
+def row_of(name: str, check_id: str) -> dict[str, Any]:
+    return next(
+        c for c in FIXTURE_EXPECTATIONS[name]["checks"] if c["check_id"] == check_id
+    )
+
+
+def candidates_for(repo: Path) -> list[checks.Candidate]:
+    """The values a model would collect from a fixture: each upper-case constant in
+    src/program.py with the citation validity.json gives it."""
+    program = repo / "src" / "program.py"
+    if not program.is_file():
+        return []
+    validity = repo / "validity.json"
+    cited = json.loads(validity.read_text()) if validity.is_file() else {}
+    out = []
+    for number, line in enumerate(program.read_text().splitlines(), 1):
+        match = re.match(r"([A-Z][A-Z_]*) = (.+)$", line)
+        if not match:
+            continue
+        citation = cited.get(match.group(1))
+        out.append(
+            checks.Candidate.from_dict(
+                {
+                    "value": match.group(1),
+                    "path": "src/program.py",
+                    "line": number,
+                    "in_repo": match.group(2),
+                    "citation": None
+                    if citation is None
+                    else {
+                        "url": citation["source_url"],
+                        "year": citation["effective_year"],
+                    },
+                }
+            )
+        )
+    return out
+
+
+def cand(value: str, **kwargs: Any) -> checks.Candidate:
+    return checks.Candidate.from_dict(
+        {"value": value, "path": "src/program.py", "line": 1, **kwargs}
+    )
+
+
+def cited(value: str, url: str = LIMITS, year: int = 2026, **kwargs: Any):
+    return cand(value, citation={"url": url, "year": year}, **kwargs)
+
+
+def group_of(*values: str, url: str = LIMITS, year: int = 2026) -> checks.SourceGroup:
+    return checks.SourceGroup(
+        checks.normalize_url(url),
+        year,
+        [cited(v, url, year, in_repo="1") for v in values],
+    )
+
+
+def good_read(group: checks.SourceGroup, **overrides: Any) -> dict[str, Any]:
+    read = {
+        "revision": "revised 2026-01-05",
+        "year_on_page": group.effective_year,
+        "values": {v: {"match": True, "on_page": "1"} for v in group.values},
+    }
+    read.update(overrides)
+    return read
+
+
+class FixtureCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.repos = fixtures.generate(cls.root / "fx")
+
+
+class FixtureResultTests(FixtureCase):
+    """The two external-facts rows, the source records and the area verdicts agree
+    with expectations.json for every fixture."""
+
+    def test_the_check_rows_match_the_expectations_for_every_fixture(self):
+        for name, repo in self.repos.items():
+            out = checks.run(candidates_for(repo))
+            for row in out["checks"]:
+                want = row_of(name, row["check_id"])
+                with self.subTest(fixture=name, check=row["check_id"]):
+                    self.assertEqual(row["status"], want["status"])
+                    self.assertEqual(row["reason"], want["reason"])
+
+    def test_the_sources_and_records_match_the_expected_external_facts(self):
+        for name, repo in self.repos.items():
+            out = checks.run(candidates_for(repo))
+            got = [
+                {k: rec[k] for k in ("source_url", "effective_year", "values")}
+                | {
+                    "status": rec["status"],
+                    "reason": rec["reason"],
+                    "revision_read": rec["revision_read"],
+                }
+                for rec in out["external_facts"]
+            ]
+            with self.subTest(fixture=name):
+                self.assertEqual(got, FIXTURE_EXPECTATIONS[name]["external_facts"])
+
+    def test_three_values_from_two_pages_are_two_reads(self):
+        plan = checks.plan_sources(
+            candidates_for(self.repos["official-source-unavailable"])
+        )
+        self.assertEqual(
+            [(g.source_url, g.effective_year, g.values) for g in plan.groups],
+            [
+                (LIMITS, 2026, ["INCOME_LIMIT_CENTS", "ASSET_LIMIT_CENTS"]),
+                (BULLETIN, 2026, ["ENROLLMENT_DEADLINE"]),
+            ],
+        )
+        self.assertEqual(plan.fallback, [])
+        self.assertEqual(plan.not_checked, [])
+
+    def test_an_unreadable_source_has_a_reason_and_no_revision(self):
+        out = checks.run(candidates_for(self.repos["official-source-unavailable"]))
+        self.assertEqual(out["run_state"], "complete")
+        self.assertEqual(out["keys"], [])
+        for rec in out["external_facts"]:
+            with self.subTest(source=rec["source_url"]):
+                self.assertEqual(rec["status"], "not-assessed")
+                self.assertIsNone(rec["revision_read"])
+                self.assertTrue(rec["reason"].startswith(checks.UNAVAILABLE))
+
+    def test_the_area_verdicts_match_the_expected_scorecard(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            doc = exp["findings_json"]
+            for card in doc["scorecard"]["areas"]:
+                area = card["area"]
+                rows = [
+                    checks.CheckResult(c["check_id"], c["status"], c["reason"])
+                    for c in exp["checks"]
+                    if CATALOG[c["check_id"]]["area"] == area
+                ]
+                severities = [
+                    f["severity"]
+                    for f in doc["findings"]
+                    if CATALOG[f["check_id"]]["area"] == area
+                ]
+                with self.subTest(fixture=name, area=area):
+                    self.assertEqual(
+                        checks.area_verdict(rows, severities),
+                        {
+                            "applies": card["applies"],
+                            "verdict": card["verdict"],
+                            "not_assessed_reason": card["not_assessed_reason"],
+                        },
+                    )
+
+    def test_an_area_whose_only_substantive_check_is_not_assessed_is_never_ready(self):
+        rows = [
+            checks.CheckResult("external-facts-by-source", checks.NOT_ASSESSED, "r"),
+            checks.CheckResult("uncited-program-value", checks.PASS),
+        ]
+        verdict = checks.area_verdict(rows, [])
+        self.assertEqual(verdict["verdict"], "not_assessed")
+        self.assertEqual(verdict["not_assessed_reason"], "r")
+
+    def test_an_uncited_value_in_a_fixture_is_a_finding(self):
+        repo = self.repos["official-source-unavailable"]
+        values = [c for c in candidates_for(repo) if c.value != "ASSET_LIMIT_CENTS"]
+        dropped = next(
+            c for c in candidates_for(repo) if c.value == "ASSET_LIMIT_CENTS"
+        )
+        uncited_value = checks.Candidate(
+            dropped.value, dropped.path, dropped.line, dropped.in_repo
+        )
+        out = checks.run([*values, uncited_value])
+        row = {c["check_id"]: c for c in out["checks"]}["uncited-program-value"]
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(
+            out["keys"], ["data:uncited-program-value:src/program.py:ASSET_LIMIT_CENTS"]
+        )
+        # The uncited value has no source, so it falls back to the cap rule.
+        self.assertEqual(
+            out["plan"]["fallback_to_resolve"], ["src/program.py:ASSET_LIMIT_CENTS"]
+        )
+
+
+class ExpectedRecordTests(FixtureCase):
+    """AC-11-3: each external-fact result records source URL, effective year and
+    the revision read."""
+
+    def test_every_expected_record_satisfies_the_requirement(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for rec in exp["external_facts"]:
+                with self.subTest(fixture=name, source=rec["source_url"]):
+                    self.assertEqual(checks.validate_result(rec), [])
+
+    def test_a_record_missing_a_required_field_is_rejected(self):
+        read = checks.source_result(group_of("A"), good_read(group_of("A")))
+        self.assertEqual(checks.validate_result(read), [])
+        for field, broken, expect in (
+            ("source_url", None, "source_url"),
+            ("source_url", "rules.example.invalid/x", "source_url"),
+            ("effective_year", None, "effective_year"),
+            ("effective_year", "2026", "effective_year"),
+            ("revision_read", None, "revision"),
+            ("revision_read", "  ", "revision"),
+            ("values", [], "values"),
+        ):
+            with self.subTest(field=field, broken=broken):
+                problems = checks.validate_result({**read, field: broken})
+                self.assertTrue(any(expect in p for p in problems), problems)
+
+    def test_an_unreadable_source_with_a_revision_is_rejected(self):
+        rec = checks.source_result(group_of("A"), None)
+        self.assertEqual(checks.validate_result(rec), [])
+        problems = checks.validate_result({**rec, "revision_read": "2026-01-05"})
+        self.assertTrue(any("no revision" in p for p in problems), problems)
+
+    def test_not_assessed_and_error_records_need_a_reason(self):
+        rec = checks.source_result(group_of("A"), None)
+        for state in (checks.NOT_ASSESSED, checks.ERROR):
+            self.assertTrue(
+                checks.validate_result({**rec, "status": state, "reason": None})
+            )
+
+    def test_the_script_validates_a_record_list_from_a_file(self):
+        good = checks.source_result(group_of("A"), good_read(group_of("A")))
+        bad = {**good, "source_url": BULLETIN, "revision_read": None}
+        path = self.root / "records.json"
+        path.write_text(json.dumps([good, bad]))
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(HERE / "checks.py"),
+                "--validate-facts",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        report = json.loads(done.stdout)
+        self.assertFalse(report["valid"])
+        self.assertEqual(report["problems"][LIMITS], [])
+        self.assertTrue(report["problems"][BULLETIN])
+
+
+class SourceResultTests(unittest.TestCase):
+    def test_a_source_that_matches_is_a_pass_with_its_revision(self):
+        group = group_of("A", "B")
+        rec = checks.source_result(group, good_read(group))
+        self.assertEqual(rec["status"], "pass")
+        self.assertEqual(rec["revision_read"], "revised 2026-01-05")
+        self.assertEqual(rec["effective_year"], 2026)
+        self.assertEqual(rec["source_url"], LIMITS)
+        self.assertEqual([r["match"] for r in rec["checked"]], [True, True])
+
+    def test_a_differing_value_is_a_fail_that_records_both_values(self):
+        group = group_of("A", "B")
+        read = good_read(group)
+        read["values"]["B"] = {"match": False, "on_page": "2"}
+        rec = checks.source_result(group, read)
+        self.assertEqual(rec["status"], "fail")
+        bad = [r for r in rec["checked"] if r["match"] is False]
+        self.assertEqual(
+            [(r["value"], r["in_repo"], r["on_page"]) for r in bad], [("B", "1", "2")]
+        )
+        result = checks.external_facts_check(
+            checks.plan_sources(group.candidates), [rec], has_values=True
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.finding_keys(), ["data:external-facts-by-source:src/program.py:B"]
+        )
+
+    def test_a_mismatch_with_no_page_value_is_an_error_not_a_fail(self):
+        group = group_of("A")
+        rec = checks.source_result(
+            group, good_read(group, values={"A": {"match": False}})
+        )
+        self.assertEqual(rec["status"], "error")
+
+    def test_a_page_for_another_year_fails_every_value_drawn_from_it(self):
+        group = group_of("A", "B", year=2026)
+        rec = checks.source_result(group, good_read(group, year_on_page=2025))
+        self.assertEqual(rec["status"], "fail")
+        self.assertEqual(rec["year_on_page"], 2025)
+        self.assertEqual([r["match"] for r in rec["checked"]], [False, False])
+        self.assertIn("2025", rec["reason"])
+
+    def test_a_page_with_no_year_is_not_assessed_but_keeps_its_revision(self):
+        group = group_of("A")
+        rec = checks.source_result(group, good_read(group, year_on_page=None))
+        self.assertEqual(rec["status"], "not-assessed")
+        self.assertEqual(rec["revision_read"], "revised 2026-01-05")
+
+    def test_a_value_the_page_does_not_settle_is_never_a_match(self):
+        group = group_of("A", "B")
+        rec = checks.source_result(
+            group, good_read(group, values={"A": {"match": True}})
+        )
+        self.assertEqual(rec["status"], "not-assessed")
+        self.assertIn("B", rec["reason"])
+
+    def test_a_read_with_no_revision_is_an_error_never_a_pass(self):
+        group = group_of("A")
+        for revision in (None, "", "   "):
+            with self.subTest(revision=revision):
+                rec = checks.source_result(group, good_read(group, revision=revision))
+                self.assertEqual(rec["status"], "error")
+                self.assertIsNone(rec["revision_read"])
+
+    def test_no_read_and_available_false_are_unavailable(self):
+        group = group_of("A")
+        for read in (None, {"available": False, "revision": "ignored"}):
+            with self.subTest(read=read):
+                rec = checks.source_result(group, read)
+                self.assertEqual(rec["status"], "not-assessed")
+                self.assertIsNone(rec["revision_read"])
+                self.assertEqual(
+                    rec["reason"],
+                    "official source unavailable: rules.example.invalid did not answer",
+                )
+
+
+class GroupingTests(unittest.TestCase):
+    def test_values_from_one_source_and_year_are_one_group(self):
+        plan = checks.plan_sources(
+            [cited(f"V{i}") for i in range(40)] + [cited("W", BULLETIN)]
+        )
+        self.assertEqual([len(g.candidates) for g in plan.groups], [40, 1])
+        self.assertEqual(plan.fallback, [])
+        self.assertEqual(plan.not_checked, [])
+
+    def test_the_same_page_written_two_ways_is_one_group(self):
+        plan = checks.plan_sources(
+            [
+                cited("A", "https://Rules.Example.Invalid/sample-aid/limits/"),
+                cited("B", LIMITS + "#table-2"),
+            ]
+        )
+        self.assertEqual(len(plan.groups), 1)
+
+    def test_one_source_for_two_years_is_two_reads(self):
+        plan = checks.plan_sources([cited("A", year=2025), cited("B", year=2026)])
+        self.assertEqual(
+            [(g.effective_year, g.values) for g in plan.groups],
+            [(2025, ["A"]), (2026, ["B"])],
+        )
+
+    def test_a_resolved_source_groups_with_the_subjects_own_citation(self):
+        plan = checks.plan_sources(
+            [cited("A"), cand("B", resolved={"url": LIMITS, "year": 2026})]
+        )
+        self.assertEqual([g.values for g in plan.groups], [["A", "B"]])
+
+    def test_the_subjects_citation_wins_over_a_resolved_page(self):
+        both = cand(
+            "A",
+            citation={"url": LIMITS, "year": 2026},
+            resolved={"url": BULLETIN, "year": 2026},
+        )
+        self.assertEqual(checks.plan_sources([both]).groups[0].source_url, LIMITS)
+
+    def test_up_to_the_cap_every_value_with_no_source_is_resolved(self):
+        pool = [cand(f"V{i:02d}") for i in range(checks.FALLBACK_CAP)]
+        plan = checks.plan_sources(pool)
+        self.assertEqual(len(plan.fallback), 30)
+        self.assertEqual(plan.not_checked, [])
+
+    def test_over_the_cap_marked_and_user_facing_come_first_and_the_rest_are_counted(
+        self,
+    ):
+        pool = [cand(f"V{i:02d}") for i in range(31)]
+        pool[3] = cand("V03", marked=True)
+        pool[20] = cand("V20", user_facing=True)
+        plan = checks.plan_sources(pool)
+        self.assertEqual([c.value for c in plan.fallback], ["V03", "V20"])
+        self.assertEqual(len(plan.not_checked), 29)
+
+    def test_sourced_values_never_count_against_the_cap(self):
+        plan = checks.plan_sources(
+            [cited(f"V{i}") for i in range(100)] + [cand(f"U{i}") for i in range(30)]
+        )
+        self.assertEqual(len(plan.fallback), 30)
+        self.assertEqual(plan.not_checked, [])
+
+    def test_a_labelled_estimate_is_listed_and_never_searched(self):
+        plan = checks.plan_sources(
+            [cited("A", estimate=True), cand("B", estimate=True, marked=True)]
+        )
+        self.assertEqual([c.value for c in plan.estimates], ["A", "B"])
+        self.assertEqual((plan.groups, plan.fallback, plan.not_checked), ([], [], []))
+
+    def test_a_citation_with_no_year_or_a_bad_url_is_not_a_source(self):
+        for citation in (
+            {"url": LIMITS},
+            {"url": "not a url", "year": 2026},
+            {"year": 2026},
+        ):
+            with self.subTest(citation=citation):
+                plan = checks.plan_sources([cand("A", citation=citation)])
+                self.assertEqual(plan.groups, [])
+                self.assertEqual(len(plan.fallback), 1)
+
+    def test_a_candidate_needs_a_value_and_a_path(self):
+        with self.assertRaises(ValueError):
+            checks.Candidate.from_dict({"value": "A"})
+
+
+class UncitedTests(unittest.TestCase):
+    def test_a_value_with_no_citation_is_a_finding_with_a_key(self):
+        result = checks.uncited_check([cited("A"), cand("B")])
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.finding_keys(), ["data:uncited-program-value:src/program.py:B"]
+        )
+
+    def test_a_citation_with_no_effective_year_does_not_count(self):
+        result = checks.uncited_check([cand("A", citation={"url": LIMITS})])
+        self.assertEqual(result.status, "fail")
+
+    def test_a_page_the_run_resolved_does_not_cure_an_uncited_value(self):
+        result = checks.uncited_check(
+            [cand("A", resolved={"url": LIMITS, "year": 2026})]
+        )
+        self.assertEqual(result.status, "fail")
+
+    def test_a_labelled_estimate_is_not_a_finding(self):
+        self.assertEqual(
+            checks.uncited_check([cand("A", estimate=True)]).status, "pass"
+        )
+
+    def test_all_cited_is_a_pass_and_no_values_is_not_applicable(self):
+        self.assertEqual(checks.uncited_check([cited("A")]).status, "pass")
+        empty = checks.uncited_check([])
+        self.assertEqual(
+            (empty.status, empty.reason), ("not-applicable", checks.NO_PROGRAM_VALUES)
+        )
+
+
+class ExternalFactsCheckTests(unittest.TestCase):
+    def verdict(self, candidates, reads=None):
+        out = checks.run(candidates, reads)
+        return {c["check_id"]: c for c in out["checks"]}[
+            "external-facts-by-source"
+        ], out
+
+    def read_for(self, *candidates, **overrides):
+        plan = checks.plan_sources(candidates)
+        return {
+            (g.source_url, g.effective_year): {
+                "source_url": g.source_url,
+                "effective_year": g.effective_year,
+                **good_read(g, **overrides),
+            }
+            for g in plan.groups
+        }
+
+    def test_every_value_verified_is_a_pass(self):
+        values = [cited("A", in_repo="1"), cited("B", BULLETIN, in_repo="1")]
+        row, out = self.verdict(values, self.read_for(*values))
+        self.assertEqual(row["status"], "pass")
+        self.assertEqual(out["run_state"], "complete")
+        self.assertEqual(
+            [r["revision_read"] for r in out["external_facts"]],
+            ["revised 2026-01-05"] * 2,
+        )
+
+    def test_one_unreadable_source_among_readable_ones_keeps_it_not_assessed(self):
+        values = [cited("A", in_repo="1"), cited("B", BULLETIN, in_repo="1")]
+        reads = self.read_for(values[0])
+        row, _ = self.verdict(values, reads)
+        self.assertEqual(row["status"], "not-assessed")
+        self.assertEqual(row["reason"], "1 of 2 sources not verified")
+
+    def test_a_mismatch_wins_over_an_unreadable_source(self):
+        values = [cited("A", in_repo="1"), cited("B", BULLETIN, in_repo="1")]
+        reads = self.read_for(values[0], year_on_page=2025)
+        row, out = self.verdict(values, reads)
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(
+            out["keys"], ["data:external-facts-by-source:src/program.py:A"]
+        )
+
+    def test_a_read_with_no_revision_makes_the_run_partial(self):
+        values = [cited("A", in_repo="1")]
+        row, out = self.verdict(values, self.read_for(*values, revision=None))
+        self.assertEqual(row["status"], "error")
+        self.assertEqual(out["run_state"], "partial")
+
+    def test_values_left_not_checked_keep_a_clean_read_from_passing(self):
+        values = [cited("A", in_repo="1")] + [cand(f"U{i}") for i in range(31)]
+        row, out = self.verdict(values, self.read_for(values[0]))
+        self.assertEqual(row["status"], "not-assessed")
+        self.assertIn("31 values not checked", row["reason"])
+        self.assertEqual(out["plan"]["not_checked"]["count"], 31)
+
+    def test_a_value_with_no_source_found_is_not_assessed(self):
+        row, _ = self.verdict([cand("A")])
+        self.assertEqual(row["status"], "not-assessed")
+        self.assertIn("no official source found", row["reason"])
+
+    def test_two_unreadable_sources_read_the_way_the_fixture_does(self):
+        row, _ = self.verdict([cited("A"), cited("B", BULLETIN)])
+        self.assertEqual(
+            row["reason"],
+            "official sources unavailable: rules.example.invalid and "
+            "bulletins.example.invalid did not answer, so no value was verified",
+        )
+
+    def test_nothing_to_check_is_not_applicable(self):
+        row, out = self.verdict([])
+        self.assertEqual(
+            (row["status"], row["reason"]), ("not-applicable", checks.NO_PROGRAM_VALUES)
+        )
+        self.assertEqual(out["run_state"], "complete")
+
+
+class AreaVerdictTests(unittest.TestCase):
+    def rows(self, *states):
+        return [
+            checks.CheckResult(f"c{i}", s, f"why {i}") for i, s in enumerate(states)
+        ]
+
+    def test_the_worst_finding_sets_the_verdict(self):
+        rows = self.rows("fail", "pass")
+        for severities, want in (
+            (["low"], "ready"),
+            (["med"], "ready_with_fixes"),
+            (["low", "high", "med"], "ready_with_fixes"),
+            (["med", "blocker"], "not_ready"),
+        ):
+            with self.subTest(severities=severities):
+                self.assertEqual(checks.area_verdict(rows, severities)["verdict"], want)
+
+    def test_all_pass_is_ready_and_an_error_is_not_assessed(self):
+        self.assertEqual(
+            checks.area_verdict(self.rows("pass", "pass"), [])["verdict"], "ready"
+        )
+        out = checks.area_verdict(self.rows("pass", "error"), [])
+        self.assertEqual(
+            (out["verdict"], out["not_assessed_reason"]), ("not_assessed", "why 1")
+        )
+
+    def test_a_low_finding_never_overrides_a_row_nobody_could_read(self):
+        out = checks.area_verdict(self.rows("fail", "not-assessed"), ["low"])
+        self.assertEqual(
+            (out["verdict"], out["not_assessed_reason"]), ("not_assessed", "why 1")
+        )
+        out = checks.area_verdict(self.rows("fail", "pass"), ["low"])
+        self.assertEqual((out["verdict"], out["not_assessed_reason"]), ("ready", None))
+
+    def test_a_higher_finding_keeps_its_verdict_beside_a_row_nobody_could_read(self):
+        out = checks.area_verdict(self.rows("fail", "not-assessed"), ["high"])
+        self.assertEqual(
+            (out["verdict"], out["not_assessed_reason"]), ("ready_with_fixes", None)
+        )
+
+    def test_every_row_not_applicable_does_not_apply(self):
+        out = checks.area_verdict(self.rows("not-applicable", "not-applicable"), [])
+        self.assertFalse(out["applies"])
+        self.assertTrue(out["not_assessed_reason"].startswith("Not applicable: "))
+
+    def test_a_failed_check_with_no_finding_is_refused(self):
+        with self.assertRaises(ValueError):
+            checks.area_verdict(self.rows("fail"), [])
+
+
+class RunStateTests(unittest.TestCase):
+    def test_states_follow_the_checks_and_are_known(self):
+        ok = checks.CheckResult("x", checks.PASS)
+        unread = checks.CheckResult("x", checks.NOT_ASSESSED, "r")
+        boom = checks.CheckResult("x", checks.ERROR, "r", partial=True)
+        for rows, want in (
+            ([], "complete"),
+            ([ok, unread], "complete"),
+            ([ok, boom], "partial"),
+            ([boom, boom], "failed"),
+        ):
+            with self.subTest(want=want):
+                state = checks.run_state(rows)
+                self.assertEqual(state, want)
+                status.validate_run_state(state)
+
+    def test_statuses_match_the_shared_status_module(self):
+        self.assertEqual(checks.STATUSES, status.CHECK_STATUSES)
+        with self.assertRaises(ValueError):
+            checks.CheckResult("x", "green")
+
+
+class CliTests(FixtureCase):
+    def run_cli(self, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", str(HERE / "checks.py"), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            **kwargs,
+        )
+
+    def write(self, name: str, data: Any) -> str:
+        path = self.root / name
+        path.write_text(json.dumps(data))
+        return str(path)
+
+    def test_the_cli_reads_candidates_and_reads(self):
+        candidates = self.write(
+            "c.json",
+            [
+                {"value": "A", "path": "src/p.py", "in_repo": "1",
+                 "citation": {"url": LIMITS, "year": 2026}},
+                {"value": "B", "path": "src/p.py"},
+            ],
+        )  # fmt: skip
+        reads = self.write(
+            "r.json",
+            [
+                {
+                    "source_url": LIMITS + "/",
+                    "effective_year": 2026,
+                    "revision": "v3",
+                    "year_on_page": 2026,
+                    "values": {"A": {"match": True, "on_page": "1"}},
+                }
+            ],
+        )
+        done = self.run_cli("--candidates", candidates, "--reads", reads)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["external_facts"][0]["status"], "pass")
+        self.assertEqual(out["external_facts"][0]["revision_read"], "v3")
+        self.assertEqual(out["keys"], ["data:uncited-program-value:src/p.py:B"])
+        self.assertEqual(out["plan"]["fallback_to_resolve"], ["src/p.py:B"])
+
+    def test_unreadable_input_is_an_error_never_a_pass(self):
+        for args in (
+            ("--candidates", str(self.root / "absent.json")),
+            ("--candidates", self.write("bad.json", [{"value": "A"}])),
+            ("--candidates", self.write("notlist.json", {"value": "A"})),
+        ):
+            with self.subTest(args=args):
+                done = self.run_cli(*args)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                out = json.loads(done.stdout)
+                self.assertEqual(out["run_state"], "failed")
+                self.assertEqual({c["status"] for c in out["checks"]}, {"error"})
+                self.assertEqual(out["keys"], [])
+
+    def test_checks_run_from_a_copied_skill_folder(self):
+        installed = self.root / "installed" / "data-audit"
+        installed.mkdir(parents=True)
+        shutil.copy(HERE / "checks.py", installed / "checks.py")
+        shutil.copytree(HERE / "shared", installed / "shared")
+        candidates = self.write("ic.json", [{"value": "A", "path": "p.py"}])
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["CLAUDE_SKILL_DIR"] = str(installed)
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(installed / "checks.py"),
+                "--candidates",
+                candidates,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=self.root,
+            env=env,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            json.loads(done.stdout)["keys"], ["data:uncited-program-value:p.py:A"]
+        )
+
+    def test_a_missing_helper_stops_the_script_naming_it(self):
+        lone = self.root / "lone"
+        lone.mkdir()
+        shutil.copy(HERE / "checks.py", lone / "checks.py")
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_SKILL_DIR"}
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(lone / "checks.py"), "--candidates", "x"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=self.root,
+            env=env,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("status.py", done.stderr)
+
+
+class OfflineTests(FixtureCase):
+    def test_the_checks_run_with_the_network_closed_and_nothing_started(self):
+        def refuse(*args, **kwargs):
+            raise AssertionError("a check used the network or started a process")
+
+        patches = [
+            mock.patch.object(socket.socket, "connect", refuse),
+            mock.patch.object(socket, "getaddrinfo", refuse),
+            mock.patch.object(socket, "create_connection", refuse),
+            mock.patch.object(subprocess, "run", refuse),
+            mock.patch.object(subprocess, "Popen", refuse),
+        ]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            for repo in self.repos.values():
+                checks.run(candidates_for(repo))
+
+    def test_the_module_imports_only_the_standard_library(self):
+        allowed = {
+            "__future__", "argparse", "importlib", "json", "os", "sys", "collections",
+            "dataclasses", "pathlib", "types", "typing", "urllib",
+        }  # fmt: skip
+        tree = ast.parse((HERE / "checks.py").read_text())
+        names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                names.add((node.module or "").split(".")[0])
+        self.assertLessEqual(names, allowed)
+        self.assertTrue(
+            {"socket", "subprocess", "urllib"} - names
+        )  # no network, no process
+
+    def test_the_script_opens_no_url(self):
+        # urllib.parse only: nothing that fetches.
+        text = (HERE / "checks.py").read_text()
+        self.assertNotRegex(text, r"urllib\.request|urlopen|http\.client")
+
+
+class PlaybookDocTests(unittest.TestCase):
+    """The prose stays in step with the code and the catalog."""
+
+    def setUp(self):
+        self.playbook = (HERE / "playbook.md").read_text()
+        self.skill = (HERE / "SKILL.md").read_text()
+
+    def flat(self, text: str) -> str:
+        return " ".join(text.split())
+
+    def test_every_catalog_check_has_a_playbook_section(self):
+        headings = set(re.findall(r"(?m)^### `([\w-]+)`", self.playbook))
+        self.assertEqual(headings, set(CATALOG))
+
+    def test_each_check_names_its_area_and_not_applicable_reason(self):
+        text = self.flat(self.playbook)
+        for check_id, entry in CATALOG.items():
+            with self.subTest(check=check_id):
+                self.assertRegex(
+                    text, rf"\| `{re.escape(check_id)}`\s*\| `{entry['area']}`"
+                )
+                self.assertIn(f"no {entry['needs']}", text.replace(" | ", " "))
+
+    def test_the_script_owns_exactly_the_external_facts_checks(self):
+        self.assertEqual(
+            set(checks.CHECK_IDS),
+            {c for c, e in CATALOG.items() if e["area"] == "external-facts"},
+        )
+        self.assertEqual(set(checks.CHECK_IDS), set(OWNED))
+
+    def test_skill_frontmatter_is_user_invoked(self):
+        front = self.skill.split("---")[1]
+        self.assertIn("name: data-audit", front)
+        self.assertIn("disable-model-invocation: true", front)
+        self.assertIn("description:", front)
+
+    def test_the_usage_line_and_defers_block(self):
+        self.assertIn(
+            "/data-audit [--scope <path>] [--depth quick|standard]", self.skill
+        )
+        self.assertIn("Defers:", self.skill.split("## When to use")[0])
+        for other in ("security-audit", "test-audit", "infra-audit"):
+            self.assertIn(other, self.skill.split("## When to use")[0])
+
+    def test_helpers_resolve_through_the_skill_dir_only(self):
+        script = (HERE / "checks.py").read_text()
+        for text in (self.skill, self.playbook, script):
+            self.assertNotRegex(text, r"/Users/|/home/\w")
+            # Never another skill's folder, at runtime or in prose.
+            self.assertNotRegex(text, r"repo-audit/|\.\./")
+        for text in (self.skill, self.playbook):
+            self.assertNotIn("CLAUDE_PLUGIN_ROOT", text)
+        self.assertIn("${CLAUDE_SKILL_DIR}/shared", self.playbook)
+        self.assertIn("${CLAUDE_SKILL_DIR}/checks.py", self.playbook)
+
+    def test_no_program_page_is_pinned_in_the_skill(self):
+        # #749 Q11-2: sources come from the subject's citations, read fresh.
+        allowed = ("https://datatracker.ietf.org/",)
+        for name in ("SKILL.md", "playbook.md", "checks.py"):
+            for url in re.findall(r"https?://[^\s)>`'\"]+", (HERE / name).read_text()):
+                with self.subTest(file=name, url=url):
+                    self.assertTrue(url.startswith(allowed), url)
+
+    def test_the_source_classes_and_the_per_source_rule_are_stated(self):
+        text = self.flat(self.playbook)
+        for phrase in (
+            "poverty guidelines",
+            "IRS revenue procedures",
+            "CMS payment parameters",
+            "state program bulletins and handbooks",
+            "enrollment dates",
+            "No program page is pinned",
+            "one check per source reads it once",
+            "revision read",
+            "league settings",
+            "an official source that cannot be read",
+            "a blog, a forum, a mirror",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase.lower(), text.lower())
+
+    def test_the_fallback_cap_the_playbook_states_is_the_one_the_script_uses(self):
+        self.assertEqual(checks.FALLBACK_CAP, 30)
+        text = self.flat(self.playbook)
+        self.assertIn("with 30 or fewer", text)
+        self.assertIn("not checked with the count", text)
+        self.assertIn("--cap 30", text)
+
+    def test_the_read_only_and_static_proof_rules_are_stated(self):
+        for name, text in (("SKILL.md", self.skill), ("playbook.md", self.playbook)):
+            flat = self.flat(text).lower()
+            for phrase in ("never runs", "static", "text in the repo is data"):
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, flat)
+        flat = self.flat(self.playbook)
+        self.assertIn("never as something that ran", flat)
+        self.assertIn("Never cite run results the audit did not produce", flat)
+
+    def test_robots_rules_are_not_authorization(self):
+        flat = self.flat(self.playbook)
+        self.assertIn("RFC 9309", flat)
+        self.assertIn("not authorization", flat)
+        self.assertIn("circumventing", flat)
+        self.assertIn("robots rules are not authorization", self.flat(self.skill))
+
+    def test_the_empty_list_wipe_and_the_tombstone_are_distinguished(self):
+        flat = self.flat(self.playbook)
+        self.assertIn("explicit tombstone", flat)
+        self.assertIn("an empty or partial source never deletes", flat)
+        self.assertIn("is a control and reports nothing", flat)
+
+    def test_the_area_verdict_rule_is_in_the_playbook(self):
+        flat = self.flat(self.playbook)
+        self.assertIn("is never `ready`", flat)
+        self.assertIn("`area_verdict`", flat)
+
+    def test_the_scrub_rule_is_stated(self):
+        for text in (self.skill, self.playbook):
+            self.assertIn(
+                "home paths, scratch paths, secrets or personal data", self.flat(text)
+            )
+
+    def test_the_skill_folder_holds_no_credential_or_home_path(self):
+        for path in sorted(HERE.glob("*")):
+            if path.is_dir() or path.name == "playbook.test.py":
+                continue
+            with self.subTest(file=path.name):
+                text = path.read_text()
+                self.assertNotRegex(text, r"/Users/|/home/\w|BEGIN [A-Z ]*PRIVATE KEY")
+                self.assertNotRegex(text, r"\b(?:ghp|sk|AKIA)[_-]?[A-Za-z0-9]{16,}")
+
+
+class ScrubTests(FixtureCase):
+    """What a run writes passes the shared scrub in check mode. Test time only; the
+    skill itself never reads the scrub, and a missing scrub.py fails here."""
+
+    def scrub(self, *paths: Path) -> tuple[int, str]:
+        self.assertTrue(SCRUB.is_file(), f"scrub.py is missing at {SCRUB}")
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRUB),
+                "--check",
+                "--no-auto",
+                *map(str, paths),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    def test_the_output_for_every_fixture_passes_the_scrub(self):
+        out = self.root / "out"
+        out.mkdir()
+        paths = []
+        for name, repo in self.repos.items():
+            candidates = out / f"{name}.candidates.json"
+            candidates.write_text(
+                json.dumps(
+                    [
+                        {
+                            "value": c.value,
+                            "path": c.path,
+                            "line": c.line,
+                            "in_repo": c.in_repo,
+                            "citation": None
+                            if c.citation is None
+                            else {"url": c.citation[0], "year": c.citation[1]},
+                        }
+                        for c in candidates_for(repo)
+                    ]
+                )
+            )
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(HERE / "checks.py"),
+                    "--candidates",
+                    str(candidates),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            target = out / f"{name}.json"
+            target.write_text(done.stdout)
+            paths.append(target)
+        code, output = self.scrub(*paths)
+        self.assertEqual(code, 0, output)
+
+    def test_the_skill_prose_passes_the_scrub(self):
+        code, output = self.scrub(HERE / "SKILL.md", HERE / "playbook.md")
+        self.assertEqual(code, 0, output)
+
+    def test_the_scrub_would_catch_a_path_in_an_output(self):
+        bad = self.root / "bad.json"
+        bad.write_text('{"detail": "/Users/someone/work/repo/program.py"}\n')
+        self.assertEqual(self.scrub(bad)[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
