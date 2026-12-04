@@ -6,6 +6,7 @@
     "./skills/engineering/data-audit",
     "./skills/engineering/hygiene-audit",
     "./skills/engineering/idea-intake",
+    "./skills/engineering/infra-audit",
     "./skills/engineering/mac-activity",
     "./skills/engineering/perf-audit",
     "./skills/engineering/repo-audit",
