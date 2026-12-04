@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a perf-audit run on each fixture, web adapter only (probe.js and Lighthouse, lab only; #747 Q10-2). The lab runs are synthetic numbers committed in each fixture as perf/lab-results.json. They stand in for this run's own Lighthouse (web adapter) lab measurements of baseline A, the A/A repeat and candidate B, so in every fixture the run ran, measured and browsed, and its proof is a reproduction; the generator and its test make no browser run and no network call, and the tool versions are the placeholder 0.0.0-fixture. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, with the outcome label and the evidence kinds behind it. Floors and noise (#747 Q10-1): a page-load measurement needs at least 5 lab runs and is summarised by its median and its spread (IQR). Baseline A is measured twice (A and A', the A/A pair); the noise band is the largest of the A/A median difference and the two baseline spreads, and a candidate-minus-baseline median delta inside the band is reported 'inconclusive'. 'inconclusive' is an outcome label on the check row, not a status. Its status is 'not-assessed': the audit measured the delta and found no regression it can stand behind, so the row is not a 'pass' (no regression has not been shown), not a 'fail' (there is no finding) and not an 'error' (nothing broke). The reason says 'Inconclusive', which tells it apart from a row that could not be measured. Below the floor (budget or tool missing) the row is 'not-assessed' with a below-floor reason and no verdict from the smaller sample, even when those runs look like a regression. Field rows need field data (LCP, INP and CLS at p75, S13 in shared/audit/sources.md); with none they are 'not-assessed', reason 'No field data', never failed. A lab TBT is not INP and never fills the INP row. Every measurement records its tool and build versions, cache state, run count and spread. A run is 'partial' when any row is not decided and 'budget-exhausted' when this run's own budget stopped a measurement short of its floor, after it had measured the other builds. The reason strings, the band formula and the check ids are these fixtures' mapping; the playbook re-checks each against the decision. Streaming fixtures belong to the streaming-adapter follow-up (#793). No real data: nothing here is measured.",
+  "note": "Expected result of a perf-audit run on each fixture, web adapter only (probe.js and Lighthouse, lab only; #747 Q10-2). The lab runs are synthetic numbers committed in each fixture as perf/lab-results.json. They stand in for this run's own Lighthouse (web adapter) lab measurements of baseline A, the A/A repeat and candidate B, so in every fixture the run ran, measured and browsed, and its proof is a reproduction; the generator and its test make no browser run and no network call, and the tool versions are the placeholder 0.0.0-fixture. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, with the outcome label and the evidence kinds behind it. Floors and noise (#747 Q10-1): a page-load measurement needs at least 5 lab runs and is summarised by its median and its spread (IQR). Baseline A is measured twice (A and A', the A/A pair); the noise band is the largest of the A/A median difference and the two baseline spreads, and a candidate-minus-baseline median delta inside the band is reported 'inconclusive'. 'inconclusive' is an outcome label on the check row, not a status. Its status is 'not-assessed': the audit measured the delta and found no regression it can stand behind, so the row is not a 'pass' (no regression has not been shown), not a 'fail' (there is no finding) and not an 'error' (nothing broke). The reason says 'Inconclusive', which tells it apart from a row that could not be measured. Below the floor (budget or tool missing) the row is 'not-assessed' with a below-floor reason and no verdict from the smaller sample, even when those runs look like a regression. Field rows need field data (LCP, INP and CLS at p75, S13 in shared/audit/sources.md); with none they are 'not-assessed', reason 'No field data', never failed. A lab TBT is not INP and never fills the INP row. Every measurement records its tool and build versions, cache state, run count and spread. A run is 'partial' when any row is not decided and 'budget-exhausted' when this run's own budget stopped a measurement short of its floor, after it had measured the other builds. The reason strings, the band formula and the check ids are these fixtures' mapping; the playbook re-checks each against the decision. Streaming fixtures belong to the streaming-adapter follow-up (#793). No real data: nothing here is measured. Run-time network isolation: every measured command runs under isolate.py (sandbox-exec on macOS, a user and network namespace on Linux), and each measurement records the isolation it ran under in environment.isolation (the planted measurements say 'netns', a synthetic value). When the isolation probe reports 'unavailable' the lab row is 'not-assessed' (outcome 'isolation-missing', reason 'Needs run-time network isolation: <why>') and nothing is measured; the no-isolation fixture plants that case, so its run is partial and its coverage says ran, measured and browsed false. Sets measured under different isolation are not compared.",
   "web_vitals": {
     "source": "S13 in shared/audit/sources.md",
     "url": "https://web.dev/articles/vitals",
@@ -41,12 +41,14 @@
     "regression": "fail",
     "inconclusive": "not-assessed",
     "below-floor": "not-assessed",
-    "no-field-data": "not-assessed"
+    "no-field-data": "not-assessed",
+    "isolation-missing": "not-assessed"
   },
   "reasons": {
     "inconclusive": "Inconclusive: delta within the A/A noise band",
     "below-floor": "Below the page-load floor of 5 lab runs",
-    "no-field-data": "No field data"
+    "no-field-data": "No field data",
+    "isolation-missing": "Needs run-time network isolation: user namespaces are disabled on this host"
   },
   "evidence_kinds": ["lighthouse-lab", "static"],
   "checks": {
@@ -82,7 +84,8 @@
       "inputs": {
         "lab_tool": "available",
         "field_data": "none",
-        "budget": "ok"
+        "budget": "ok",
+        "isolation": "netns"
       },
       "measurements": [
         {
@@ -92,6 +95,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.0.0",
           "cache": "cold",
@@ -112,6 +118,9 @@
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
           },
+          "environment": {
+            "isolation": "netns"
+          },
           "build": "1.0.0",
           "cache": "cold",
           "run_count": 9,
@@ -130,6 +139,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.1.0",
           "cache": "cold",
@@ -356,7 +368,8 @@
       "inputs": {
         "lab_tool": "available",
         "field_data": "none",
-        "budget": "ok"
+        "budget": "ok",
+        "isolation": "netns"
       },
       "measurements": [
         {
@@ -366,6 +379,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.0.0",
           "cache": "cold",
@@ -386,6 +402,9 @@
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
           },
+          "environment": {
+            "isolation": "netns"
+          },
           "build": "1.0.0",
           "cache": "cold",
           "run_count": 5,
@@ -404,6 +423,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.1.0",
           "cache": "cold",
@@ -584,7 +606,8 @@
       "inputs": {
         "lab_tool": "available",
         "field_data": "none",
-        "budget": "exhausted"
+        "budget": "exhausted",
+        "isolation": "netns"
       },
       "measurements": [
         {
@@ -594,6 +617,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.0.0",
           "cache": "cold",
@@ -614,6 +640,9 @@
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
           },
+          "environment": {
+            "isolation": "netns"
+          },
           "build": "1.0.0",
           "cache": "cold",
           "run_count": 5,
@@ -632,6 +661,9 @@
           "tool_versions": {
             "lighthouse": "0.0.0-fixture",
             "chromium": "0.0.0-fixture"
+          },
+          "environment": {
+            "isolation": "netns"
           },
           "build": "1.1.0",
           "cache": "cold",
@@ -788,6 +820,150 @@
               {
                 "method": "lab-lcp-regression",
                 "reason": "Below the page-load floor of 5 lab runs"
+              },
+              {
+                "method": "field-lcp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-inp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-cls",
+                "reason": "No field data"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "no-isolation": {
+      "description": "The run-time isolation probe reported unavailable (user namespaces are disabled on this host), so no command could be measured under loopback-only network and the run measured nothing: there are no lab runs. The lab row is Not assessed with the probe's reason, and the field rows are Not assessed (No field data). No finding; the run is partial and says so in its coverage.",
+      "run_state": "partial",
+      "inputs": {
+        "lab_tool": "available",
+        "field_data": "none",
+        "budget": "ok",
+        "isolation": "unavailable",
+        "isolation_reason": "user namespaces are disabled on this host"
+      },
+      "measurements": [],
+      "comparison": null,
+      "checks": [
+        {
+          "check_id": "lab-lcp-regression",
+          "status": "not-assessed",
+          "outcome": "isolation-missing",
+          "reason": "Needs run-time network isolation: user namespaces are disabled on this host",
+          "evidence": []
+        },
+        {
+          "check_id": "field-lcp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-inp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-cls",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "no-lab-results",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "There are no lab runs"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "no-field-data",
+          "check_ids": ["field-lcp", "field-inp", "field-cls"],
+          "signals": [],
+          "absent": [
+            {
+              "path": "README.md",
+              "contains": "p75"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; package.json"
+          },
+          {
+            "fact": "lab results",
+            "value": "none: run-time network isolation was unavailable",
+            "source": "README.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files; no lab measurement was taken",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "performance",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Needs run-time network isolation: user namespaces are disabled on this host",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "performance",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "lab-lcp-regression",
+                "reason": "Needs run-time network isolation: user namespaces are disabled on this host"
               },
               {
                 "method": "field-lcp",

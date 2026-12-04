@@ -2,8 +2,10 @@
 time, and every expected result follows from the lab runs planted in them. A
 page-load delta above the A/A noise band is a finding, one inside it is
 inconclusive with no finding, a measurement below the run floor or a missing
-field source is Not assessed and never pass or fail, and each measurement
-carries its tool and build versions, cache state, run count and spread.
+field source is Not assessed and never pass or fail, a run whose isolation probe
+was unavailable measures nothing and its lab row is Not assessed with the
+probe's reason, and each measurement carries its tool and build versions, cache
+state, the isolation it ran under, run count and spread.
 expectations.json is also checked as valid v2 findings plus check statuses that
 agree with the fixtures and with each other.
 
@@ -56,6 +58,8 @@ VITALS = EXPECTATIONS["web_vitals"]
 REASONS = EXPECTATIONS["reasons"]
 OUTCOME_STATUS = EXPECTATIONS["outcomes"]
 FLOOR = EXPECTATIONS["floors"]["page-load"]["lab_runs"]
+# The fixtures that measured something; the others have no lab runs to compare.
+MEASURED = {n: e for n, e in FIXTURE_EXPECTATIONS.items() if e["comparison"]}
 
 SEVERITY_RANK = {"blocker": 0, "high": 1, "med": 2, "low": 3}
 SAMPLE_KEYS = {"lcp_ms", "tbt_ms", "cls"}
@@ -65,6 +69,7 @@ ALLOWED_HOSTS = (".invalid", "github.com", "json-schema.org", "web.dev")
 MEASUREMENT_FIELDS = (
     "tool",
     "tool_versions",
+    "environment",
     "build",
     "cache",
     "run_count",
@@ -116,9 +121,12 @@ def line_of(repo: Path, rel: str, needle: str) -> int:
 
 
 def planted(repo: Path) -> dict[str, dict]:
-    """Measurement id to the measurement the fixture commits."""
-    data = json.loads((repo / "perf" / "lab-results.json").read_text())
-    return {m["id"]: m for m in data["measurements"]}
+    """Measurement id to the measurement the fixture commits; none when the run
+    measured nothing."""
+    path = repo / "perf" / "lab-results.json"
+    if not path.exists():
+        return {}
+    return {m["id"]: m for m in json.loads(path.read_text())["measurements"]}
 
 
 def lcp(measurement: dict) -> list[int]:
@@ -248,6 +256,9 @@ class FixtureTests(unittest.TestCase):
                 with self.subTest(fixture=name, measurement=mid):
                     self.assertTrue(m["tool_versions"])
                     self.assertTrue(all(m["tool_versions"].values()))
+                    self.assertIn(
+                        m["environment"]["isolation"], ("sandbox-exec", "netns")
+                    )
                     self.assertIn(m["cache"], ("cold", "warm"))
                     self.assertTrue(m["build"])
                     self.assertTrue(m["runs"])
@@ -257,6 +268,8 @@ class FixtureTests(unittest.TestCase):
 
     def test_the_three_measurements_of_a_fixture_can_be_compared(self):
         for name, repo in self.first.items():
+            if name not in MEASURED:
+                continue
             ms = planted(repo)
             with self.subTest(name):
                 self.assertEqual(
@@ -268,10 +281,13 @@ class FixtureTests(unittest.TestCase):
                 self.assertNotEqual(a["build"], b["build"])
                 for other in (ap, b):
                     self.assertEqual(a["tool_versions"], other["tool_versions"])
+                    self.assertEqual(a["environment"], other["environment"])
                     self.assertEqual(a["cache"], other["cache"])
 
     def test_the_recorded_builds_are_the_site_versions_they_name(self):
         for name, repo in self.first.items():
+            if name not in MEASURED:
+                continue
             ms = planted(repo)
             first = git_out(repo, "rev-list", "--max-parents=0", "HEAD")
             then = json.loads(git_out(repo, "show", f"{first}:package.json"))
@@ -385,6 +401,10 @@ class ExpectationTests(unittest.TestCase):
                     for field in MEASUREMENT_FIELDS:
                         self.assertTrue(m[field], field)
                     self.assertEqual(m["tool_versions"], runs["tool_versions"])
+                    self.assertEqual(m["environment"], runs["environment"])
+                    self.assertEqual(
+                        m["environment"]["isolation"], exp["inputs"]["isolation"]
+                    )
                     self.assertEqual(m["build"], runs["build"])
                     self.assertEqual(m["cache"], runs["cache"])
                     self.assertEqual(m["run_count"], len(runs["runs"]))
@@ -393,7 +413,7 @@ class ExpectationTests(unittest.TestCase):
                     self.assertEqual(m["spread"]["lcp_ms"], iqr(lcp(runs)))
 
     def test_the_comparison_follows_from_the_planted_runs(self):
-        for name, exp in FIXTURE_EXPECTATIONS.items():
+        for name, exp in MEASURED.items():
             ms = self.samples[name]
             cmp = exp["comparison"]
             with self.subTest(name):
@@ -406,7 +426,7 @@ class ExpectationTests(unittest.TestCase):
                 self.assertEqual(lab_row(exp)["outcome"], cmp["outcome"])
 
     def test_the_acceptance_cases_are_each_planted(self):
-        outcomes = {n: outcome_of(s) for n, s in self.samples.items()}
+        outcomes = {n: outcome_of(s) for n, s in self.samples.items() if s}
         self.assertEqual(
             sorted(set(outcomes.values())),
             ["below-floor", "inconclusive", "regression"],
@@ -416,7 +436,7 @@ class ExpectationTests(unittest.TestCase):
 
     def test_a_regression_clears_the_band_by_more_than_the_baselines_differ(self):
         seen = 0
-        for name, exp in FIXTURE_EXPECTATIONS.items():
+        for name, exp in MEASURED.items():
             ms = self.samples[name]
             if outcome_of(ms) != "regression":
                 continue
@@ -453,7 +473,7 @@ class ExpectationTests(unittest.TestCase):
 
     def test_a_delta_inside_the_band_is_inconclusive_and_no_finding(self):
         seen = 0
-        for name, exp in FIXTURE_EXPECTATIONS.items():
+        for name, exp in MEASURED.items():
             ms = self.samples[name]
             if outcome_of(ms) != "inconclusive":
                 continue
@@ -512,7 +532,8 @@ class ExpectationTests(unittest.TestCase):
         exact = [
             n
             for n, ms in self.samples.items()
-            if min(len(m["runs"]) for m in ms.values()) == FLOOR
+            if ms
+            and min(len(m["runs"]) for m in ms.values()) == FLOOR
             and outcome_of(ms) != "below-floor"
         ]
         self.assertTrue(exact)
@@ -564,6 +585,39 @@ class ExpectationTests(unittest.TestCase):
         for exp in FIXTURE_EXPECTATIONS.values():
             self.assertEqual(exp["inputs"]["lab_tool"], "available")
 
+    # ---- run-time isolation
+
+    def test_a_run_with_no_isolation_measures_nothing_and_says_why(self):
+        unavailable = {
+            n: e
+            for n, e in FIXTURE_EXPECTATIONS.items()
+            if e["inputs"]["isolation"] == "unavailable"
+        }
+        self.assertTrue(unavailable)
+        for name, exp in unavailable.items():
+            with self.subTest(name):
+                self.assertEqual(exp["measurements"], [])
+                self.assertEqual(self.samples[name], {})
+                row = lab_row(exp)
+                self.assertEqual(
+                    (row["status"], row["outcome"], row["evidence"]),
+                    ("not-assessed", "isolation-missing", []),
+                )
+                self.assertEqual(row["reason"], REASONS["isolation-missing"])
+                self.assertTrue(
+                    row["reason"].endswith(f": {exp['inputs']['isolation_reason']}")
+                )
+                self.assertEqual(exp["run_state"], "partial")
+                self.assertEqual(exp["findings_json"]["findings"], [])
+
+    def test_every_measured_set_of_a_fixture_ran_under_one_isolation(self):
+        for name, exp in MEASURED.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    {m["environment"]["isolation"] for m in exp["measurements"]},
+                    {exp["inputs"]["isolation"]},
+                )
+
     # ---- findings
 
     def test_each_failed_check_has_a_finding_and_each_finding_a_failed_check(self):
@@ -605,7 +659,11 @@ class ExpectationTests(unittest.TestCase):
                 # Ran, measured and browsed go together: a lab run does all three.
                 self.assertEqual(cover["ran"], cover["measured"])
                 self.assertEqual(cover["measured"], cover["browsed"])
-                self.assertEqual(measured, exp["inputs"]["lab_tool"] == "available")
+                self.assertEqual(
+                    measured,
+                    exp["inputs"]["lab_tool"] == "available"
+                    and exp["inputs"]["isolation"] != "unavailable",
+                )
                 if not measured:
                     self.assertFalse(
                         [r for r in exp["checks"] if r["status"] in ("pass", "fail")]
@@ -659,8 +717,9 @@ class ExpectationTests(unittest.TestCase):
             self.assertEqual(card["verdict"], "not_assessed")
             self.assertEqual(card["not_assessed_reason"], gaps[0]["reason"])
         self.assertEqual(card["top_finding"], findings[0]["id"] if findings else None)
+        measured = exp["inputs"]["isolation"] != "unavailable"
         self.assertEqual(
-            (cover["ran"], cover["measured"], cover["browsed"]), (True,) * 3
+            (cover["ran"], cover["measured"], cover["browsed"]), (measured,) * 3
         )
         self.assertEqual(
             cover["skipped_methods"],

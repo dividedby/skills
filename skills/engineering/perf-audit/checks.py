@@ -13,15 +13,19 @@ runs are here:
 - `noise_band`, `classify`: the A/A noise band and the verdict on a delta
   (regression, improvement or inconclusive; a delta inside the band is
   inconclusive).
-- `validate_measurement`: what every measurement record must carry.
+- `validate_measurement`: what every measurement record must carry, including the
+  run-time isolation (`environment.isolation`) it was measured under; `compare`
+  refuses sets that differ in it.
 - `decide_field`: a field row, from p75 field data or none. A lab metric (TBT)
   never fills a field row.
 - `evaluate`: the rows, run state and area verdict for a run.
 - `validate_finding`: the perf finding rules on top of the v2 schema.
 - `is_loopback_host`, `local_only_problems`: every host a command names is
   loopback, everywhere; outside the playbook's Setup section a command runs only
-  when it is on the measurement allowlist (`measurement_refusals`). Measurement
-  runs against local instances only.
+  when it is on the measurement allowlist and under `isolate.py run`
+  (`measurement_refusals`), which holds it to loopback-only network at run time
+  whatever its config or environment says. Measurement runs against local
+  instances only.
 
 Check status and run state use the audit vocabulary (shared/status.py, the
 bundled shared/audit/status.py, loaded by `load_helper` from
@@ -36,9 +40,9 @@ Run: python3 checks.py evaluate FILE       # measurements -> rows, run state
 Each prints one JSON document; the last three exit 1 when they list a problem.
 `evaluate` reads {"budget": "ok"|"exhausted", "comparisons": [{"check_id",
 "klass", "metric", "measurements": [{"id", "role", "tool", "tool_versions",
-"build", "cache", "runs", "warmups"?, "target"?}], "missing"?: "tool" |
-"dependencies" | "untrusted" | "no-baseline" (with "tool": its name), "error"?,
-"static"?}], "field": {"lcp"|"inp"|"cls": p75 or null}, "findings"?}.
+"build", "cache", "environment": {"isolation"}, "runs", "warmups"?, "target"?}], "missing"?: "tool" |
+"dependencies" | "untrusted" | "no-baseline" | "isolation" (with "tool": its
+name, or "why": the isolation probe's reason), "error"?, "static"?}], "field": {"lcp"|"inp"|"cls": p75 or null}, "findings"?}.
 """
 
 from __future__ import annotations
@@ -130,6 +134,15 @@ TOOL_MISSING_REASON = "Needs X: the lab tool"
 DEPENDENCIES_REASON = "Needs dependencies installed"
 UNTRUSTED_REASON = "Untrusted not run"
 NO_BASELINE_REASON = "No baseline to compare against"
+# The run-time isolation a measured command ran under (`isolate.py probe`): a
+# lab row measured with neither is Not assessed, since "used the network anywhere
+# but Setup" cannot be ruled out.
+ISOLATION_MODES = ("sandbox-exec", "netns")
+ISOLATION_REASON = "Needs run-time network isolation"
+ISOLATION_ADVICE = (
+    "not under isolate.py run; start a session and wrap it: "
+    'python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- <command>'
+)
 
 REGRESSION = "regression"
 IMPROVEMENT = "improvement"
@@ -140,6 +153,7 @@ TOOL_MISSING = "tool-missing"
 DEPENDENCIES_MISSING = "dependencies-missing"
 UNTRUSTED = "untrusted"
 NO_BASELINE = "no-baseline"
+ISOLATION_MISSING = "isolation-missing"
 TOOL_ERROR = "tool-error"
 WITHIN_THRESHOLD = "within-threshold"
 OVER_THRESHOLD = "over-threshold"
@@ -201,6 +215,7 @@ STATUS_OF = {
     DEPENDENCIES_MISSING: NOT_ASSESSED,
     UNTRUSTED: NOT_ASSESSED,
     NO_BASELINE: NOT_ASSESSED,
+    ISOLATION_MISSING: NOT_ASSESSED,
     TOOL_ERROR: ERROR,
     WITHIN_THRESHOLD: PASS,
     OVER_THRESHOLD: FAIL,
@@ -213,6 +228,7 @@ MISSING = {
     "dependencies": (DEPENDENCIES_MISSING, DEPENDENCIES_REASON),
     "untrusted": (UNTRUSTED, UNTRUSTED_REASON),
     "no-baseline": (NO_BASELINE, NO_BASELINE_REASON),
+    "isolation": (ISOLATION_MISSING, ISOLATION_REASON),
 }
 
 
@@ -332,7 +348,8 @@ def validate_measurement(
     A record names its tool and that tool's version, the build, the cache state,
     the run count, the summary and the spread, and its environment: the runtime
     the tool drove (Chromium for Lighthouse, the language runtime for a
-    benchmark), recorded in `tool_versions` beside the tool. Micro and request
+    benchmark), recorded in `tool_versions` beside the tool, and the run-time
+    isolation it ran under, `environment.isolation`. Micro and request
     records also carry `warmups`. p99 is only for 1000 or more samples. A
     `target`, when there is one, is a loopback address.
     """
@@ -360,6 +377,14 @@ def validate_measurement(
             "environment",
             "is missing: tool_versions names only the tool, not the runtime it drove",
         )
+    environment = record.get("environment")
+    need(
+        isinstance(environment, Mapping)
+        and environment.get("isolation") in ISOLATION_MODES,
+        "environment.isolation",
+        f"is missing or not one of {list(ISOLATION_MODES)}: a lab record says "
+        "which run-time isolation it was measured under",
+    )
     need(_is_text(record.get("build")), "build", "is missing")
     need(
         record.get("cache") in CACHE_STATES,
@@ -805,6 +830,15 @@ _PLACEHOLDER = re.compile(r"<[A-Za-z][A-Za-z0-9 _.-]*>")
 _DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _SCRIPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]*")
 _SIGNAL_OR_JOB = re.compile(r"-[A-Z0-9]+|%\d+|\d+|\$[A-Za-z_][A-Za-z0-9_]*|\$!")
+# The helper that holds a measured command to loopback-only network, as the shell
+# hands it over once its quotes are gone, and the session folder it takes.
+_ISOLATE = re.compile(r"\$(?:\{CLAUDE_SKILL_DIR\}|CLAUDE_SKILL_DIR)/isolate\.py")
+ISOLATE_SESSION = "$B/net"
+# What `isolate.py` does by itself, outside a session's commands.
+ISOLATE_SESSION_COMMANDS = ("start", "probe", "stop")
+# Commands that need no isolation outside Setup: they read no repo code and open
+# no connection. (`isolate.py start|probe|stop` is the other one.)
+UNISOLATED_TOOLS = frozenset(["cd", "sleep", "kill", "wait"])
 _WORD = re.compile(r"[A-Za-z0-9_./$]\S*")
 _COUNT = re.compile(r"\d+")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -953,7 +987,9 @@ HYPERFINE_COMMAND_OPTIONS = _opts("-p --prepare -c --cleanup")
 # and `cargo` still need their settings, and `go` has `version` instead.
 MEASUREMENT_ALLOWLIST = {
     "node": "[--expose-gc|--cpu-prof|--heap-prof] <script.js|.mjs|.cjs|.ts> [its args]",
-    "python": "<file.py> [its args] | -m pytest [listed options, paths]",
+    "python": "<file.py> [its args] | -m pytest [listed options, paths]"
+    ' | "${CLAUDE_SKILL_DIR}/isolate.py" start|probe|stop $B/net'
+    ' | "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- <any listed command>',
     "pnpm": "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm"
     " [-C <dir>] exec <allowlisted command> | [-C <dir>] run <script> [its args]"
     " | [-C <dir>] start | [-C <dir>] <lighthouse|vitest|autocannon> ...",
@@ -1200,19 +1236,54 @@ def _segments(tokens: Sequence[str]) -> list[list[str]]:
     return [segment for segment in segments if segment]
 
 
-def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int]:
-    """(the environment the command's own words set, index of the command word).
+def _isolate_run(words: Sequence[str], i: int) -> bool:
+    """Whether the words from i are `python <isolate.py> run $B/net --` and
+    something after it: the one shape of the isolation wrapper."""
+    return (
+        len(words) > i + 5
+        and bool(_PYTHON.fullmatch(words[i]))
+        and bool(_ISOLATE.fullmatch(words[i + 1]))
+        and words[i + 2 : i + 5] == ["run", ISOLATE_SESSION, "--"]
+    )
+
+
+def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int, bool]:
+    """(the environment the command's own words set, index of the command word,
+    whether it runs under `isolate.py run`).
 
     Reads `NAME=value` words and the wrappers `env [-i]`, `time [-p]`,
-    `timeout <duration>` and `nice [-n <number>]`. `env -i` drops what was set
-    before it. Any other wrapper, or wrapper option, is refused.
+    `timeout <duration>`, `nice [-n <number>]` and `python <isolate.py> run
+    $B/net --`. `env -i` drops what was set before it. Any other wrapper, or
+    wrapper option, is refused.
+
+    A `NAME=value` word counts only at the very start of the command (the
+    shell's prefix assignments) or as an argument of `env`. After `timeout`,
+    `time`, `nice` or `isolate.py run --`, which exec their arguments unchanged,
+    it would be run as the program, so it is refused: use `env NAME=value`.
     """
     env: dict[str, str] = {}
     seen: set[str] = set()
+    isolated = False
+    in_env = False  # the words just read are `env` and its assignments
+    started = False  # a word other than a prefix assignment has been read
     i = 0
     while i < len(words):
         word = words[i]
-        if _ASSIGN.match(word):
+        if not _ASSIGN.match(word) and word != "env":
+            in_env = False
+        if _ASSIGN.match(word) and started and not in_env:
+            raise _Refused(
+                f"{word.split('=', 1)[0]}=... after a wrapper would be run as the "
+                "program: set it with `env NAME=value <command>`"
+            )
+        if not _ASSIGN.match(word):
+            started = True
+        if _isolate_run(words, i):
+            if isolated:
+                raise _Refused("isolate.py run is nested")
+            isolated = True
+            i += 5
+        elif _ASSIGN.match(word):
             name, value = word.split("=", 1)
             if name not in ENV_NAMES:
                 raise _Refused(f"the environment variable {name} is not listed")
@@ -1225,6 +1296,7 @@ def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int]:
             env[name] = value
             i += 1
         elif word == "env":
+            in_env = True
             i += 1
             if words[i : i + 1] == ["-i"]:
                 env.clear()
@@ -1246,7 +1318,7 @@ def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int]:
                 i += 1
         else:
             break
-    return env, i
+    return env, i, isolated
 
 
 def _check_args(name: str, args: Sequence[str]) -> None:
@@ -1418,6 +1490,13 @@ def _check_command(words: Sequence[str], env: Mapping[str, str]) -> None:
     elif tool == "python":
         if args[:2] == ["-m", "pytest"]:
             _check_args("python -m pytest", args[2:])
+        elif args[:1] and _ISOLATE.fullmatch(args[0]):
+            # `run` is read by `_prefix`; reached here it is not wrapping anything.
+            if args[1:] not in [[c, ISOLATE_SESSION] for c in ISOLATE_SESSION_COMMANDS]:
+                raise _Refused(
+                    "isolate.py takes start, probe or stop with "
+                    f"{ISOLATE_SESSION}, or run {ISOLATE_SESSION} -- <command>"
+                )
         else:
             _check_script(tool, args, frozenset())
     elif tool == "pnpm":
@@ -1461,7 +1540,19 @@ def _check_command(words: Sequence[str], env: Mapping[str, str]) -> None:
         raise _Refused(f"{tool} takes a signal, a job or a process id")
 
 
-def _refusals(command: str) -> list[str]:
+def _needs_no_isolation(words: Sequence[str]) -> bool:
+    """`cd`, `sleep`, `kill`, `wait` and `isolate.py start|probe|stop`."""
+    if words[0] in UNISOLATED_TOOLS:
+        return True
+    return (
+        bool(_PYTHON.fullmatch(words[0]))
+        and words[1:2] != []
+        and bool(_ISOLATE.fullmatch(words[1]))
+        and words[2:] in [[c, ISOLATE_SESSION] for c in ISOLATE_SESSION_COMMANDS]
+    )
+
+
+def _refusals(command: str, require_isolation: bool = False) -> list[str]:
     try:
         segments = _segments(_tokens(command))
     except _Refused as err:
@@ -1471,15 +1562,25 @@ def _refusals(command: str) -> list[str]:
         if len(words) == 1 and _SCHEME.match(words[0]):
             continue
         try:
-            env, start = _prefix(words)
+            env, start, isolated = _prefix(words)
             _check_command(words[start:], env)
+            if isolated and words[start] in UNISOLATED_TOOLS:
+                raise _Refused(
+                    f"{words[start]} is run by the shell, not under isolate.py run"
+                )
+            if (
+                require_isolation
+                and not isolated
+                and not _needs_no_isolation(words[start:])
+            ):
+                refusals.append(_restore(f"{' '.join(words)}: {ISOLATION_ADVICE}"))
         except _Refused as err:
             shown = _restore(f"{' '.join(words)}: {ALLOWLIST_ADVICE} ({err})")
             refusals.append(shown)
     return refusals
 
 
-def measurement_refusals(command: str) -> list[str]:
+def measurement_refusals(command: str, require_isolation: bool = False) -> list[str]:
     """Why a command line may not run outside Setup; empty when it may.
 
     The line is split into simple commands at `; && || | &`, and each must be on
@@ -1489,6 +1590,11 @@ def measurement_refusals(command: str) -> list[str]:
     the command. A line that cannot be read (command substitution, grouping, an
     open quote) is refused whole. A lone URL names a page and runs nothing; its
     host is checked by `non_local_hosts`.
+
+    With `require_isolation` (what `local_only_problems` asks for) each command
+    must also run under `isolate.py run`, apart from `cd`, `sleep`, `kill`,
+    `wait` and `isolate.py start|probe|stop`. A wrapped `hyperfine` is the one
+    wrapped command: what it runs inside is not wrapped again.
     """
     if len(command) > MAX_COMMAND:
         return [
@@ -1500,7 +1606,7 @@ def measurement_refusals(command: str) -> list[str]:
     for mark in ("__PH", "__FD"):
         if mark in command:
             return [f"{command.strip()}: {ALLOWLIST_ADVICE} ({mark} cannot be read)"]
-    return _refusals(command)
+    return _refusals(command, require_isolation)
 
 
 def split_setup(markdown: str) -> tuple[str, str]:
@@ -1525,11 +1631,14 @@ def local_only_problems(markdown: str) -> list[str]:
 
     A host that is not loopback is a problem anywhere, Setup included: no
     measurement target, and no setup, names a remote host. Outside the Setup
-    section a command that is not on the measurement allowlist is a problem.
+    section a command that is not on the measurement allowlist is a problem,
+    and so is one that does not run under `isolate.py run` (the allowlist and
+    the settings it requires are the first layer; run-time isolation is the
+    second).
     """
     problems = [f"{h!r} in: {c}" for c, h in non_local_hosts(markdown)]
     for command in commands_of(split_setup(markdown)[1]):
-        problems += measurement_refusals(command)
+        problems += measurement_refusals(command, require_isolation=True)
     return problems
 
 
@@ -1650,6 +1759,14 @@ def compare(
             records.append(record)
     if problems:
         raise ValueError("; ".join(problems))
+    # Isolation changes what a command can do, so sets taken under different
+    # isolation are not comparable.
+    isolations = {r["environment"]["isolation"] for r in records}
+    if len(isolations) > 1:
+        raise ValueError(
+            f"sets measured under different isolation {sorted(isolations)} cannot "
+            "be compared: measure every set in one session"
+        )
     base, repeat = by_role.get("baseline"), by_role.get("baseline-repeat")
     band = (
         noise_band(base["runs"], repeat["runs"])
@@ -1700,6 +1817,8 @@ def _lab_row(c: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | Non
         outcome, reason = MISSING[c["missing"]]
         if c["missing"] == "tool" and c.get("tool"):
             reason = f"Needs X: {c['tool']}"
+        elif c["missing"] == "isolation" and c.get("why"):
+            reason = f"{ISOLATION_REASON}: {c['why']}"
     else:
         comparison = compare(klass, c["metric"], c.get("measurements", []))
         outcome = comparison["outcome"]

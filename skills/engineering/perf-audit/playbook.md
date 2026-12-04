@@ -15,7 +15,8 @@ Two kinds of check, one catalog:
   statistics, the A/A noise band and the verdict on a delta, the measurement
   record rules, each row's status and reason, the run state, the area verdict,
   the finding rules and the loopback-only test for commands. Its output is the
-  status; do not overrule it.
+  status; do not overrule it. [`isolate.py`](./isolate.py) is the run-time half
+  of the loopback-only rule (see [Isolation](#isolation)).
 - **Judged**, below as prose: what to measure, whether the cause the source shows
   explains the number, and how bad it is.
 
@@ -38,10 +39,17 @@ Two kinds of check, one catalog:
   `checks.py`): a short list of local measurement invocations, each in one form.
   A command, option, wrapper or environment variable that is not listed is
   refused: move it to Setup or add it to the allowlist. A repo benchmark runs in
-  its offline form (`RUSTUP_AUTO_INSTALL=0 cargo bench --offline`,
-  `GOPROXY=off GONOPROXY=none go test -bench=. ./...`, `pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start`),
-  with its dependencies fetched in Setup. A record's `target` is held to the same
-  host test.
+  its offline form (cargo with `RUSTUP_AUTO_INSTALL=0` and `--offline`, go with
+  `GOPROXY=off` and `GONOPROXY=none`, pnpm with `pnpm_config_pm_on_fail=ignore`
+  and `pnpm_config_verify_deps_before_run=false`), with its dependencies fetched
+  in Setup. A record's `target` is held to the same
+  host test. The allowlist reads only a command's text, which cannot see the
+  config files or the environment a toolchain manager reads, so it is the first
+  layer: outside Setup every command also runs under
+  [`isolate.py run`](#isolation), which makes the network loopback-only whatever
+  the command or its config says. `checks.py hosts` refuses a measured command
+  that is not under it, apart from `cd`, `sleep`, `kill`, `wait` and
+  `isolate.py start`, `probe` and `stop`.
 - **Define before you measure.** Before any tool runs, write down the five things
   in [the next section](#define-before-you-measure). A number with no workload,
   oracle, budget, environment and stated uncertainty is not a result.
@@ -60,6 +68,10 @@ Two kinds of check, one catalog:
   and CLS at the 75th percentile of real users) need field data; with none they
   are Not assessed, reason "No field data", never failed. Total blocking time
   (TBT) is a lab proxy and is not INP: it never fills the INP row.
+- **Isolated or not assessed.** A lab row is measured only inside a session whose
+  probe passed. When that cannot be proved the row is `not-assessed`, never a
+  caveat on a pass, since "used the network anywhere but Setup" cannot then be
+  ruled out ([Isolation](#isolation)).
 - **Heavy runs take turns.** A measurement that loads the machine (a Lighthouse
   run set, a load run, a benchmark that pins a core) waits for the host's
   heavy-work lease when the host provides one. With none, run one heavy
@@ -131,8 +143,9 @@ of 5 lab runs", and no delta is drawn from the smaller sample. A comparison that
 could not run at all is `not-assessed` too, and `missing` names why, each with its
 own outcome label: `tool` (not installed, or its install failed; the reason is
 "Needs X: <tool>" when `tool` names it), `dependencies` ("Needs dependencies
-installed"), `untrusted` ("Untrusted not run") or `no-baseline` ("No baseline to
-compare against"). A tool that ran and failed, whatever the run count before or
+installed"), `untrusted` ("Untrusted not run"), `no-baseline` ("No baseline to
+compare against") or `isolation` ("Needs run-time network isolation: <why>", the
+probe's reason, passed as `why`). A tool that ran and failed, whatever the run count before or
 after, is not a floor case: the row is `error` with the tool's message, passed as
 `error`.
 
@@ -144,6 +157,10 @@ Every measurement is a record, and `checks.py` refuses an incomplete one
 - `tool` and its version in `tool_versions`;
 - the runtime the tool drove, also in `tool_versions` (Chromium for Lighthouse,
   the language runtime for a benchmark): the environment;
+- `environment.isolation`: the run-time isolation the set ran under,
+  `sandbox-exec` or `netns`, as the probe reported it. A set measured under
+  another isolation is not comparable: `checks.py` refuses a comparison whose
+  sets differ in it;
 - `build`: the build or commit measured;
 - `cache`: `cold` or `warm`;
 - `run_count`, with `warmups` for micro and request records;
@@ -169,13 +186,18 @@ checks a file of finished records, for a repo that commits its own.
 3. **Define** the workload, oracle, budget, environment and uncertainty.
 4. **Set up** ([Setup](#setup)): install the tools and the scratch copies'
    dependencies, after the trust answer and before any measurement.
-5. **Collect evidence** ([Browser evidence](#browser-evidence)).
-6. **Decide each check.** Put the raw runs of each set, the tool state, the
-   budget and any field data into a JSON file and run
-   `python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>`; it prints the
-   records, the noise band, the delta, each row's status and reason, the run
-   state and the area verdict.
-7. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
+5. **Isolate** ([Isolation](#isolation)): start the session and probe it, before
+   the app starts. A probe that reports `unavailable` ends the measuring: the lab
+   rows are `missing: "isolation"`.
+6. **Collect evidence** ([Browser evidence](#browser-evidence)), every command in
+   the session.
+7. **Decide each check.** Put the raw runs of each set, the tool state, the
+   budget, the isolation the probe reported and any field data into a JSON file
+   and run
+   `python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>`;
+   it prints the records, the noise band, the delta, each row's status and
+   reason, the run state and the area verdict. Then stop the session.
+8. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad ([Findings](#findings),
    [Report](#report)). Fixes are written down, never applied.
 
@@ -216,6 +238,72 @@ and a metric from the [Metrics](#metrics) table, with the same rules. A field ro
 Evidence kinds: `lighthouse-lab` (a lab set), `static` (a read of the source, for
 the cause), `field-data` (real-user p75 values the repo or its owner supplied; the
 audit never fetches them from a deployed site).
+
+## Isolation
+
+The allowlist and the settings it requires (`RUSTUP_AUTO_INSTALL=0`,
+`pnpm_config_pm_on_fail=ignore`, `GONOPROXY=none` and the rest) stop a tool from
+trying to fetch, so a run has no false errors or retry delays. But a toolchain
+manager can turn the network back on from a config file or the environment, which
+the command's text does not show. The second layer makes that impossible:
+[`isolate.py`](./isolate.py) (Python standard library only) runs a command with a
+loopback-only network, so a `connect()` to anything else fails in the command and
+in every process it starts, whatever its config says.
+
+- **macOS:** `sandbox-exec` with a profile that denies every network call except
+  loopback and unix sockets, DNS included.
+- **Linux:** an unprivileged user and network namespace (the caller's uid mapped
+  to itself, not root), joined with `setns`. It needs no `ip`, `bwrap` or
+  `firejail`, but the kernel must let an unprivileged user create a user
+  namespace.
+
+One session serves the whole measuring phase, so the app, the pre-flight and
+Lighthouse share one loopback. Start it after Setup and before the app, and stop
+it when the evaluation is done:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" start $B/net
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" probe $B/net
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" stop $B/net
+```
+
+`probe` runs inside the session and sends no packets: a UDP `connect()` to
+`192.0.2.1` and to `2001:db8::1` (reserved documentation addresses) must fail, and
+a TCP connect to a loopback listener must work. It prints
+`{"isolation": "sandbox-exec" | "netns" | "unavailable", "reason": ...}` and exits
+1 for `unavailable`. `start` prints the same, and exits 1 with the reason, when the
+session cannot be made.
+
+- **Unavailable.** The lab rows are `not-assessed` with `missing: "isolation"` and
+  the reason "Needs run-time network isolation: <why>" (the probe's reason, passed
+  as `why`), nothing is measured, and the run is `partial`. The report gives the
+  step that enables isolation: on Linux the setting the reason names (for example
+  `kernel.apparmor_restrict_unprivileged_userns=0`), on macOS a `sandbox-exec` that
+  works. A caveat on a measured row would let it pass while the failure condition
+  cannot be ruled out, so the row is a gap instead.
+- **Every set, one isolation.** The baseline, its A/A repeat and the candidate all
+  run in the session, under the same wrapper, and each record carries the
+  isolation the probe reported. Wrap `hyperfine`, not the command inside it.
+- **A command that fails inside.** `run` passes the exit code through, and prints
+  `isolate: <command>: exit <n> under loopback-only network` to stderr when it is
+  not zero. A measured command that exits non-zero there is a tool failure: the
+  row is `error`, and its message is that line.
+- **Services on the host.** On Linux the namespace has its own loopback, so a
+  service on the host's loopback (a local database) is not visible inside and must
+  be started through `run` too. An app that needs a remote host at startup fails,
+  which is correct.
+- **Chromium on macOS.** Chromium's own sandbox cannot start inside
+  `sandbox-exec`, so Lighthouse launches it with `--no-sandbox`. Every set uses the
+  same flags, `--headless=new --no-sandbox`. Chromium loads only the trusted
+  repo's loopback page.
+
+Known limits, stated in the report: a repo script that swallows the refusal and
+exits 0 is still measured, since nothing left the machine, but no `error` is
+raised, and the run does not read the denials the system logs. On macOS the
+profile's `localhost` also covers the host's own LAN addresses (the traffic stays
+on the host), and it does not stop a request to a daemon outside the sandbox
+through a unix socket or a Mach service, such as a Docker socket; the allowlist
+does, by not listing such a command.
 
 ## Setup
 
@@ -268,8 +356,20 @@ The web adapter uses the repo-audit Chromium probe (`probe.js`, method in
 `probe.md`) for what a lab run needs to be valid, and Lighthouse for the numbers.
 Both run from the tools folder made in Setup, never in the repo, with the repo's
 app started on throwaway data on a port its docs do not reserve and stopped when
-the run ends. Every invocation of an installed tool names that folder
-(`pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...`), since the tools are not in the repo's copy.
+the run ends. Every command here runs in the [isolation](#isolation) session. The
+app starts as a background job through `run`, and is stopped with `kill $!` in the
+same shell:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- env -i PATH="$PATH" HOME="$B/home" \
+  pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false \
+  pnpm -C "$B/perf/<build>" start &
+```
+
+`run` execs its arguments unchanged, so a setting goes through `env`, never straight
+after `--`. Every invocation of an installed tool names the tools folder
+(`python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- env pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...`),
+since the tools are not in the repo's copy.
 
 **Finding the probe.** This skill does not bundle it, and a standalone install of
 it has no sibling folders, so never build its path from this skill's folder. Use,
@@ -292,7 +392,8 @@ lab run: the page loads, nothing fails, and the console is clean. A page that
 errors measures the error, not the page. The cell does not run in the timed set.
 
 ```sh
-env -i PATH="$PATH" HOME="$B/home" PROBE_MODULES="$B/perf-tools" timeout 120 \
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- \
+  env -i PATH="$PATH" HOME="$B/home" PROBE_MODULES="$B/perf-tools" timeout 120 \
   node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --screen home \
   --state populated --width 1280 --theme light --out $B/perf/preflight.json
 ```
@@ -303,20 +404,23 @@ being measured. `CHROME_PATH` is the full Chromium Playwright installed in Setup
 not its headless shell.
 
 ```sh
-env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" \
+python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- \
+  env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" \
   pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false \
   timeout 180 \
   pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ \
   --only-categories=performance --output=json \
-  --output-path=$B/perf/<build>-<n>.json --chrome-flags="--headless=new" --quiet
+  --output-path=$B/perf/<build>-<n>.json \
+  --chrome-flags="--headless=new --no-sandbox" --quiet
 ```
 
 From each report read the metric the check names (`audits["largest-contentful-paint"]`
 for LCP) and keep every run's value in order. Record TBT as a lab number if you
 report it, labelled as TBT.
 
-A Lighthouse run that exits non-zero, times out or writes JSON that will not
-parse is a tool failure: `error`, never a pass. Chromium or Lighthouse not
+A Lighthouse run that exits non-zero (including the `isolate:` line of a refused
+connection), times out or writes JSON that will not parse is a tool failure:
+`error`, never a pass. Chromium or Lighthouse not
 installed (Setup failed or was not possible) is `not-assessed`.
 
 ## Trust and execution
@@ -358,7 +462,8 @@ schema.
   runs are at or above the floor; the cause from static reading is a likely cause
   unless a run isolates it, and says so in limitations.
 - **Limitations.** Lab only, localhost (no network latency), the throttling
-  preset, and each field row that is Not assessed ("No field data").
+  preset, the isolation the run measured under and its known limits, and each
+  field row that is Not assessed ("No field data").
 
 Scorecard and coverage follow the checks: the `performance` area's verdict comes
 from `evaluate` (a gap or an inconclusive row is `not_assessed` with its reason,
@@ -373,7 +478,8 @@ then what was not assessed and why: each `not-assessed` row with its reason
 ("Inconclusive: delta within the A/A noise band", "Below the page-load floor of
 5 lab runs", "No field data"), each `error` row with the tool's message. State the
 workload, oracle, budget and environment the run defined, the tools and versions,
-and the revision or date of each source read. Close with the scope in plain
+the isolation the probe reported and its known limits, and the revision or date of
+each source read. Close with the scope in plain
 terms: lab measurements against local instances, which says nothing about real
 users. The run state is `partial` when any row could not be decided,
 `budget-exhausted` when the run's budget ended a measurement short of its floor,
