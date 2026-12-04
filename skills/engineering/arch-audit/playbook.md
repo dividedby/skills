@@ -339,7 +339,7 @@ One finding per failed check and evidence ref: id `arch-<n>`, `domain: arch`,
 a registry source drove the finding, then its URL from `shared/sources.md` and
 the revision read. `profile` records the languages, the tier, the remote, the
 quality goals found (or "none stated") and the revision of each source read.
-`checks.py findings <file>` checks the rules below on top of the schema.
+`checks.py findings <file> --repo <repo>` checks the rules below on top of the schema.
 
 - **A lead.** An `import-cycle` or `change-coupling` finding with no consequence
   shown is Low, confidence low, proof `static`, verification `unverified`, and its
@@ -349,7 +349,8 @@ quality goals found (or "none stated") and the revision of each source read.
   `reproduction` whose detail states what was run and what happened (a cycle that
   breaks start-up in the order the entry point uses); it really ran, so it sets
   `ran`. A **commit that had to touch both**: proof `static` whose detail names the
-  commit (its hash), with the `git log` or `git show` command that shows it as
+  commit (its full 40-character hash, or a shorter one that resolves to a commit in
+  the audited repo; a run of digits is not a commit), with the `git log` or `git show` command that shows it as
   `command` evidence; nothing was run, so it does not set `ran`. High needs one of
   the two.
 - **Other checks** are rated by the cost they cause: a Blocker or High for a

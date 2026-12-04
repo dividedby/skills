@@ -50,6 +50,7 @@ import json
 import math
 import os
 import re
+import shlex
 import statistics
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -413,6 +414,29 @@ COMMAND_WORDS = frozenset(
         "npm",
         "yarn",
         "npx",
+        "pnpx",
+        "bun",
+        "bunx",
+        "pip",
+        "pip3",
+        "pipx",
+        "uv",
+        "uvx",
+        "playwright",
+        "podman",
+        "docker-compose",
+        "podman-compose",
+        "poetry",
+        "conda",
+        "mamba",
+        "micromamba",
+        "brew",
+        "apt",
+        "apt-get",
+        "cargo",
+        "go",
+        "gem",
+        "bundle",
         "python",
         "python3",
         "curl",
@@ -459,6 +483,8 @@ FILE_SUFFIXES = frozenset(
         "pdf",
     ]
 )
+# `pip`, `pip3`, `pip3.12`: any pip by version.
+_PIP = re.compile(r"pip\d*(?:\.\d+)?")
 _SPLIT = re.compile(r"[\s'\"`=,;()<>|]+")
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _SCP = re.compile(r"^[\w.-]+@([\w.-]+):")
@@ -531,69 +557,393 @@ def commands_of(markdown: str) -> list[str]:
         else:
             for span in re.findall(r"`([^`\n]+)`", line):
                 first = span.lstrip("$ ").split(" ", 1)[0]
-                if first in COMMAND_WORDS or "://" in span:
+                if (
+                    first in COMMAND_WORDS
+                    or first in _LAUNCHERS
+                    or _PIP.fullmatch(first)
+                    or "://" in span
+                ):
                     commands.append(span)
     return commands
 
 
 # Commands that reach a network without naming a host, by subcommand: a registry
-# lookup or install, a fetch, a clone. `checks.py hosts` flags them with the hosts.
+# lookup or install, a fetch, a clone, an image pull. `checks.py hosts` flags them
+# with the hosts. Covers package managers (pnpm, npm, yarn, bun, pip, pipx, uv,
+# cargo, go, gem, bundle, brew, apt), container runtimes (docker, podman), git, and
+# the browser download of `playwright install`. A tool the playbook's Setup
+# section does not use is listed anyway: it is the same kind of fetch.
+_NODE_FETCH = ["view", "info", "add", "install", "i", "update", "audit", "publish"]
+_IMAGE_FETCH = ["pull", "push", "build", "login", "search", "run", "create"]
+_IMAGE_FETCH += ["image pull", "image push", "compose pull", "compose up"]
+_IMAGE_FETCH += ["compose build", "compose run", "compose create"]
+_IMAGE_FETCH += ["buildx build", "buildx bake"]
+_COMPOSE_FETCH = ["pull", "push", "build", "up", "run", "create"]
 NETWORK_SUBCOMMANDS = {
-    "pnpm": frozenset(
-        ["view", "info", "add", "install", "i", "dlx", "fetch", "update", "up"]
-        + ["outdated", "audit", "publish"]
+    "pnpm": frozenset(_NODE_FETCH + ["dlx", "create", "fetch", "up", "outdated"]),
+    "npm": frozenset(_NODE_FETCH + ["show", "ci", "outdated", "exec", "x", "create"]),
+    "yarn": frozenset(
+        ["dlx", "add", "install", "up", "upgrade", "info", "create"]
+        + ["global add", "global upgrade"]
     ),
-    "npm": frozenset(
-        ["view", "info", "show", "install", "i", "ci", "update", "outdated"]
-        + ["audit", "publish", "exec", "x"]
+    "bun": frozenset(["add", "install", "i", "update", "x", "create"]),
+    "git": frozenset(
+        ["fetch", "pull", "clone", "push", "ls-remote", "remote update"]
+        + ["submodule update", "submodule add"]
     ),
-    "yarn": frozenset(["dlx", "add", "install", "up", "upgrade", "info"]),
-    "git": frozenset(["fetch", "pull", "clone", "push", "ls-remote", "remote update"]),
+    "pip": frozenset(["install", "download", "wheel", "index"]),
+    "pipx": frozenset(
+        ["install", "run", "upgrade", "upgrade-all", "inject", "install-all"]
+    ),
+    "uv": frozenset(
+        ["pip install", "pip download", "pip sync", "tool install", "tool run"]
+        + ["tool upgrade", "add", "sync", "lock", "run", "python install"]
+    ),
+    "docker": frozenset(_IMAGE_FETCH),
+    "docker-compose": frozenset(_COMPOSE_FETCH),
+    "podman-compose": frozenset(_COMPOSE_FETCH),
+    "poetry": frozenset(["install", "add", "update", "lock", "self update"]),
+    "conda": frozenset(["install", "create", "update", "upgrade", "env create"]),
+    "mamba": frozenset(["install", "create", "update", "upgrade", "env create"]),
+    "micromamba": frozenset(["install", "create", "update", "upgrade", "env create"]),
+    "podman": frozenset(_IMAGE_FETCH),
+    "brew": frozenset(["install", "reinstall", "upgrade", "update", "fetch", "tap"]),
+    "apt": frozenset(["install", "update", "upgrade", "dist-upgrade", "download"]),
+    "apt-get": frozenset(["install", "update", "upgrade", "dist-upgrade", "download"]),
+    "cargo": frozenset(
+        ["install", "add", "fetch", "update", "search", "publish", "build"]
+    ),
+    "go": frozenset(["install", "get", "build", "mod download"]),
+    "gem": frozenset(["install", "update", "fetch"]),
+    "bundle": frozenset(["install", "update", "add"]),
+    "playwright": frozenset(["install", "install-deps"]),
 }
-# Options of these tools that take a value, skipped when finding the subcommand.
-_VALUE_OPTIONS = frozenset(
-    ["-C", "-c", "-F", "--dir", "--filter", "--store-dir", "--prefix", "--git-dir"]
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_PYTHON = re.compile(r"python\d*(?:\.\d+)?")
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+_SEPARATOR = re.compile(r"[;&|()]+")
+# Words that hand the rest of the line to another command, and shell keywords.
+_WRAPPERS = _words(
+    "env timeout time nice nohup command exec xargs stdbuf"
+    " then do else elif if while until ! { }"
 )
+_SHELLS = frozenset(["sh", "bash", "zsh", "dash", "eval"])
+# First words that make an inline code span a command: a wrapper or shell that
+# runs the command after it (`time npx foo`).
+_LAUNCHERS = _words("env timeout time nice nohup command exec xargs stdbuf") | _SHELLS
+# Runners that fetch what is missing, and the flag that stops them doing so.
+FETCH_RUNNERS = {"npx": "--no-install", "uvx": "--offline", "pnpx": None, "bunx": None}
+_COMPOSE = {"docker": "docker-compose", "podman": "podman-compose"}
+# Options before the subcommand, read past to find it. An option in neither table
+# refuses the command in command position, so a missing entry is a refusal.
+_VALUE_OPTIONS = {
+    "pnpm": _words("-C --dir -F --filter --store-dir --reporter --loglevel"),
+    "npm": _words("-w --workspace --prefix --registry --cache --loglevel --userconfig"),
+    "yarn": _words("--cwd --cache-folder --modules-folder --registry"),
+    "bun": _words("--cwd -c --config"),
+    "git": _words("-C -c --git-dir --work-tree --namespace --exec-path --config-env"),
+    "pip": _words(
+        "--python --cache-dir --log --proxy --cert --trusted-host --retries --timeout"
+    ),
+    "uv": _words("--directory --project --config-file --cache-dir --color -p --python"),
+    "docker": _words("--context -c --config -H --host -l --log-level"),
+    "podman": _words(
+        "--context -c --config -H --host --log-level --connection --url --root"
+    ),
+    "docker-compose": _words(
+        "-f --file -p --project-name --profile --env-file --project-directory"
+        " --ansi --progress"
+    ),
+    "poetry": _words("--directory -C --project -P"),
+    "micromamba": _words("-r --root-prefix --rc-file --log-level"),
+    "apt": _words("-o --option -c --config-file"),
+    "apt-get": _words("-o --option -c --config-file"),
+    "cargo": _words("--config -C --color -Z"),
+}
+_VALUE_OPTIONS["podman-compose"] = _VALUE_OPTIONS["docker-compose"]
+_FLAGS = {
+    "pnpm": _words("-r --recursive -w --workspace-root -s --silent"),
+    "npm": _words("-g --global -s --silent -q --quiet -ws --workspaces"),
+    "yarn": _words("-s --silent --verbose"),
+    "git": _words("--no-pager -P -p --paginate --bare --no-optional-locks")
+    | _words("--no-replace-objects"),
+    "pip": _words("-v --verbose -q --quiet --isolated --no-cache-dir --no-input")
+    | _words("--disable-pip-version-check"),
+    "uv": _words("-q --quiet -v --verbose -n --no-cache --no-config --no-progress")
+    | _words("--native-tls"),
+    "docker": _words("-D --debug --tls --tlsverify"),
+    "podman": _words("--remote -r"),
+    "docker-compose": _words("--compatibility --dry-run"),
+    "poetry": _words("-q --quiet -v -vv -vvv --verbose -n --no-interaction")
+    | _words("--no-plugins --no-cache"),
+    "brew": _words("-v --verbose -q --quiet --prefix --cellar --repository"),
+    "apt": _words("-y --yes -q -qq --quiet"),
+    "apt-get": _words("-y --yes -q -qq --quiet"),
+    "cargo": _words("-q --quiet -v --verbose --locked"),
+}
+_FLAGS["podman-compose"] = _FLAGS["docker-compose"]
+# A subcommand that takes its own subcommand, so the path has two words.
+_GROUPS = {
+    "uv": _words("pip tool python cache self"),
+    "git": _words("remote submodule"),
+    "docker": _words("image container buildx"),
+    "podman": _words("image container buildx"),
+    "yarn": _words("global"),
+    "go": _words("mod"),
+    "poetry": _words("self"),
+    "conda": _words("env"),
+    "mamba": _words("env"),
+    "micromamba": _words("env"),
+}
+_COMPOSE_LOCAL = _words("ps logs stop start restart down kill rm config top port")
+_COMPOSE_LOCAL |= _words("images ls version")
+_IMAGE_LOCAL = _words("ps images inspect logs stop start restart kill rm rmi stats")
+_IMAGE_LOCAL |= _words("top port version wait")
+_IMAGE_LOCAL |= {"image ls", "image inspect", "image rm", "container ls"}
+_IMAGE_LOCAL |= {"container inspect"}
+_CONDA_LOCAL = frozenset(["list", "info", "env list"])
+# What a tool may run outside Setup: the subcommands known to stay on the machine.
+# Anything else in command position is refused. Keyed like NETWORK_SUBCOMMANDS.
+LOCAL_SUBCOMMANDS = {
+    "pnpm": _words("exec run start test init list ls why root bin"),
+    "npm": _words("run run-script start test ls list root prefix"),
+    "yarn": _words("run exec node bin list why"),
+    "bun": _words("run test"),
+    "git": _words("archive log status diff show rev-parse rev-list ls-files ls-tree")
+    | _words("cat-file describe branch tag merge-base worktree checkout switch")
+    | _words("config init add commit")
+    | {"remote", "remote get-url", "submodule status"},
+    "pip": _words("list show freeze check inspect config cache"),
+    "pipx": _words("list environment"),
+    "uv": frozenset(
+        ["pip list", "pip show", "pip freeze", "pip check", "pip tree", "tree"]
+        + ["version", "python list", "python find", "tool list", "tool dir"]
+        + ["cache dir"]
+    ),
+    "docker": _IMAGE_LOCAL,
+    "podman": _IMAGE_LOCAL,
+    "docker-compose": _COMPOSE_LOCAL,
+    "podman-compose": _COMPOSE_LOCAL,
+    "poetry": _words("run show check version"),
+    "conda": _CONDA_LOCAL,
+    "mamba": _CONDA_LOCAL,
+    "micromamba": _CONDA_LOCAL,
+    "brew": _words("list"),
+    "apt": _words("list"),
+    "apt-get": frozenset(),
+    "cargo": _words("version fmt clean"),
+    "go": _words("version env fmt"),
+    "gem": _words("list env contents"),
+    "bundle": _words("exec list show"),
+    "playwright": _words("test show-report show-trace"),
+}
+# A local subcommand whose remaining words are another command.
+_DELEGATES = {
+    "pnpm": _words("exec"),
+    "yarn": _words("exec"),
+    "bundle": _words("exec"),
+    "poetry": _words("run"),
+    "uv": _words("run"),
+}
+# The flag that keeps a tool's fetching subcommands off the network; it counts
+# only straight after the tool or straight after the subcommand.
+_OFFLINE = {"uv": ("--offline",), "cargo": ("--offline", "--frozen")}
+# These pull a missing image unless `--pull never` comes straight after them.
+_PULLS = {
+    "docker": _words("run create"),
+    "podman": _words("run create"),
+    "docker-compose": _words("run up create"),
+    "podman-compose": _words("run up create"),
+}
 
 
-def _subcommands(tokens: Sequence[str], start: int) -> list[str]:
-    """The first two words after the tool that are not options or their values."""
-    words: list[str] = []
-    i = start
-    while i < len(tokens) and len(words) < 2:
-        if tokens[i] in _VALUE_OPTIONS:
-            i += 2
-        elif tokens[i].startswith("-"):
-            i += 1
+def _segments(command: str) -> list[list[str]]:
+    """The words of each simple command in a line, split at `; & | ( )` and
+    backticks. A quoted string stays one word."""
+    # A `<build>` placeholder is one word, so it is not read as two tokens.
+    text = re.sub(r"<[^<>\s]*>", "X", command).rstrip().rstrip("\\")
+    text = text.replace("`", " ; ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:  # an open quote: one line of a longer command
+        tokens = re.findall(r"[;&|()]+|[^\s;&|()'\"]+", text)
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if _SEPARATOR.fullmatch(token):
+            segments.append([])
         else:
-            words.append(tokens[i])
-            i += 1
-    return words
+            segments[-1].append(token)
+    return [segment for segment in segments if segment]
+
+
+def _tool(word: str) -> str | None:
+    """The tool a command word names, or None when it is not one we judge."""
+    name = word.rsplit("/", 1)[-1]
+    if _PIP.fullmatch(name):
+        return "pip"
+    known = name in NETWORK_SUBCOMMANDS or name in FETCH_RUNNERS
+    return name if known or name in ("curl", "wget") else None
+
+
+def _command_start(tokens: Sequence[str], start: int = 0) -> int | None:
+    """Index of the word in command position: past assignments, wrapper words
+    and their options and one value each."""
+    after_option = False
+    for i in range(start, len(tokens)):
+        word = tokens[i]
+        if _tool(word):
+            return i
+        if word in _WRAPPERS or _ASSIGN.match(word) or _NUMBER.fullmatch(word):
+            after_option = False
+        elif word.startswith("-"):
+            after_option = True
+        elif after_option:
+            after_option = False
+        else:
+            return i
+    return None
+
+
+def _judge(
+    tool: str, shown: str, args: list[str], strict: bool
+) -> tuple[str | None, int, int | None]:
+    """(what reaches the network or None, words read, index of a delegated command).
+
+    `strict` is command position: an option or subcommand not known to be local
+    is refused. Elsewhere only a known fetch is.
+    """
+    if tool in FETCH_RUNNERS:
+        flag = FETCH_RUNNERS[tool]
+        if flag and args[:1] == [flag]:
+            return None, 1, 1
+        return (f"{shown} without {flag}" if flag else shown), 0, None
+    if args[:1] in (["--version"], ["--help"]):
+        return None, 1, None
+    values = _VALUE_OPTIONS.get(tool, frozenset())
+    flags = _FLAGS.get(tool, frozenset())
+    offline = False
+    j = 0
+    while j < len(args) and args[j].startswith("-"):
+        option = args[j].split("=", 1)[0]
+        if args[j] in _OFFLINE.get(tool, ()):
+            offline = True
+        elif option in values:
+            j += 0 if "=" in args[j] else 1
+        elif option not in flags and strict:
+            return (
+                f"{shown} {args[j]}",
+                j + 1,
+                None,
+            )  # cannot tell where the subcommand is
+        j += 1
+    if j >= len(args):
+        return ("yarn install" if tool == "yarn" and strict else None), j, None
+    first = args[j]
+    j += 1
+    if first == "compose" and tool in _COMPOSE:
+        label, used, delegate = _judge(
+            _COMPOSE[tool], f"{shown} compose", args[j:], strict
+        )
+        return label, j + used, (None if delegate is None else j + delegate)
+    path = first
+    if first in _GROUPS.get(tool, ()) and j < len(args) and not args[j].startswith("-"):
+        path = f"{first} {args[j]}"
+        j += 1
+    if args[j : j + 1] and args[j] in _OFFLINE.get(tool, ()):
+        offline, j = True, j + 1
+    if path in _PULLS.get(tool, ()):
+        if args[j : j + 2] == ["--pull", "never"] or args[j : j + 1] == [
+            "--pull=never"
+        ]:
+            return None, j, None
+        return f"{shown} {path}", j, None
+    delegate = j if path in _DELEGATES.get(tool, ()) else None
+    if offline:
+        return None, j, delegate
+    if path in NETWORK_SUBCOMMANDS[tool] or first in NETWORK_SUBCOMMANDS[tool]:
+        fetch = path if path in NETWORK_SUBCOMMANDS[tool] else first
+        return f"{shown} {fetch}", j, None
+    if path in LOCAL_SUBCOMMANDS[tool]:
+        return None, j, delegate
+    return (f"{shown} {path}" if strict else None), j, None
+
+
+def _scan(command: str, strict: bool) -> list[str]:
+    found: list[str] = []
+    for tokens in _segments(command):
+        position = _command_start(tokens) if strict else None
+        i = 0
+        while i < len(tokens):
+            word = tokens[i]
+            base = word.rsplit("/", 1)[-1]
+            at_command = i == position
+            tool = _tool(word)
+            if any(
+                c.isspace() for c in word
+            ):  # a quoted string: read it as a command line
+                found += _scan(word, strict=at_command or "$(" in word)
+                i += 1
+            elif at_command and base in _SHELLS:
+                rest = tokens[i + 1 :]
+                if base == "eval":
+                    found += _scan(" ".join(rest), strict=True)
+                else:
+                    found += [
+                        n
+                        for r in rest
+                        if any(c.isspace() for c in r)
+                        for n in _scan(r, strict=True)
+                    ]
+                break
+            elif tool in ("curl", "wget"):
+                if not any(
+                    is_loopback_host(h) for h in command_hosts(" ".join(tokens))
+                ):
+                    found.append(f"{tool} with no loopback URL")
+                i += 1
+            elif (
+                at_command
+                and _PYTHON.fullmatch(base)
+                and tokens[i + 1 : i + 2] == ["-m"]
+                and len(tokens) > i + 2
+                and _tool(tokens[i + 2])
+            ):
+                position = i + 2
+                i += 2
+            elif tool:
+                label, used, delegate = _judge(tool, base, tokens[i + 1 :], at_command)
+                if label:
+                    found.append(label)
+                if delegate is not None and at_command:
+                    position = _command_start(tokens, i + 1 + delegate)
+                i += 1 + used
+            else:
+                i += 1
+    return found
 
 
 def network_commands(command: str) -> list[str]:
     """What in a command line reaches a network without naming a remote host.
 
-    The known registry and fetch subcommands (`pnpm view`, `npm info`, `git
-    fetch`, `git pull`, `git clone` and the like), `curl` or `wget` with no
-    loopback URL, and `npx` without `--no-install` (it downloads what is missing).
+    Each simple command is judged by itself. In command position a package,
+    image or VCS tool fails closed: only its listed local subcommands pass
+    (`LOCAL_SUBCOMMANDS`), so a missing option or subcommand entry is a refusal.
+    Elsewhere (an argument, a quoted string) only the known fetches
+    (`NETWORK_SUBCOMMANDS`) are found. `curl` and `wget` need a loopback URL in
+    their own command; the fetch runners (`npx`, `uvx`, `pnpx`, `bunx`) need the
+    flag that keeps them offline; `docker run` and its kin need `--pull never`.
+    The offline flags count only straight after the tool or the subcommand.
     """
-    # A `<build>` placeholder is one word, so it is not read as two tokens.
-    tokens = [t for t in _SPLIT.split(re.sub(r"<[^<>\s]*>", "X", command)) if t]
-    found: list[str] = []
-    for i, token in enumerate(tokens):
-        if token in NETWORK_SUBCOMMANDS:
-            words = _subcommands(tokens, i + 1)
-            for sub in (" ".join(words), words[0] if words else ""):
-                if sub in NETWORK_SUBCOMMANDS[token]:
-                    found.append(f"{token} {sub}")
-                    break
-        elif token in ("curl", "wget"):
-            if not any(is_loopback_host(h) for h in command_hosts(command)):
-                found.append(f"{token} with no loopback URL")
-        elif token == "npx" and "--no-install" not in tokens:
-            found.append("npx without --no-install")
-    return found
+    return _scan(command, strict=True)
 
 
 def split_setup(markdown: str) -> tuple[str, str]:

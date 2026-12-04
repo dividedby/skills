@@ -26,7 +26,7 @@ import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 HERE = Path(__file__).resolve().parent
 
@@ -1092,6 +1092,311 @@ class LoopbackTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(checks.local_only_problems(doc) == [], ok)
 
+    # Package and image fetches beyond the registry commands the playbook runs
+    # today; each is the same kind of network use (AC-10-4, #814). Command -> the
+    # entry network_commands reports.
+    FETCHES: ClassVar[dict[str, str]] = {
+        "pip install lighthouse-ci": "pip install",
+        "pip3 install --user axe": "pip3 install",
+        "python3 -m pip install axe": "pip install",
+        "pip download axe": "pip download",
+        "pipx install ruff": "pipx install",
+        "pipx run ruff check": "pipx run",
+        "uv pip install axe": "uv pip install",
+        "uv tool install ruff": "uv tool install",
+        "uv add axe": "uv add",
+        "uv sync": "uv sync",
+        "uvx ruff check": "uvx without --offline",
+        "pnpx lighthouse": "pnpx",
+        "bunx lighthouse": "bunx",
+        "bun add lighthouse": "bun add",
+        "pnpm create vite": "pnpm create",
+        "docker pull node": "docker pull",
+        "docker run --rm node node -v": "docker run",
+        "docker image pull node": "docker image pull",
+        "docker compose up": "docker compose up",
+        "docker compose run app node -v": "docker compose run",
+        "docker compose create": "docker compose create",
+        "docker compose pull": "docker compose pull",
+        "docker compose build": "docker compose build",
+        "podman compose up": "podman compose up",
+        "docker build -t x .": "docker build",
+        "podman pull node": "podman pull",
+        "brew install lighthouse": "brew install",
+        "apt-get install chromium": "apt-get install",
+        "cargo install hyperfine": "cargo install",
+        "go install perfcheck": "go install",
+        "gem install bundler": "gem install",
+        "pnpm -C $B/tools exec playwright install chromium": "playwright install",
+        "npm install lighthouse": "npm install",
+        "docker --context x pull node": "docker pull",
+        "docker --config d pull node": "docker pull",
+        "docker -H tcp://127.0.0.1:2375 pull node": "docker pull",
+        "docker-compose up": "docker-compose up",
+        "docker-compose pull": "docker-compose pull",
+        "docker-compose run app node -v": "docker-compose run",
+        "docker-compose create": "docker-compose create",
+        "podman-compose up": "podman-compose up",
+        "uv pip sync r.txt": "uv pip sync",
+        "uv run --with ruff ruff": "uv run",
+        "yarn add lighthouse": "yarn add",
+        "yarn global add lighthouse": "yarn global add",
+        "yarn install": "yarn install",
+        "yarn dlx lighthouse": "yarn dlx",
+        "poetry install": "poetry install",
+        "poetry add axe": "poetry add",
+        "conda install axe": "conda install",
+        "mamba install axe": "mamba install",
+        "pip3.12 install axe": "pip3.12 install",
+        "pip3.9 download axe": "pip3.9 download",
+        "git clone <repo> $B/x": "git clone",
+        "git fetch origin": "git fetch",
+        "git pull": "git pull",
+        "git submodule update --init": "git submodule update",
+        "cargo build": "cargo build",
+        "go build ./...": "go build",
+    }
+
+    def test_each_package_or_image_fetch_is_a_network_command(self):
+        for command, want in self.FETCHES.items():
+            with self.subTest(command):
+                self.assertIn(want, checks.network_commands(command))
+
+    def test_each_fetch_passes_in_setup_and_is_refused_outside_it(self):
+        for command in self.FETCHES:
+            block = f"```sh\n{command}\n```\n"
+            inline = f"Run `{command}`.\n"
+            with self.subTest(command):
+                self.assertEqual(checks.local_only_problems(f"## Setup\n\n{block}"), [])
+                self.assertEqual(
+                    checks.local_only_problems(f"## Setup\n\n{inline}"), []
+                )
+                self.assertTrue(checks.local_only_problems(f"## Measure\n\n{block}"))
+                self.assertTrue(checks.local_only_problems(f"## Measure\n\n{inline}"))
+
+    def test_a_fetch_runner_kept_offline_and_a_local_image_run_are_not_fetches(self):
+        for command in (
+            "uvx --offline ruff check",
+            "npx --no-install lighthouse --version",
+            "docker run --pull never --rm local-image node -v",
+            "docker run --pull=never --rm local-image node -v",
+            "docker compose run --pull never app node -v",
+            "docker compose up --pull=never",
+            "docker compose ps",
+            "docker-compose run --pull never app node -v",
+            "docker-compose up --pull=never",
+            "docker-compose ps",
+            "docker --context x ps",
+            "uv --offline pip install axe",
+            "uv run --offline pytest",
+            "uv pip list",
+            "yarn --version",
+            "poetry --version",
+            "conda list",
+            "pip3.12 --version",
+            "git submodule status",
+            "pip --version",
+            "pip list",
+            "uv --version",
+            "docker ps",
+            "docker images",
+            "docker image ls",
+            "playwright --version",
+            "pnpm exec playwright --version",
+            "cargo build --offline",
+            "go version",
+            "go env",
+            "go fmt ./...",
+            "python3 -m pytest",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.network_commands(command), [])
+
+    # Commands the first, deny-list-only guard let through: an exemption flag for
+    # another command in the line, or an option it did not know. Each must be
+    # refused outside Setup and pass inside it (#814).
+    EXEMPTION_LEAKS: ClassVar[tuple[str, ...]] = (
+        "uv run --offline x && pip install y",
+        "uv sync --offline && uvx foo",
+        "uv run --offline x; uv sync",
+        "docker run --pull never x && docker run y",
+        "npx --no-install a; npx b",
+        "uv --directory foo sync",
+        "poetry --directory foo install",
+        "docker --log-level debug pull x",
+        "docker compose -f c.yml up",
+        "npm -w foo install",
+        "yarn --cwd foo add x",
+        "git -c a=b pull",
+    )
+    # More ways round the guard: wrappers, quoting, subshells, path prefixes,
+    # global options, other separators.
+    BYPASSES: ClassVar[tuple[str, ...]] = (
+        "uv --wat foo sync",
+        "docker --unknown v pull x",
+        "git --weird x fetch",
+        "npm --foo bar ci",
+        "pnpm --zzz q add x",
+        "sh -c 'pip install x'",
+        'bash -lc "uv sync"',
+        "echo $(pip install x)",
+        'echo "$(uvx foo)"',
+        "echo `docker pull x`",
+        "true || pip install x",
+        "cat a | xargs pip install",
+        "nice -n 5 uv --directory foo sync",
+        "env -i A=1 timeout 60 docker compose -f c.yml up",
+        "(cd x && npm ci)",
+        "{ pnpm install; }",
+        "if true; then pip install x; fi",
+        "time nice -n 5 cargo build",
+        "/usr/bin/pip3 install x",
+        "./node_modules/.bin/playwright install",
+        "python3.12 -m pip install x",
+        "python -m uv sync",
+        "pnpm exec npx lighthouse",
+        "pnpm -C $B/perf-tools exec pip install x",
+        "pnpm exec sh -c 'npm i'",
+        "docker run img --pull never",
+        "docker run --rm --pull never img",
+        "uv run x --offline",
+        "uvx ruff --offline",
+        "npx lighthouse --no-install",
+        "uv sync& uv lock",
+        "pip install x & ",
+        "FOO=1 BAR=2 yarn",
+        "yarn",
+        "go build ./...",
+        "cargo build",
+        "docker exec c pip install x",
+        "git remote show origin",
+        "docker compose --profile a up",
+        "podman compose -f x pull",
+        "docker-compose -f c.yml up",
+        "npm --prefix x i",
+        "pnpm --filter foo add bar",
+        "pnpm -F foo i",
+        "git -C r -c a=b fetch",
+        "apt-get -y install x",
+        "brew upgrade",
+        "foo pip install x",
+        "lighthouse http://127.0.0.1/ ; pip install x",
+        "docker run --pull never x; docker pull y",
+        "curl http://localhost:1/ ; curl -s",
+        "pnpm dlx x",
+        "pnpm --dir x dlx y",
+        "npm exec -- lighthouse",
+        "uv tool run ruff",
+        "uv --offline sync && uv sync",
+        "docker run --pull=always x",
+        "docker run --pull never x pip install y",
+        "nohup pnpm install",
+        "command npm ci",
+        "exec uv sync",
+        "pip --python x install y",
+        "pip -v install y",
+        "git submodule update",
+        "yarn global add x",
+        "conda env create",
+        "poetry self update",
+        "go mod download",
+    )
+    # Commands that stay on the machine, as the playbook and ordinary use write them.
+    LOCAL_COMMANDS: ClassVar[tuple[str, ...]] = (
+        "uv run --offline x",
+        "uv sync --offline",
+        "docker run --pull never x",
+        "npx --no-install a",
+        "pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/",
+        "pnpm -C $B/perf-tools exec ...",
+        'env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" timeout 180 \\',
+        "  pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ \\",
+        '  --output-path=$B/perf/<build>-<n>.json --chrome-flags="--headless=new" --quiet',
+        'python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>',
+        "  node <probe folder>/probe.js --url http://127.0.0.1:<port>/ --screen home \\",
+        "git -C <repo> log -1",
+        "git --no-pager -C r diff",
+        "docker --context x ps",
+        "docker compose -f c.yml ps",
+        "npm -w foo run build",
+        "yarn --cwd foo run build",
+        "uv --directory foo --offline sync",
+        "uv --offline --directory foo run pytest",
+        "poetry -C foo run pytest",
+        "echo 'go to the page'",
+        "which pnpm",
+        "command -v uv",
+        "pnpm",
+        "node build.js --pip",
+        "pnpm exec playwright test",
+        "npx --no-install playwright test",
+        "uvx --offline ruff check && uv run --offline pytest",
+        "curl -s http://127.0.0.1:3000/ | node x.js",
+        "tar -x -f $B/x.tar -C $B/x",
+        "pip3 --version",
+        "docker-compose --version",
+    )
+
+    @staticmethod
+    def _doc(command: str, section: str) -> str:
+        return f"## {section}\n\n```sh\n{command}\n```\n"
+
+    def test_every_leak_and_bypass_is_refused_outside_setup_and_clean_inside(self):
+        for command in (*self.EXEMPTION_LEAKS, *self.BYPASSES):
+            with self.subTest(command):
+                self.assertTrue(checks.network_commands(command))
+                self.assertTrue(
+                    checks.local_only_problems(self._doc(command, "Measure"))
+                )
+                self.assertEqual(
+                    checks.local_only_problems(self._doc(command, "Setup")), []
+                )
+
+    def test_local_commands_are_not_network_commands(self):
+        for command in self.LOCAL_COMMANDS:
+            with self.subTest(command):
+                self.assertEqual(checks.network_commands(command), [])
+
+    def test_an_offline_flag_covers_only_its_own_command(self):
+        for command in (
+            "uv run --offline x && pip install y",
+            "docker run --pull never x && docker run y",
+            "npx --no-install a; npx b",
+        ):
+            with self.subTest(command):
+                self.assertTrue(checks.network_commands(command))
+
+    def test_every_tool_with_fetches_lists_its_local_subcommands(self):
+        self.assertEqual(set(checks.LOCAL_SUBCOMMANDS), set(checks.NETWORK_SUBCOMMANDS))
+
+    def test_no_subcommand_is_both_a_fetch_and_local(self):
+        for tool, fetches in checks.NETWORK_SUBCOMMANDS.items():
+            with self.subTest(tool):
+                self.assertEqual(fetches & checks.LOCAL_SUBCOMMANDS[tool], frozenset())
+
+    def test_an_unknown_option_before_the_subcommand_is_refused(self):
+        self.assertTrue(checks.network_commands("uv --wat foo sync"))
+        self.assertTrue(checks.network_commands("uv --wat foo version"))
+        self.assertEqual(
+            checks.network_commands("uv --offline --directory d run x"), []
+        )
+
+    def test_a_quoted_string_is_scanned_for_known_fetches(self):
+        # Prose in an argument that spells a fetch is refused: the cost of
+        # reading `sh -c '...'` and `$(...)` strings as commands.
+        self.assertTrue(checks.network_commands("git commit -m 'bundle update'"))
+        self.assertEqual(checks.network_commands("echo 'go to the page'"), [])
+
+    def test_a_measurement_target_is_loopback_even_inside_setup(self):
+        for command in (
+            "pip install --index-url https://pypi.example.com/simple axe",
+            "docker pull registry.example.com/node",
+            "uvx --offline ruff https://example.com/",
+        ):
+            with self.subTest(command):
+                doc = f"## Setup\n\n```sh\n{command}\n```\n"
+                self.assertTrue(checks.local_only_problems(doc))
+
     def test_setup_may_install_but_never_name_a_remote_host(self):
         cases = (
             "pnpm add lighthouse@1 --registry https://registry.example.com/",
@@ -1119,11 +1424,44 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(checks.commands_of(doc), [])
         self.assertEqual(checks.non_local_hosts(doc), [])
 
+    def test_an_inline_span_behind_a_wrapper_is_a_command(self):
+        for span in (
+            "time npx foo",
+            "env CI=1 pip install x",
+            "xargs pnpm add",
+            "sh -c 'uvx ruff'",
+        ):
+            with self.subTest(span):
+                doc = f"## Run\n\nThen `{span}` once.\n"
+                self.assertEqual(checks.commands_of(doc), [span])
+                self.assertTrue(checks.local_only_problems(doc))
+
     def test_the_skill_and_playbook_commands_are_loopback_only(self):
         for name in ("playbook.md", "SKILL.md"):
             text = (HERE / name).read_text(encoding="utf-8")
             with self.subTest(name):
                 self.assertEqual(checks.local_only_problems(text), [])
+
+    def test_the_doc_commands_outside_setup_are_all_allowed_and_setup_still_fetches(
+        self,
+    ):
+        # The skill prescribes only local commands outside Setup (the Stop rule),
+        # and Setup's installs stay reported as network commands.
+        reported = set()
+        for name in ("playbook.md", "SKILL.md"):
+            text = (HERE / name).read_text(encoding="utf-8")
+            setup, rest = checks.split_setup(text)
+            with self.subTest(name):
+                self.assertEqual(
+                    [c for c in checks.commands_of(rest) if checks.network_commands(c)],
+                    [],
+                )
+            reported |= {
+                n for c in checks.commands_of(setup) for n in checks.network_commands(c)
+            }
+        self.assertTrue(
+            {"pnpm view", "pnpm add", "pnpm install", "playwright install"} <= reported
+        )
 
     def test_the_playbook_has_loopback_commands_to_check(self):
         text = (HERE / "playbook.md").read_text(encoding="utf-8")

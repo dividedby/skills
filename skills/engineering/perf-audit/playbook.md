@@ -34,8 +34,11 @@ Two kinds of check, one catalog:
   installing the tools and dependencies, declared and kept apart from the
   measured commands. `checks.py hosts <file>` rejects a host that is not loopback
   in any command of a Markdown file, and a network-reaching command (a registry
-  install or lookup, a fetch, a package-runner download) anywhere but Setup; a
-  record's `target` is held to the same host test.
+  install or lookup, a fetch, a package-runner download, an image pull) anywhere
+  but Setup. Outside Setup a package, image or VCS tool runs only its listed
+  local subcommands (`list`, `exec`, `ps`, `log` and the like); any other
+  subcommand or option is refused. A record's `target` is held to the same host
+  test.
 - **Define before you measure.** Before any tool runs, write down the five things
   in [the next section](#define-before-you-measure). A number with no workload,
   oracle, budget, environment and stated uncertainty is not a result.

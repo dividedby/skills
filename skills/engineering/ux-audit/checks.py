@@ -181,6 +181,52 @@ _CLAIM = re.compile(
     r"|fulfil(?:s|led)?|achieved?)\b",
     re.IGNORECASE,
 )
+# One check's status, read as a pair: a verdict bound to one WCAG anchor. A base
+# `_CLAIM` match is dropped only when both its verdict and its anchor are bound by
+# a form below (see `conformance_claims`). Whitespace is `[ \t]{0,3}` throughout: an
+# unbounded `\s*` backtracks quadratically on a long run of spaces.
+_VERDICT = r"(?:meets?|met|pass(?:e[sd]|ing)?|satisf(?:y|ies|ied)|fulfil(?:s|led)?|achieve[sd]?)"
+_W = r"[ \t]{0,3}"
+_LEVEL = r"(?:level[ \t]{1,3})?A{1,3}\b"
+# One criterion: "WCAG 1.4.3", "WCAG 2.2 SC 2.5.8". Not a range or a list.
+_CITE = rf"(?P<w>wcag)(?:{_W}2\.[012])?(?:[ \t]{{1,3}}SC)?[ \t]{{1,3}}[1-4]\.\d\.\d{{1,2}}(?![\d.]*\d)"
+_IN_BRACKET = rf"\({_W}{_CITE}(?:,?[ \t]{{1,3}}{_LEVEL})?{_W}\)"
+# A form starts at a line start (after a bullet), after `: ; |`, or after a sentence end.
+_OPEN = rf"(?:^{_W}(?:[-*][ \t]{{1,3}})?|[:;|]{_W}|[.!?][ \t]{{1,3}})"
+_END = rf"(?={_W}(?:[.;,)|]|$))"
+_STATUS_FORMS = (
+    # "met (WCAG 1.4.3)"
+    (
+        "status-then-bracket",
+        re.compile(
+            rf"{_OPEN}(?P<v>{_VERDICT}){_W}{_IN_BRACKET}", re.IGNORECASE | re.MULTILINE
+        ),
+    ),
+    # "Contrast (WCAG 1.4.3): passed"
+    (
+        "bracket-then-status",
+        re.compile(
+            rf"{_IN_BRACKET}{_W}:{_W}(?P<v>{_VERDICT})\b{_END}",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    # "WCAG 2.4.7 (level AA): pass."
+    (
+        "label-then-status",
+        re.compile(
+            rf"{_OPEN}{_CITE}(?:{_W}\({_W}{_LEVEL}{_W}\)|,?[ \t]{{1,3}}{_LEVEL})?"
+            rf"{_W}:{_W}(?P<v>{_VERDICT})\b{_END}",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+)
+# A form is ignored when its label (the clause up to it) speaks for the whole
+# page: "All criteria: met (WCAG 1.4.3)", "The page: passed (WCAG 1.4.3)".
+_WHOLE_LABEL = re.compile(
+    r"\b(?:all|every|each|everything|overall|entire|whole)\b"
+    r"|^(?:(?:the|this|our)[ \t]+)?(?:page|site|website|app|application|product)$",
+    re.IGNORECASE,
+)
 # What the audit says about itself: that it makes no conformance claim. Masked
 # before the search, so a report can state its own limit.
 _DISCLAIMER = re.compile(
@@ -470,13 +516,52 @@ def revision_criterion(revision: str) -> str | None:
     return ids[0] if len(ids) == 1 else None
 
 
+def _blank(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """`text` with each span replaced by spaces, so every offset is unchanged."""
+    chars = list(text)
+    for begin, end in spans:
+        chars[begin:end] = " " * (end - begin)
+    return "".join(chars)
+
+
+def _label(text: str, end: int) -> str:
+    """The clause that labels a status: from the last sentence break up to `end`."""
+    start = max(text.rfind(c, 0, end) for c in ".;!?|\n") + 1
+    return text[start:end].strip(" \t:(-*")
+
+
 def conformance_claims(text: str) -> list[str]:
     """Every phrase in `text` that reads as a conformance claim.
 
     A statement that the audit itself makes no such claim is not one; a negative
-    judgement of the page ("not compliant", "non-conformant") still is.
+    judgement of the page ("not compliant", "non-conformant") still is. A
+    criterion's own status ("met (WCAG 1.4.3)") is not: `_STATUS_FORMS` bind its
+    verdict and its WCAG anchor, and a base match is dropped only when it uses
+    a bound verdict and a bound anchor. Blanking only removes matches, so the
+    result is always a subset of what `_CLAIM` alone finds.
     """
-    return [m.group(0) for m in _CLAIM.finditer(_DISCLAIMER.sub(" ", text))]
+    masked = _DISCLAIMER.sub(" ", text)
+    verdicts: list[tuple[int, int]] = []
+    anchors: list[tuple[int, int]] = []
+    for _, form in _STATUS_FORMS:
+        for m in form.finditer(masked):
+            if _WHOLE_LABEL.search(_label(masked, min(m.start("v"), m.start("w")))):
+                continue
+            verdicts.append(m.span("v"))
+            anchors.append(m.span("w"))
+    views = (
+        (masked,)
+        if not verdicts
+        else (_blank(masked, verdicts), _blank(masked, anchors))
+    )
+    spans = sorted({m.span() for view in views for m in _CLAIM.finditer(view)})
+    found: list[str] = []
+    reached = 0
+    for begin, end in spans:
+        if begin >= reached:  # leftmost match first; skip one inside it
+            found.append(masked[begin:end])
+            reached = end
+    return found
 
 
 def _free_text(finding: Mapping[str, Any]) -> list[str]:

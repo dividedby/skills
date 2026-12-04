@@ -943,7 +943,12 @@ def reproduced(check_id: str = "import-cycle", **over: Any) -> dict[str, Any]:
     return finding(check_id, **fields)
 
 
-def commit_shown(check_id: str = "import-cycle", **over: Any) -> dict[str, Any]:
+FULL_SHA = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+
+
+def commit_shown(
+    check_id: str = "import-cycle", sha: str = FULL_SHA, **over: Any
+) -> dict[str, Any]:
     """High because a commit had to touch both files: static proof, nothing run."""
     fields = {
         "severity": "high",
@@ -951,11 +956,11 @@ def commit_shown(check_id: str = "import-cycle", **over: Any) -> dict[str, Any]:
         "verification": "verified",
         "proof": {
             "type": "static",
-            "detail": "commit 1a2b3c4d5e6f changed a.py and b.py together to fix one bug",
+            "detail": f"commit {sha} changed a.py and b.py together to fix one bug",
         },
         "evidence": [
             {"type": "file", "ref": "src/a.py"},
-            {"type": "command", "ref": "git -C <repo> show 1a2b3c4d5e6f"},
+            {"type": "command", "ref": f"git -C <repo> show {sha}"},
         ],
         **over,
     }
@@ -1239,7 +1244,7 @@ class FindingTests(unittest.TestCase):
         text_only = {
             "evidence": [
                 {"type": "file", "ref": "src/a.py"},
-                {"type": "text", "ref": "git show 1a2b3c4d5e6f"},
+                {"type": "text", "ref": f"git show {FULL_SHA}"},
             ]
         }
         cases = {
@@ -1254,6 +1259,63 @@ class FindingTests(unittest.TestCase):
                 self.assertTrue(
                     checks.validate_finding(commit_shown("change-coupling", **change))
                 )
+
+    def test_an_abbreviated_hash_needs_a_repo_it_resolves_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": tmp,
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            }
+
+            def git(*args: str) -> str:
+                return subprocess.run(
+                    ["git", "-C", tmp, *args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+
+            git("init", "-q")
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "a.py")
+            git("commit", "-q", "-m", "one")
+            real = git("rev-parse", "HEAD")
+            blob = git("rev-parse", "HEAD:a.py")
+            short = real[:9]
+            # Not a commit in this repo, whatever its shape.
+            digits = "1234567" if not real.startswith("1234567") else "7654321"
+            cases = {
+                "an abbreviation that resolves": (short, True),
+                "the full hash": (real, True),
+                "a full hash that is not in the repo": (FULL_SHA, True),
+                "seven digits that are not a commit": (digits, False),
+                "seven hex that are not a commit": ("deadbee", False),
+                "an abbreviation of a blob, not a commit": (blob[:9], False),
+            }
+            for label, (sha, ok) in cases.items():
+                with self.subTest(label):
+                    found = commit_shown("change-coupling", sha=sha)
+                    self.assertEqual(checks.validate_finding(found, repo=tmp) == [], ok)
+            with self.subTest("an abbreviation with no repo to resolve it in"):
+                found = commit_shown("change-coupling", sha=short)
+                self.assertTrue(checks.validate_finding(found))
+            with self.subTest("a repo that does not exist"):
+                found = commit_shown("change-coupling", sha=short)
+                self.assertTrue(checks.validate_finding(found, repo=tmp + "/gone"))
+
+    def test_a_run_of_digits_is_not_a_commit_without_a_repo(self):
+        for sha in ("1234567", "12345678901234567890", "1a2b3c4d5e6f"):
+            with self.subTest(sha):
+                found = commit_shown("change-coupling", sha=sha)
+                self.assertTrue(checks.validate_finding(found))
 
     def test_the_key_domain_and_check_id_are_held(self):
         cases = {
@@ -1350,6 +1412,16 @@ REFUSED_COMMANDS = {
     "sort long output abbreviated": "sort --out=<repo>/x <scratch>/y",
     "git grep pager": "git -C <repo> grep -O<repo>/x import",
     "git grep pager flag": "git -C <repo> grep -O import",
+    "a pager flag in a bundle": "git -C <repo> grep -nO import",
+    "a pager flag after other letters": "git -C <repo> grep -inO<repo>/x import",
+    "a short output flag in a bundle": "git -C <repo> diff-tree -ro <repo>/out.txt <rev>",
+    "a pager flag after a grep flag that takes no value": "git -C <repo> grep -LO foo",
+    "a pager flag after a regex-type flag in grep": "git -C <repo> grep -GO foo",
+    "a pager flag after two grep flags": "git -C <repo> grep -hLO foo",
+    "a pager flag after a grep count flag": "git -C <repo> grep -cGO foo",
+    "a pager flag in a subcommand with no value table": "git -C <repo> ls-files -xO foo",
+    "a write flag after a numeric flag": "git -C <repo> log -n5o <repo>/out.txt",
+    "a write flag after a number flag and digits": "git -C <repo> log -U3O x",
     "git grep pager abbreviated": "git -C <repo> grep --open-files=sh import",
     "git output abbreviated": "git -C <repo> log --outp=<repo>/x",
     "a redirect that climbs out of scratch": "git -C <repo> log > <scratch>/../repo/x",
@@ -1371,6 +1443,31 @@ class ReadOnlyTests(unittest.TestCase):
         for label, command in REFUSED_COMMANDS.items():
             with self.subTest(label):
                 self.assertTrue(checks.read_only_problems(command), command)
+
+    def test_combined_short_flags_are_checked_flag_by_flag(self):
+        for command in (
+            "git -C <repo> log -n 5 --oneline",
+            "git -C <repo> log -n5",
+            "git -C <repo> log -U3",
+            "git -C <repo> grep -ni import",
+            "git -C <repo> grep -ne import",
+            "git -C <repo> grep -nI -e xo import",
+            "git -C <repo> log -Sfoo",
+            "git -C <repo> log -SOo --oneline",
+            "git -C <repo> log -G'o+' --oneline",
+            "git -C <repo> log -L1,5:a.py",
+            "git -C <repo> log -LO:a.py",
+            "git -C <repo> show -SO",
+            "git -C <repo> grep -A3 -e O import",
+            "git -C <repo> grep -C2 import",
+            "git -C <repo> grep -fO patterns.txt",
+        ):
+            with self.subTest(command):
+                self.assertEqual(checks.read_only_problems(command), [])
+        self.assertEqual(
+            checks.read_only_problems("git -C <repo> grep -nO import"),
+            ["git grep writes with -nO"],
+        )
 
     def test_the_refusal_says_why(self):
         self.assertEqual(
