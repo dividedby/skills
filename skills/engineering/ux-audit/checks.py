@@ -168,12 +168,15 @@ HEURISTIC = "heuristic"
 # Phrases that read as a conformance statement. An audit samples checks on a
 # page; it never says the page conforms.
 _CLAIM = re.compile(
-    r"\w*(?:complian|conform|complies|comply)\w*"
+    r"\b(?:non-)?\w{0,20}?(?:complian|conform|complies|comply)\w*"
     r"|\b(?:meets?|met|passe[sd]|passing|satisf(?:y|ies|ied)|fulfil(?:s|led)?"
-    r"|achieve[sd]?)\b[^.\n]{0,40}\bwcag"
-    # A verdict after "WCAG" ("WCAG 2.2 AA: passed"), not after a criterion
-    # ("WCAG 2.2 SC 2.4.7 ...: pass" is one check's status).
-    r"|\bwcag\b(?:(?!\bSC\b)(?:[^.\n]|\.\d)){0,40}?"
+    r"|achieve[sd]?)\b(?:[^.\n]|\.\d){0,200}?\bwcag"
+    # ... unless a parenthesised WCAG reference names one criterion ("Target
+    # size: met (WCAG 2.2 SC 2.5.8, level AA)" is one check's status).
+    r"(?!(?<=\(wcag)\s*[\d.]+\s+SC\s*\d)"
+    # A verdict after "WCAG", anywhere in the same sentence ("WCAG 2.2 AA:
+    # passed"), not after a criterion ("WCAG 2.2 SC 2.4.7 ...: pass").
+    r"|\bwcag(?:(?!\bSC\b)(?:[^.\n]|\.\d)){0,200}?"
     r"\b(?:pass(?:es|ed)?|met|compliant|conformant|satisf(?:y|ies|ied)"
     r"|fulfil(?:s|led)?|achieved?)\b",
     re.IGNORECASE,
