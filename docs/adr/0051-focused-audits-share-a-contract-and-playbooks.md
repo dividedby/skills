@@ -27,13 +27,13 @@ not decided is under [Open](#open).
   The Claude Code docs say that flag blocks both the Skill tool and preloading a
   skill into a subagent (registry rows C1 and C2 in
   [`sources.md`](../../shared/audit/sources.md); the skills frontmatter reference
-  and "Preload skills into subagents" in the sub-agents page). The plan rules out
+  and "Preload skills into subagents" in the sub-agents page). The plan (§5.3) rules out
   removing the flag to make composition work. So the orchestrator invokes no
   module skill and preloads none. It dispatches domain workers (subagents) and
   gives each its module's playbook and the shared contract, and a standalone entry
   point reads the same playbook, so a module gives the same keys and statuses
   whoever calls it. Source: [#734](https://github.com/dividedby/skills/issues/734)
-  (goal: "no user-only skill invoked by another"); the plan.
+  (goal: "no user-only skill invoked by another"); the focused-audit-suite plan §5.3.
 - **Shared files are authored once and bundled per module.**
   [`shared/audit/`](../../shared/audit/) is the source. `scripts/build-audit-bundles.py`
   copies it into each `<module>/shared/`; the copies are committed and
@@ -55,7 +55,7 @@ not decided is under [Open](#open).
   skill does not depend on the orchestrator's folder; v1 stays frozen in
   `repo-audit/evals/` to read earlier runs in `diff` until Step 14 retires it.
   The migrator (`migrate_findings.py`), the check-status and run-state validators
-  (`status.py`) and the publish scrub (`scrub.py`) are shared the same way. The
+  (`status.py`) and the publish scrub (`scrub.py`) are shared the same way, as files in [`shared/audit/`](../../shared/audit/). The
   area owners, and the function owners for what is not an area, are in
   [`migration-matrix.md`](../../shared/audit/migration-matrix.md). Source:
   [#724 Q05-2 and Q05-3](https://github.com/dividedby/skills/issues/724#issuecomment-7366939131).
