@@ -61,7 +61,7 @@ Every cell is filled or `unknown` followed by the reason.
 
 Six public workflow repositories reviewed at a pinned commit on 2026-12-03, each cloned shallowly into a scratch folder and read as data. Nothing was installed or run, and no file, script or text from any of them is copied into this repo; the rows describe them in this repo's own words and name files by path only.
 
-Column notes. These rows are code repositories, so `classification` and `status` do not apply. `files reviewed at commit` is the full commit SHA read (with its date) and the paths read; a path marked "listed" was seen in the tree but not read in full. `decision` is one of the four meanings below: `keep` and `wrap` are [ADR 0024](../../docs/adr/0024-lean-on-upstream-skills-soft-depend-over-reinvent.md)'s, and `reference` and `reject` come from the #721 decision.
+Column notes. These rows are code repositories, so `classification` and `status` do not apply. `files reviewed at commit` is the full commit SHA read (with its date) and the paths read; a path marked "listed" was seen in the tree but not read in full. `decision` is one of the four meanings below: `keep` and `wrap` are [ADR 0024](https://github.com/dividedby/skills/blob/main/docs/adr/0024-lean-on-upstream-skills-soft-depend-over-reinvent.md)'s, and `reference` and `reject` come from the #721 decision.
 
 - `keep`: soft-depend. Document an install-alongside expectation; no local copy.
 - `wrap`: a thin local wrapper over the upstream skill.

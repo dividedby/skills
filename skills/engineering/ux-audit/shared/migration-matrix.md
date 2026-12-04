@@ -7,7 +7,7 @@ destination is a domain owner: `hygiene`, `infra`, `security`, `ux`, `perf`,
 `data`, `arch` or `tests`. Orchestrator-kept functions name `orchestrator`.
 
 The area ids are checked against
-[`rubric.md`](../../skills/engineering/repo-audit/rubric.md) by
+[`rubric.md`](https://github.com/dividedby/skills/blob/main/skills/engineering/repo-audit/rubric.md) by
 `python3 shared/audit/migration_matrix.test.py`: an id added to or removed from
 the rubric table fails it until this matrix follows.
 
