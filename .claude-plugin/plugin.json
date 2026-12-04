@@ -2,6 +2,7 @@
   "name": "dividedby-skills",
   "skills": [
     "./skills/engineering/council",
+    "./skills/engineering/data-audit",
     "./skills/engineering/hygiene-audit",
     "./skills/engineering/idea-intake",
     "./skills/engineering/mac-activity",
