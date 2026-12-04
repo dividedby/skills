@@ -18,9 +18,10 @@ RUBRIC = HERE.parents[1] / "skills" / "engineering" / "repo-audit" / "rubric.md"
 MATRIX = HERE / "migration-matrix.md"
 
 DOMAINS = {"hygiene", "infra", "security", "ux", "perf", "data", "arch", "tests"}
-# Orchestrator-kept functions name the orchestrator; retired and deferred are
-# the explicit non-destinations the matrix allows.
-DESTINATIONS = DOMAINS | {"orchestrator", "retired", "deferred"}
+# Orchestrator-kept functions name the orchestrator; `research` is the opt-in
+# research module, a non-domain destination that owns no area; retired and
+# deferred are the explicit non-destinations the matrix allows.
+DESTINATIONS = DOMAINS | {"orchestrator", "research", "retired", "deferred"}
 FUNCTION_IDS = {
     "market",
     "fleet-standards",

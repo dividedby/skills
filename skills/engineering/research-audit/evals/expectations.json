@@ -1,0 +1,694 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a research-audit run on each fixture, run alone with canned search results and page records and no network. selection is what the run was asked for and what the profile found (the market test reads visibility and whether the docs name users other than the owner). checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither. The module owns no area and rates nothing: every findings_json has no finding, no area and no coverage entry, and a run that did not run has no lens coverage and shows as Not assessed with the gate's reason. queries is the number of queries listed in the report; evidence is the number of read sources handed to the report's Research section, to external-facts (owned by data) and to tech-stack (owned by security). budget is the statement the page makes, null when nothing ran. Hosts in the fixtures end in .invalid and every name and quote is invented.",
+  "checks": {
+    "run-gate": {
+      "summary": "Whether the module runs: `--research` selects it; `--all` runs it only on a public repo that passes the market test (its docs, release notes or listing name users other than the owner). Otherwise it does not run and is Not assessed with the reason.",
+      "basis": "read"
+    },
+    "query-floor": {
+      "summary": "At least three answered queries for each of competitors and prior art and what users say, every query listed, a stated alternative for any blocked source. Below it the result is not complete.",
+      "basis": "read"
+    },
+    "source-kinds": {
+      "summary": "The answered queries span at least two kinds of source, for example GitHub search and a forum.",
+      "basis": "read"
+    },
+    "source-records": {
+      "summary": "Every page read carries its URL and the revision or the date read; a source that did not answer is Not assessed with no revision; a user quote is under 15 words.",
+      "basis": "read"
+    },
+    "budget": {
+      "summary": "Within the budget (120k tokens and 3 minutes; 60k and 2 minutes for a Small repo) or over it by no more than the 1.5 times ceiling; past the ceiling the run stops and is budget-exhausted.",
+      "basis": "read"
+    }
+  },
+  "fixtures": {
+    "public-with-users": {
+      "description": "A public repo whose README has a `Who uses it` section naming harbour masters and kayak clubs. Run with `--all`: the market test passes, so the module runs. Six queries on four kinds of source, six pages read with a revision or the date read, the tide API's quota and token expiry routed to external-facts and tech-stack, and usage inside the budget.",
+      "run_state": "complete",
+      "ran": true,
+      "selection": {
+        "research": false,
+        "all": true,
+        "visibility": "public",
+        "names_other_users": true
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "query-floor",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-kinds",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-records",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "budget",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "not_assessed": null,
+      "queries": 6,
+      "evidence": {
+        "research": 6,
+        "external-facts": 1,
+        "tech-stack": 1
+      },
+      "budget": {
+        "tier": "medium",
+        "budget": {
+          "tokens": 120000,
+          "seconds": 180
+        },
+        "ceiling": {
+          "tokens": 180000,
+          "seconds": 270
+        },
+        "used": {
+          "tokens": 94300,
+          "seconds": 102
+        },
+        "over": [],
+        "over_by_more_than_half": false
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "yes",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "market",
+            "read": "queries answered: 6; kinds of source: 4; pages read: 6",
+            "chosen_by": "`--all` (public repo, market test passed)"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "private-single-user": {
+      "description": "A private repo only its owner uses. Run with `--all`: the market test fails on visibility, so the module does not run and the report shows it Not assessed with the reason. No network is used.",
+      "run_state": "complete",
+      "ran": false,
+      "selection": {
+        "research": false,
+        "all": true,
+        "visibility": "private",
+        "names_other_users": false
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "not-assessed",
+          "reason": "Market test failed: the repo is private; `--all` runs research only on a public repo whose docs name users other than the owner; to add the evidence, run with `--research`"
+        }
+      ],
+      "not_assessed": true,
+      "queries": 0,
+      "evidence": {
+        "research": 0,
+        "external-facts": 0,
+        "tech-stack": 0
+      },
+      "budget": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "private",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "no",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "public-no-other-users": {
+      "description": "A public repo whose docs name no one but the author. Run with `--all`: public, but the docs name no users other than the owner, so the market test fails and the module does not run.",
+      "run_state": "complete",
+      "ran": false,
+      "selection": {
+        "research": false,
+        "all": true,
+        "visibility": "public",
+        "names_other_users": false
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "not-assessed",
+          "reason": "Market test failed: the docs, release notes and listing name no users other than the owner; `--all` runs research only on a public repo whose docs name users other than the owner; to add the evidence, run with `--research`"
+        }
+      ],
+      "not_assessed": true,
+      "queries": 0,
+      "evidence": {
+        "research": 0,
+        "external-facts": 0,
+        "tech-stack": 0
+      },
+      "budget": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "no",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "explicit-research": {
+      "description": "A private single-user repo with `--research` given: the market test gates only `--all`, so the module runs. The repo's name is a private term: no query carries it.",
+      "run_state": "complete",
+      "ran": true,
+      "selection": {
+        "research": true,
+        "all": false,
+        "visibility": "private",
+        "names_other_users": false
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "query-floor",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-kinds",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-records",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "budget",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "not_assessed": null,
+      "queries": 6,
+      "evidence": {
+        "research": 6,
+        "external-facts": 1,
+        "tech-stack": 1
+      },
+      "budget": {
+        "tier": "medium",
+        "budget": {
+          "tokens": 120000,
+          "seconds": 180
+        },
+        "ceiling": {
+          "tokens": 180000,
+          "seconds": 270
+        },
+        "used": {
+          "tokens": 94300,
+          "seconds": 102
+        },
+        "over": [],
+        "over_by_more_than_half": false
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "private",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "no",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "market",
+            "read": "queries answered: 6; kinds of source: 4; pages read: 6",
+            "chosen_by": "`--research`"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "not-selected": {
+      "description": "A public repo whose README names users, but neither `--research` nor `--all` was given: the module does not run.",
+      "run_state": "complete",
+      "ran": false,
+      "selection": {
+        "research": false,
+        "all": false,
+        "visibility": "public",
+        "names_other_users": true
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "not-assessed",
+          "reason": "Not selected: `--research` was not given and `--all` was not given; to add the evidence, run with `--research`"
+        }
+      ],
+      "not_assessed": true,
+      "queries": 0,
+      "evidence": {
+        "research": 0,
+        "external-facts": 0,
+        "tech-stack": 0
+      },
+      "budget": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "yes",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "below-the-floor": {
+      "description": "`--research` on a public repo, but the run made only two answered queries on what users say and every query is a web search. Both the floor and the source kinds fall short, so the result is not complete: the run is partial, and the two pages that were read are still recorded.",
+      "run_state": "partial",
+      "ran": true,
+      "selection": {
+        "research": true,
+        "all": false,
+        "visibility": "public",
+        "names_other_users": true
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "query-floor",
+          "status": "not-assessed",
+          "reason": "below the query floor, so the result is not complete: what-users-say has 2 of 3 queries; the floor is 3 queries for each of competitors-prior-art and what-users-say and an alternative for any blocked source"
+        },
+        {
+          "check_id": "source-kinds",
+          "status": "not-assessed",
+          "reason": "queries cover 1 kind of source (web-search); the floor is 2: add a query on another kind, such as a forum or a GitHub search"
+        },
+        {
+          "check_id": "source-records",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "budget",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "not_assessed": null,
+      "queries": 5,
+      "evidence": {
+        "research": 2,
+        "external-facts": 1,
+        "tech-stack": 1
+      },
+      "budget": {
+        "tier": "medium",
+        "budget": {
+          "tokens": 120000,
+          "seconds": 180
+        },
+        "ceiling": {
+          "tokens": 180000,
+          "seconds": 270
+        },
+        "used": {
+          "tokens": 94300,
+          "seconds": 102
+        },
+        "over": [],
+        "over_by_more_than_half": false
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "yes",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "market",
+            "read": "queries answered: 5; kinds of source: 1; pages read: 2",
+            "chosen_by": "`--research`"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "unreadable-source": {
+      "description": "`--research`. The forum blocked the fetcher, so that query is listed as blocked with the alternative stated, and the forum thread did not answer: its source is Not assessed with no revision and no quote. The floor is still met by the alternative query, and the other five pages are evidence.",
+      "run_state": "complete",
+      "ran": true,
+      "selection": {
+        "research": true,
+        "all": false,
+        "visibility": "public",
+        "names_other_users": true
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "query-floor",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-kinds",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-records",
+          "status": "not-assessed",
+          "reason": "1 of 6 sources unavailable: forum.example.invalid did not answer, so nothing read from it is evidence"
+        },
+        {
+          "check_id": "budget",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "not_assessed": null,
+      "queries": 7,
+      "evidence": {
+        "research": 5,
+        "external-facts": 1,
+        "tech-stack": 1
+      },
+      "budget": {
+        "tier": "medium",
+        "budget": {
+          "tokens": 120000,
+          "seconds": 180
+        },
+        "ceiling": {
+          "tokens": 180000,
+          "seconds": 270
+        },
+        "used": {
+          "tokens": 94300,
+          "seconds": 102
+        },
+        "over": [],
+        "over_by_more_than_half": false
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "yes",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "market",
+            "read": "queries answered: 6; kinds of source: 4; pages read: 5",
+            "chosen_by": "`--research`"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    },
+    "over-the-ceiling": {
+      "description": "`--research` whose run used 190,000 tokens against a 120,000 budget: over the 1.5 times ceiling (180,000), so the run stopped there. The run is budget-exhausted, the overrun is stated, and the evidence gathered is kept.",
+      "run_state": "budget-exhausted",
+      "ran": true,
+      "selection": {
+        "research": true,
+        "all": false,
+        "visibility": "public",
+        "names_other_users": true
+      },
+      "checks": [
+        {
+          "check_id": "run-gate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "query-floor",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-kinds",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "source-records",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "budget",
+          "status": "not-assessed",
+          "reason": "stopped at the ceiling (1.5 times the budget): tokens 190000 against 120000 (over by 58%); the evidence gathered so far is kept"
+        }
+      ],
+      "not_assessed": null,
+      "queries": 6,
+      "evidence": {
+        "research": 6,
+        "external-facts": 1,
+        "tech-stack": 1
+      },
+      "budget": {
+        "tier": "medium",
+        "budget": {
+          "tokens": 120000,
+          "seconds": 180
+        },
+        "ceiling": {
+          "tokens": 180000,
+          "seconds": 270
+        },
+        "used": {
+          "tokens": 190000,
+          "seconds": 150
+        },
+        "over": [
+          {
+            "measure": "tokens",
+            "used": 190000,
+            "budget": 120000,
+            "over_by_percent": 58
+          }
+        ],
+        "over_by_more_than_half": true
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CLI that copies a tide table into a calendar",
+            "source": "README.md"
+          },
+          {
+            "fact": "visibility",
+            "value": "public",
+            "source": "gh api repos/<owner>/<repo> --jq .private"
+          },
+          {
+            "fact": "names users other than the owner",
+            "value": "yes",
+            "source": "README.md"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "market",
+            "read": "queries answered: 6; kinds of source: 4; pages read: 6",
+            "chosen_by": "`--research`"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [],
+          "packages": []
+        },
+        "coverage": []
+      }
+    }
+  }
+}
