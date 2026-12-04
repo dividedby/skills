@@ -1217,7 +1217,6 @@ class PlaybookDocTests(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(SCRUB.is_file(), "scrub.py is not in this checkout")
 class ScrubTests(FixtureCase):
     """AC-07-5: what a run writes passes the shared scrub in check mode. Test
     time only; the skill itself never reads the scrub."""
