@@ -5,6 +5,7 @@
   "include": [
     ".claude/hooks",
     "docs/agents",
+    "skills/engineering/arch-audit/evals",
     "skills/engineering/data-audit/evals",
     "skills/engineering/hygiene-audit/evals",
     "skills/engineering/hygiene-audit/checks.py",
