@@ -14,6 +14,8 @@
 
 > **Amended by [ADR 0050](./0050-repo-audit-renders-the-page-with-render-py.md)** — a script, `render.py`, builds the report page from `findings.json` and `page-extra.json` using `template.html` as the markup; a hand-filled page is a failure; the read-only rule, lenses and stages are unchanged.
 
+> **Amended by [ADR 0051](./0051-focused-audits-share-a-contract-and-playbooks.md)** — the audit splits into domain audits and an orchestrator that share one findings contract and playbooks, with shared files bundled into each module and no user-invoked skill called by another; the read-only rule is unchanged.
+
 ## Context
 
 `/repo-audit` (3.1.0) ran a leverage hunt: up to five lens seats on the Workflow
