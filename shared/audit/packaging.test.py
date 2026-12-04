@@ -468,5 +468,49 @@ class InstalledSkillTests(TempCase):
                 self.assertIn("CLAUDE_SKILL_DIR is not set", msg)
 
 
+class ModuleFolderTests(TempCase):
+    """A module folder with no SKILL.md (test-audit, #794) is bundled like a skill."""
+
+    def test_a_folder_with_no_skill_md_is_bundled_checked_and_reads_its_own_shared(
+        self,
+    ):
+        repo = self.tmp / "checkout"
+        make_repo(repo)
+        module = Path("skills") / "engineering" / "example-module-audit"
+        (repo / module).mkdir(parents=True)
+        (repo / module / "playbook.md").write_text("# a module playbook\n")
+        (repo / module / "probe.py").write_text(
+            "import importlib.util, sys\n"
+            "from pathlib import Path\n"
+            "path = Path(__file__).resolve().parent / 'shared' / 'status.py'\n"
+            "spec = importlib.util.spec_from_file_location('status', path)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['status'] = mod\n"
+            "spec.loader.exec_module(mod)\n"
+            "print(path, mod.validate_check_status('pass'))\n"
+        )
+        self.assertFalse((repo / module / "SKILL.md").exists())
+        self.assertEqual(run_script(root=repo).returncode, 0)
+        for name in HELPERS:
+            self.assertEqual(
+                (repo / module / "shared" / name).read_bytes(),
+                (repo / "shared" / "audit" / name).read_bytes(),
+            )
+        self.assertEqual(run_script("--check", root=repo).returncode, 0)
+        installed = self.tmp / "installed" / "module"
+        shutil.copytree(repo / module, installed)
+        shutil.rmtree(repo)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(installed / "probe.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=self.tmp,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = installed.resolve() / "shared" / "status.py"
+        self.assertEqual(result.stdout, f"{shown} pass\n")
+
+
 if __name__ == "__main__":
     unittest.main()
