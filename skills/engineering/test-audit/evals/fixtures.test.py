@@ -616,10 +616,20 @@ class ExpectationTests(unittest.TestCase):
                 self.assertTrue(card["applies"])
                 self.assertTrue(cover["read"])
                 self.assertEqual(cover["skipped_methods"], skipped)
-                self.assertEqual(
-                    cover["ran"],
-                    any(f["proof"]["type"] == "reproduction" for f in findings),
-                )
+                # ran: some decided check rests on running the repo's code (the
+                # suite against removals in scratch), whether or not it found anything.
+                ran_checks = [
+                    r["check_id"]
+                    for r in exp["checks"]
+                    if r["status"] in ("pass", "fail")
+                    and CATALOG[r["check_id"]]["basis"] == "run"
+                ]
+                self.assertEqual(cover["ran"], bool(ran_checks))
+                if exp["mutants"]:
+                    self.assertIn("removed-behaviour-survives", ran_checks)
+                for f in findings:
+                    if f["proof"]["type"] == "reproduction":
+                        self.assertTrue(cover["ran"])
                 self.assertEqual(
                     card["top_finding"], findings[0]["id"] if findings else None
                 )

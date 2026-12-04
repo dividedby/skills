@@ -1,31 +1,36 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test.",
+  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. checks[].basis says how a check is decided: run (the repo's code is run in scratch) or read (the files are read). coverage.ran is true when any decided check has basis run: every fixture decides removed-behaviour-survives from removals run against its tests, so ran is true in all six. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test.",
   "checks": {
     "removed-behaviour-survives": {
       "area": "tests",
       "summary": "A test that still passes when the behaviour it names is removed is a finding. The evidence is one named behaviour removed in a scratch copy, or a mutation-tool run; a mutant that the suite kills is a pass.",
+      "basis": "run",
       "needs": "python tests"
     },
     "assertion-free-test": {
       "area": "tests",
       "summary": "A test that calls the code and asserts nothing only proves the code ran; it fails only when the call raises.",
+      "basis": "read",
       "needs": "python tests"
     },
     "tautological-assertion": {
       "area": "tests",
       "summary": "A test whose expected value is a literal copied from the implementation, and which calls no implementation code, restates the code and cannot notice a wrong result.",
+      "basis": "read",
       "needs": "python tests"
     },
     "duplicate-failure-mode": {
       "area": "tests",
       "summary": "Tests at two layers are reported as duplicates only when they fail for the same reason. A unit test and an end-to-end test that each catch a regression the other misses protect different risks and are not a finding.",
+      "basis": "run",
       "needs": "tests at two layers"
     },
     "mutation-run": {
       "area": "tests",
       "summary": "A mutation tool run (mutmut for Python, Stryker for TS/JS, cargo-mutants for Rust) is opt-in only: it runs after the ask-once (ADR 0047), in scratch, scoped to named files and time-boxed. Not run, unavailable or out of time: Not assessed, with the command that would add the evidence.",
+      "basis": "run",
       "needs": "python source"
     }
   },
@@ -328,7 +333,7 @@
           {
             "area": "tests",
             "read": true,
-            "ran": false,
+            "ran": true,
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
@@ -452,7 +457,7 @@
           {
             "area": "tests",
             "read": true,
-            "ran": false,
+            "ran": true,
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
@@ -597,7 +602,7 @@
           {
             "area": "tests",
             "read": true,
-            "ran": false,
+            "ran": true,
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
@@ -757,7 +762,7 @@
           {
             "area": "tests",
             "read": true,
-            "ran": false,
+            "ran": true,
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
@@ -922,7 +927,7 @@
           {
             "area": "tests",
             "read": true,
-            "ran": false,
+            "ran": true,
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
