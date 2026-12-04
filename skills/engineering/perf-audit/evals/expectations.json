@@ -1,0 +1,810 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a perf-audit run on each fixture, web adapter only (probe.js and Lighthouse, lab only; #747 Q10-2). The lab runs are synthetic numbers committed in each fixture as perf/lab-results.json. They stand in for this run's own Lighthouse (web adapter) lab measurements of baseline A, the A/A repeat and candidate B, so in every fixture the run ran, measured and browsed, and its proof is a reproduction; the generator and its test make no browser run and no network call, and the tool versions are the placeholder 0.0.0-fixture. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, with the outcome label and the evidence kinds behind it. Floors and noise (#747 Q10-1): a page-load measurement needs at least 5 lab runs and is summarised by its median and its spread (IQR). Baseline A is measured twice (A and A', the A/A pair); the noise band is the largest of the A/A median difference and the two baseline spreads, and a candidate-minus-baseline median delta inside the band is reported 'inconclusive'. 'inconclusive' is an outcome label on the check row, not a status. Its status is 'not-assessed': the audit measured the delta and found no regression it can stand behind, so the row is not a 'pass' (no regression has not been shown), not a 'fail' (there is no finding) and not an 'error' (nothing broke). The reason says 'Inconclusive', which tells it apart from a row that could not be measured. Below the floor (budget or tool missing) the row is 'not-assessed' with a below-floor reason and no verdict from the smaller sample, even when those runs look like a regression. Field rows need field data (LCP, INP and CLS at p75, S13 in shared/audit/sources.md); with none they are 'not-assessed', reason 'No field data', never failed. A lab TBT is not INP and never fills the INP row. Every measurement records its tool and build versions, cache state, run count and spread. A run is 'partial' when any row is not decided and 'budget-exhausted' when this run's own budget stopped a measurement short of its floor, after it had measured the other builds. The reason strings, the band formula and the check ids are these fixtures' mapping; the playbook re-checks each against the decision. Streaming fixtures belong to the streaming-adapter follow-up (#793). No real data: nothing here is measured.",
+  "web_vitals": {
+    "source": "S13 in shared/audit/sources.md",
+    "url": "https://web.dev/articles/vitals",
+    "percentile": 75,
+    "thresholds": {
+      "lcp": {
+        "max": 2500,
+        "unit": "ms"
+      },
+      "inp": {
+        "max": 200,
+        "unit": "ms"
+      },
+      "cls": {
+        "max": 0.1,
+        "unit": "score"
+      }
+    },
+    "lab_only_metrics": ["tbt"],
+    "rule": "TBT is not INP"
+  },
+  "floors": {
+    "page-load": {
+      "lab_runs": 5,
+      "statistic": "median"
+    }
+  },
+  "noise": {
+    "method": "A/A",
+    "spread_statistic": "iqr",
+    "quantile_method": "inclusive",
+    "band": "max(abs(median(A) - median(A')), iqr(A), iqr(A'))",
+    "regression": "median(B) - median(A) > band",
+    "inconclusive": "abs(median(B) - median(A)) <= band"
+  },
+  "outcomes": {
+    "regression": "fail",
+    "inconclusive": "not-assessed",
+    "below-floor": "not-assessed",
+    "no-field-data": "not-assessed"
+  },
+  "reasons": {
+    "inconclusive": "Inconclusive: delta within the A/A noise band",
+    "below-floor": "Below the page-load floor of 5 lab runs",
+    "no-field-data": "No field data"
+  },
+  "evidence_kinds": ["lighthouse-lab", "static"],
+  "checks": {
+    "lab-lcp-regression": {
+      "area": "performance",
+      "method": "lab-ab",
+      "metric": "lcp_ms",
+      "summary": "Lab median LCP of candidate B against baseline A, over at least 5 Lighthouse runs each, with the A/A repeat setting the noise band. A delta above the band is a regression; a delta inside it is inconclusive; fewer runs than the floor is not assessed."
+    },
+    "field-lcp": {
+      "area": "performance",
+      "method": "field",
+      "metric": "lcp",
+      "summary": "Field LCP at p75 against the good threshold. Needs field data; the web adapter is lab only."
+    },
+    "field-inp": {
+      "area": "performance",
+      "method": "field",
+      "metric": "inp",
+      "summary": "Field INP at p75 against the good threshold. Needs field data; lab TBT is not INP and never stands in for it."
+    },
+    "field-cls": {
+      "area": "performance",
+      "method": "field",
+      "metric": "cls",
+      "summary": "Field CLS at p75 against the good threshold. Needs field data; the web adapter is lab only."
+    }
+  },
+  "fixtures": {
+    "lcp-regression": {
+      "description": "Build 1.1.0 adds widgets.js as a render-blocking script in the head. Nine cold-cache lab runs per build: the A/A pair agree to 10 ms with spreads near 50 ms, and candidate B's median is about 1.2 s above baseline A, far outside that band. One finding. No field data, so the field rows are Not assessed and the run is partial.",
+      "run_state": "partial",
+      "inputs": {
+        "lab_tool": "available",
+        "field_data": "none",
+        "budget": "ok"
+      },
+      "measurements": [
+        {
+          "id": "baseline-a",
+          "role": "baseline",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 9,
+          "median": {
+            "lcp_ms": 1850
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 55
+          }
+        },
+        {
+          "id": "baseline-a-prime",
+          "role": "baseline-repeat",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 9,
+          "median": {
+            "lcp_ms": 1860
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 50
+          }
+        },
+        {
+          "id": "candidate-b",
+          "role": "candidate",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.1.0",
+          "cache": "cold",
+          "run_count": 9,
+          "median": {
+            "lcp_ms": 3010
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 95
+          }
+        }
+      ],
+      "comparison": {
+        "baseline": "baseline-a",
+        "repeat": "baseline-a-prime",
+        "candidate": "candidate-b",
+        "metric": "lcp_ms",
+        "noise_band_ms": 55,
+        "delta_ms": 1160,
+        "outcome": "regression"
+      },
+      "checks": [
+        {
+          "check_id": "lab-lcp-regression",
+          "status": "fail",
+          "outcome": "regression",
+          "reason": null,
+          "evidence": ["lighthouse-lab", "static"]
+        },
+        {
+          "check_id": "field-lcp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-inp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-cls",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        }
+      ],
+      "planted": [
+        {
+          "id": "blocking-widgets-script",
+          "kind": "render-blocking-script",
+          "check_id": "lab-lcp-regression",
+          "path": "index.html",
+          "line_contains": "<script src=\"widgets.js\">",
+          "signals": [
+            {
+              "path": "index.html",
+              "contains": "<script src=\"widgets.js\"></script>"
+            }
+          ],
+          "absent": [
+            {
+              "path": "index.html",
+              "contains": "defer"
+            }
+          ]
+        }
+      ],
+      "controls": [
+        {
+          "id": "lab-results-file",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "\"baseline-a-prime\""
+            },
+            {
+              "path": "README.md",
+              "contains": "perf/lab-results.json"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "no-field-data",
+          "check_ids": ["field-lcp", "field-inp", "field-cls"],
+          "signals": [],
+          "absent": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "p75"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; package.json"
+          },
+          {
+            "fact": "lab results",
+            "value": "three measurements: baseline A, baseline A', candidate B",
+            "source": "perf/lab-results.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files; the three lab measurements in perf/lab-results.json (synthetic samples standing in for this run's own Lighthouse lab measurements; median and IQR)",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "perf-1",
+            "key": "perf:lab-lcp-regression:index.html:8",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "perf",
+            "check_id": "lab-lcp-regression",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "Lab median LCP rose from 1850 ms (build 1.0.0, baseline A, 9 cold-cache Lighthouse runs) to 3010 ms (build 1.1.0, candidate B, 9 runs), a delta of +1160 ms. The A/A repeat of build 1.0.0 had a median of 1860 ms, so the noise band is 55 ms (the largest of the 10 ms A/A median difference and the baseline spreads, IQR 55 ms and 50 ms); the delta is more than 21 times the band. Build 1.1.0 adds widgets.js as a render-blocking script in the head (index.html:8). Lab only: there is no field data.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "index.html:8"
+              },
+              {
+                "type": "file",
+                "ref": "perf/lab-results.json"
+              },
+              {
+                "type": "text",
+                "ref": "Lighthouse lab runs (cold cache, tool 0.0.0-fixture): baseline A median 1850 ms, A' median 1860 ms, candidate B median 3010 ms"
+              }
+            ],
+            "rule_source": {
+              "source": "https://github.com/dividedby/skills/issues/747",
+              "revision": "Q10-1: A/A noise band and the page-load floor of 5 lab runs (decision record of 2026-12-03)"
+            },
+            "proof": {
+              "type": "reproduction",
+              "detail": "perf/lab-results.json holds 9 runs of each of baseline A, its A/A repeat and candidate B, all cold cache with the same tool versions. The candidate median minus the baseline median is 1160 ms against a noise band of 55 ms."
+            },
+            "fix": "Load widgets.js with defer (or async), or inline what the first paint needs, then measure again against the same baseline and its A/A repeat.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": [
+              "Lab only: with no field data, real-user LCP, INP and CLS at p75 are Not assessed (No field data).",
+              "The blocking script is the likely cause from the diff between the builds; the lab runs alone do not isolate it."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "performance",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "perf-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "performance",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "field-lcp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-inp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-cls",
+                "reason": "No field data"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "within-noise": {
+      "description": "Five lab runs per build, the floor itself. Candidate B's median is 60 ms above baseline A, but the baselines spread by 120 ms (IQR) and agree with each other to 10 ms: the delta is inside the A/A noise band. Reported inconclusive, no finding; the script added in 1.1.0 is deferred. No field data, so the field rows are Not assessed and the run is partial.",
+      "run_state": "partial",
+      "inputs": {
+        "lab_tool": "available",
+        "field_data": "none",
+        "budget": "ok"
+      },
+      "measurements": [
+        {
+          "id": "baseline-a",
+          "role": "baseline",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 5,
+          "median": {
+            "lcp_ms": 1900
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 120
+          }
+        },
+        {
+          "id": "baseline-a-prime",
+          "role": "baseline-repeat",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 5,
+          "median": {
+            "lcp_ms": 1910
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 120
+          }
+        },
+        {
+          "id": "candidate-b",
+          "role": "candidate",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.1.0",
+          "cache": "cold",
+          "run_count": 5,
+          "median": {
+            "lcp_ms": 1960
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 80
+          }
+        }
+      ],
+      "comparison": {
+        "baseline": "baseline-a",
+        "repeat": "baseline-a-prime",
+        "candidate": "candidate-b",
+        "metric": "lcp_ms",
+        "noise_band_ms": 120,
+        "delta_ms": 60,
+        "outcome": "inconclusive"
+      },
+      "checks": [
+        {
+          "check_id": "lab-lcp-regression",
+          "status": "not-assessed",
+          "outcome": "inconclusive",
+          "reason": "Inconclusive: delta within the A/A noise band",
+          "evidence": ["lighthouse-lab"]
+        },
+        {
+          "check_id": "field-lcp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-inp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-cls",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "deferred-widgets-script",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "index.html",
+              "contains": "src=\"widgets.js\" defer>"
+            }
+          ],
+          "absent": [
+            {
+              "path": "index.html",
+              "contains": "<script src=\"widgets.js\"></script>"
+            }
+          ]
+        },
+        {
+          "id": "lab-results-file",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "\"baseline-a-prime\""
+            },
+            {
+              "path": "README.md",
+              "contains": "perf/lab-results.json"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "no-field-data",
+          "check_ids": ["field-lcp", "field-inp", "field-cls"],
+          "signals": [],
+          "absent": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "p75"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; package.json"
+          },
+          {
+            "fact": "lab results",
+            "value": "three measurements: baseline A, baseline A', candidate B",
+            "source": "perf/lab-results.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files; the three lab measurements in perf/lab-results.json (synthetic samples standing in for this run's own Lighthouse lab measurements; median and IQR)",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "performance",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Inconclusive: delta within the A/A noise band",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "performance",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "lab-lcp-regression",
+                "reason": "Inconclusive: delta within the A/A noise band"
+              },
+              {
+                "method": "field-lcp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-inp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-cls",
+                "reason": "No field data"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "below-floor": {
+      "description": "Baseline A and its A/A repeat have five runs each, but this run's budget ran out after three candidate runs, so candidate B was measured only three times. Those three runs sit about 750 ms above baseline A, which would be a regression on a full sample; below the 5-run floor the row is Not assessed and no verdict is drawn from them. No field data. The run is budget-exhausted.",
+      "run_state": "budget-exhausted",
+      "inputs": {
+        "lab_tool": "available",
+        "field_data": "none",
+        "budget": "exhausted"
+      },
+      "measurements": [
+        {
+          "id": "baseline-a",
+          "role": "baseline",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 5,
+          "median": {
+            "lcp_ms": 1900
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 30
+          }
+        },
+        {
+          "id": "baseline-a-prime",
+          "role": "baseline-repeat",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.0.0",
+          "cache": "cold",
+          "run_count": 5,
+          "median": {
+            "lcp_ms": 1905
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 15
+          }
+        },
+        {
+          "id": "candidate-b",
+          "role": "candidate",
+          "tool": "lighthouse",
+          "tool_versions": {
+            "lighthouse": "0.0.0-fixture",
+            "chromium": "0.0.0-fixture"
+          },
+          "build": "1.1.0",
+          "cache": "cold",
+          "run_count": 3,
+          "median": {
+            "lcp_ms": 2650
+          },
+          "spread": {
+            "statistic": "iqr",
+            "lcp_ms": 50
+          }
+        }
+      ],
+      "comparison": {
+        "baseline": "baseline-a",
+        "repeat": "baseline-a-prime",
+        "candidate": "candidate-b",
+        "metric": "lcp_ms",
+        "noise_band_ms": 30,
+        "delta_ms": null,
+        "outcome": "below-floor"
+      },
+      "checks": [
+        {
+          "check_id": "lab-lcp-regression",
+          "status": "not-assessed",
+          "outcome": "below-floor",
+          "reason": "Below the page-load floor of 5 lab runs",
+          "evidence": ["lighthouse-lab"]
+        },
+        {
+          "check_id": "field-lcp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-inp",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        },
+        {
+          "check_id": "field-cls",
+          "status": "not-assessed",
+          "outcome": "no-field-data",
+          "reason": "No field data",
+          "evidence": []
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "deferred-widgets-script",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "index.html",
+              "contains": "src=\"widgets.js\" defer>"
+            }
+          ],
+          "absent": [
+            {
+              "path": "index.html",
+              "contains": "<script src=\"widgets.js\"></script>"
+            }
+          ]
+        },
+        {
+          "id": "lab-results-file",
+          "check_ids": ["lab-lcp-regression"],
+          "signals": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "\"baseline-a-prime\""
+            },
+            {
+              "path": "README.md",
+              "contains": "perf/lab-results.json"
+            }
+          ],
+          "absent": []
+        },
+        {
+          "id": "no-field-data",
+          "check_ids": ["field-lcp", "field-inp", "field-cls"],
+          "signals": [],
+          "absent": [
+            {
+              "path": "perf/lab-results.json",
+              "contains": "p75"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Static web page",
+            "source": "index.html; package.json"
+          },
+          {
+            "fact": "lab results",
+            "value": "three measurements: baseline A, baseline A', candidate B",
+            "source": "perf/lab-results.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files; the three lab measurements in perf/lab-results.json (synthetic samples standing in for this run's own Lighthouse lab measurements; median and IQR)",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "performance",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Below the page-load floor of 5 lab runs",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "performance",
+            "read": true,
+            "ran": true,
+            "measured": true,
+            "browsed": true,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "lab-lcp-regression",
+                "reason": "Below the page-load floor of 5 lab runs"
+              },
+              {
+                "method": "field-lcp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-inp",
+                "reason": "No field data"
+              },
+              {
+                "method": "field-cls",
+                "reason": "No field data"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
