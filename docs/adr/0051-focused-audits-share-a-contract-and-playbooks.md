@@ -103,12 +103,13 @@ not decided is under [Open](#open).
 
 ## Open
 
-- **Research module.** No ticket exists yet to build it (#733 Q14-2); the
-  migration-matrix row for `market` still reads `deferred`.
+- **Research module.** Building it is
+  [#825](https://github.com/dividedby/skills/issues/825), still in triage: its name
+  and folder, whether it gets its own entry point, and its budget are open. Until
+  it lands, the migration-matrix row for `market` reads `deferred`.
 - **Orchestrator mechanics.** The profile, selectors, timeouts and partial output,
   dedupe, independent verification and the v1/v2 diff are not decided here; they
   belong to #736, #738, #754, #755 and #763 (which also carries ADR 0052).
 - **`test-audit` entry point.** Whether it gets one is decided at the Step 15 pilot
   (#753 Q13-1).
-- **v1 retirement.** Retiring the v1 schema, and the keep-or-retire call on the
-  market lens, are Step 14 (#724 Q05-2 and Q05-3).
+- **v1 retirement.** Retiring the v1 schema is Step 14 (#724 Q05-2).
