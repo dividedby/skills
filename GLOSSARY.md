@@ -58,8 +58,8 @@ One domain's audit in the focused audit suite (`hygiene`, `infra`, `security`,
 `ux`, `perf`, `data`, `arch`, `tests`): a folder under `skills/engineering/`
 holding that domain's playbook and its own bundle. Seven are skills; `tests` is
 `test-audit/`, a module with no `SKILL.md`, no command and no registration,
-called only by the orchestrator. See
-[ADR 0051](./docs/adr/0051-focused-audits-share-a-contract-and-playbooks.md).
+called only by the orchestrator
+([ADR 0051](./docs/adr/0051-focused-audits-share-a-contract-and-playbooks.md)).
 _Avoid_: "skill" when a `SKILL.md`-less module is meant (test-audit), lens,
 plugin.
 
@@ -73,10 +73,10 @@ _Avoid_: prompt, brief, instructions.
 
 **Orchestrator**:
 The role `repo-audit` takes in the focused audit suite: it profiles the repo,
-asks which domains to run, and dispatches a domain worker per module, giving
-each its module's playbook and the shared contract. It never invokes a module
-skill. The orchestrator rewrite is not built yet, so `repo-audit` still runs as
-the single audit
+asks which domains to run, and dispatches a domain worker per module with that
+module's playbook and the shared contract, never invoking a module skill. The
+orchestrator rewrite is not built yet, so `repo-audit` still runs as the single
+audit
 ([ADR 0051](./docs/adr/0051-focused-audits-share-a-contract-and-playbooks.md)).
 _Avoid_: coordinator, runner, parent skill.
 
@@ -103,7 +103,7 @@ validators, the migrator and the publish scrub, authored once in `shared/audit/`
 _Avoid_: common schema, shared library.
 
 **Not assessed**:
-The check status (`not-assessed`) for a result a module could not decide, such
+The check status (`not-assessed`) for a result that could not be decided, such
 as a missing module or an unreadable external source. It carries the reason, and
 the rest of the run goes on; it is never read as a pass
 ([ADR 0051](./docs/adr/0051-focused-audits-share-a-contract-and-playbooks.md)).
