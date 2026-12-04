@@ -1,0 +1,762 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted.",
+  "collector_reason": "Needs approved live collector",
+  "scanners": {
+    "hadolint": {
+      "mode": "Dockerfile lint, JSON output",
+      "globs": ["Dockerfile", "Dockerfile.*"]
+    },
+    "trivy config": {
+      "mode": "misconfiguration scan of Dockerfile, Compose and OpenTofu files",
+      "globs": ["docker-compose.yml", "*.tf"]
+    }
+  },
+  "cis": {
+    "source": "S6 in shared/audit/sources.md",
+    "url": "https://www.cisecurity.org/benchmark/docker",
+    "note": "The benchmark is linked and cited by recommendation number only; its text is never copied (licence). The pairing of a benchmark version with a Docker Engine major version below is declared by these fixtures to test the version gate; it is not taken from the benchmark page. A real run records the Docker version the benchmark edition itself names.",
+    "benchmarks": {
+      "1.6.0": {
+        "docker_major": 23
+      }
+    }
+  },
+  "checks": {
+    "service-privilege": {
+      "area": "ops-release",
+      "summary": "A Compose service that runs privileged, on the host network or with added capabilities has a documented justification."
+    },
+    "cis-docker": {
+      "area": "ops-release",
+      "summary": "CIS Docker Benchmark rows, applied only when the repo declares a Docker version that matches the one the benchmark version is declared for."
+    },
+    "iac-validate": {
+      "area": "ops-release",
+      "summary": "`tofu init -backend=false` then `tofu validate` in scratch; local only, so it says nothing about live state."
+    },
+    "iac-drift": {
+      "area": "ops-release",
+      "summary": "Deployed state matches the configuration. Needs a live collector.",
+      "needs_collector": true
+    },
+    "deployed-tls": {
+      "area": "ops-release",
+      "summary": "The certificate a deployed endpoint serves. Needs a live collector.",
+      "needs_collector": true
+    },
+    "backup-history": {
+      "area": "ops-release",
+      "summary": "Backups really ran, and when. Needs a live collector; a configured backup is not a run backup.",
+      "needs_collector": true
+    },
+    "restore-evidence": {
+      "area": "ops-release",
+      "summary": "A restore was tested. Needs a live collector or supplied evidence; no evidence is not proof of failure.",
+      "needs_collector": true
+    }
+  },
+  "fixtures": {
+    "compose-privileged": {
+      "description": "Compose service `relay` runs `privileged: true` with `network_mode: host`. Nothing documents why. No Docker version is declared, so version-gated CIS rows are not assessed.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": ["relay/Dockerfile"],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-assessed",
+          "reason": "Needs a declared Docker version"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [
+        {
+          "id": "unjustified-privilege",
+          "kind": "unjustified-privilege",
+          "check_id": "service-privilege",
+          "paths": ["docker-compose.yml"],
+          "service": "relay",
+          "settings": ["privileged: true", "network_mode: host"]
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; relay/Dockerfile"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:service-privilege:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "service-privilege",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "Service relay runs privileged on the host network, and neither the compose file nor the docs say why.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "docker-compose.yml relay: `privileged: true` and `network_mode: host`; no justification in the compose file or under docs/"
+            },
+            "fix": "Drop the privileges, or document the capability the service needs in docs/privileges.md.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "infra-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "cis-docker",
+                "reason": "Needs a declared Docker version"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "compose-justified": {
+      "description": "The same relay service, byte for byte, with its privileges and host network justified in docs/privileges.md. Reported as no finding.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": ["relay/Dockerfile"],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-assessed",
+          "reason": "Needs a declared Docker version"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "justified-privilege",
+          "kind": "justified-privilege",
+          "check_id": "service-privilege",
+          "paths": ["docker-compose.yml"],
+          "service": "relay",
+          "settings": ["privileged: true", "network_mode: host"],
+          "justification": {
+            "path": "docs/privileges.md",
+            "names": ["relay", "privileged: true", "network_mode: host"]
+          }
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; relay/Dockerfile"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "cis-docker",
+                "reason": "Needs a declared Docker version"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "iac-no-collector": {
+      "description": "OpenTofu repo with an S3 backend, a managed certificate and server backups switched on; the runbook says a restore was never rehearsed. No live collector, so drift, deployed TLS, backup history and restore evidence are Not assessed and nothing is reported.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": ["main.tf", "variables.tf", "versions.tf"]
+      },
+      "cis_rows": [],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "not-applicable",
+          "reason": "no Compose services"
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "no Docker host in scope"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "needs-live-collector",
+          "kind": "needs-live-collector",
+          "paths": ["versions.tf", "main.tf", "ops/runbook.md"],
+          "checks": [
+            "iac-drift",
+            "deployed-tls",
+            "backup-history",
+            "restore-evidence"
+          ],
+          "signals": [
+            {
+              "path": "versions.tf",
+              "contains": "backend \"s3\""
+            },
+            {
+              "path": "main.tf",
+              "contains": "hcloud_managed_certificate"
+            },
+            {
+              "path": "main.tf",
+              "contains": "backups     = true"
+            },
+            {
+              "path": "ops/runbook.md",
+              "contains": "has not been rehearsed"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Infra repo (OpenTofu)",
+            "source": "versions.tf; main.tf"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "iac-drift",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "deployed-tls",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "backup-history",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "restore-evidence",
+                "reason": "Needs approved live collector"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "cis-matching": {
+      "description": "The host declares Docker Engine 23.0.6, the Docker version these fixtures declare CIS Docker Benchmark 1.6.0 for. Recommendation 5.13 is applied, and the service has no `read_only: true`.",
+      "run_state": "complete",
+      "declared_docker": "23.0.6",
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [
+        {
+          "recommendation": "5.13",
+          "benchmark_version": "1.6.0",
+          "applied": true
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [
+        {
+          "id": "cis-row-missed",
+          "kind": "cis-row-missed",
+          "check_id": "cis-docker",
+          "paths": ["docker-compose.yml", "ops/host.md"],
+          "service": "app",
+          "recommendation": "5.13",
+          "absent_setting": "read_only: true"
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; ops/host.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:cis-docker:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "cis-docker",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "Service app's root filesystem is writable. CIS Docker Benchmark 1.6.0 recommendation 5.13 applies, because the host declares Docker Engine 23.0.6.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              },
+              {
+                "type": "file",
+                "ref": "ops/host.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://www.cisecurity.org/benchmark/docker",
+              "revision": "1.6.0"
+            },
+            "proof": {
+              "type": "static",
+              "detail": "ops/host.md declares Docker Engine 23.0.6; docker-compose.yml app has no `read_only: true`"
+            },
+            "fix": "Add `read_only: true` to the service, with a tmpfs for any path it must write.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "infra-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "cis-nonmatching": {
+      "description": "The same Compose file as cis-matching, but the host declares Docker Engine 27.1.1. Recommendation 5.13 is not applied, so the missing `read_only: true` is not reported.",
+      "run_state": "complete",
+      "declared_docker": "27.1.1",
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [
+        {
+          "recommendation": "5.13",
+          "benchmark_version": "1.6.0",
+          "applied": false
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "declared Docker Engine 27.1.1 is outside CIS Docker Benchmark 1.6.0 (Docker 23)"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "cis-version-mismatch",
+          "kind": "cis-version-mismatch",
+          "check_id": "cis-docker",
+          "paths": ["docker-compose.yml", "ops/host.md"],
+          "service": "app",
+          "recommendation": "5.13",
+          "absent_setting": "read_only: true"
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; ops/host.md"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          }
+        ]
+      }
+    }
+  }
+}

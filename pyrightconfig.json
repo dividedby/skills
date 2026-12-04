@@ -9,6 +9,7 @@
     "skills/engineering/hygiene-audit/evals",
     "skills/engineering/hygiene-audit/checks.py",
     "skills/engineering/hygiene-audit/playbook.test.py",
+    "skills/engineering/infra-audit/evals",
     "skills/engineering/mac-activity/scripts",
     "skills/engineering/repo-audit/evals",
     "skills/engineering/repo-audit/scrub.py",
