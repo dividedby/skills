@@ -496,6 +496,12 @@ class ExpectationTests(unittest.TestCase):
                 for row in exp["checks"]:
                     status.validate_check_status(row["status"])
 
+    def test_every_check_says_whether_it_is_decided_by_running_or_reading(self):
+        # coverage.ran follows `basis`; a typo must not count as `read`.
+        for check_id, check in CATALOG.items():
+            with self.subTest(check_id):
+                self.assertIn(check["basis"], ("run", "read"))
+
     def test_each_fixture_decides_every_check_once(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             with self.subTest(name):
