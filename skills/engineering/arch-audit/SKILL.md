@@ -11,8 +11,9 @@ A **read-only** check of where the way a repo is put together makes a concrete
 change or a failure harder than it has to be. It reads the code and its git
 history, builds the import graph, and judges boundaries, dependency direction,
 state ownership, failure isolation and test seams against the quality goals the
-repo states. It never changes the repo and asks the maintainer nothing. The answer
-is a `findings.json` (v2) and a short Markdown report in the scratchpad: the
+repo states. It never changes the repo, and the only question it may ask is the
+one-time trust question before running code (below). The answer is a
+`findings.json` (v2) and a short Markdown report in the scratchpad: the
 findings ranked by the cost they remove, a diagram drawn from the parsed imports,
 and a visible list of what was not assessed.
 
