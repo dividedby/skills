@@ -44,7 +44,7 @@ fixtures = load_module("security_audit_fixtures", HERE / "fixtures.py")
 AUDIT = REPO_ROOT / "shared" / "audit"
 migrate_findings = load_module("migrate_findings", AUDIT / "migrate_findings.py")
 status = load_module("audit_status", AUDIT / "status.py")
-SCRUB = REPO_ROOT / "skills" / "engineering" / "repo-audit" / "scrub.py"
+SCRUB = REPO_ROOT / "shared" / "audit" / "scrub.py"
 
 EXPECTATIONS = json.loads((HERE / "expectations.json").read_text())
 CATALOG = EXPECTATIONS["checks"]

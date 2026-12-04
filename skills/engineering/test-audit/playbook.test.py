@@ -39,7 +39,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
-SCRUB = REPO_ROOT / "skills" / "engineering" / "repo-audit" / "scrub.py"
+SCRUB = REPO_ROOT / "shared" / "audit" / "scrub.py"
 PILOT_FIXTURES = REPO_ROOT / "skills" / "engineering" / "repo-audit" / "evals"
 HYGIENE = REPO_ROOT / "skills" / "engineering" / "hygiene-audit" / "checks.py"
 sys.path.insert(0, str(HERE))
