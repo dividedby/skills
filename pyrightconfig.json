@@ -23,7 +23,9 @@
     "skills/engineering/security-audit/checks.py",
     "skills/engineering/security-audit/evals",
     "skills/engineering/security-audit/playbook.test.py",
+    "skills/engineering/test-audit/checks.py",
     "skills/engineering/test-audit/evals",
+    "skills/engineering/test-audit/playbook.test.py",
     "skills/engineering/ux-audit/evals",
     "shared/audit",
     "scripts"
