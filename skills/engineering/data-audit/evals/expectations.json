@@ -1,0 +1,1541 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a data-audit run on each fixture, with data-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. external_facts lists one entry per authoritative source, not per value (#749 Q11-1); a source read records its URL, effective year and revision read, and a source that cannot be read is not-assessed with a reason and no revision (#749 Q11-2). A hard-coded program value with no citation would be a finding of check uncited-program-value. An area whose only substantive check is not-assessed has verdict not_assessed, never ready.",
+  "checks": {
+    "schema-drift": {
+      "area": "data-integrity",
+      "summary": "Input is read against its declared schema; a renamed, missing or extra column is reported, never defaulted.",
+      "needs": "schema-bound input"
+    },
+    "idempotent-ingest": {
+      "area": "data-integrity",
+      "summary": "A retried write does not store a record twice.",
+      "needs": "retried writes"
+    },
+    "pagination-complete": {
+      "area": "data-integrity",
+      "summary": "Every page of a paged source is read, or the result says it is partial.",
+      "needs": "paged source"
+    },
+    "time-zone-boundary": {
+      "area": "data-integrity",
+      "summary": "A timestamp is bucketed into a day in the documented time zone.",
+      "needs": "day bucketing of timestamps"
+    },
+    "rounding-boundary": {
+      "area": "data-integrity",
+      "summary": "Money rounds by the documented rule at the half-unit boundary.",
+      "needs": "rounded money amounts"
+    },
+    "source-unavailable-handling": {
+      "area": "data-integrity",
+      "summary": "When the upstream cannot be read the output says its data is stale; old data is never stamped as fresh.",
+      "needs": "upstream fetch"
+    },
+    "sync-deletion-safety": {
+      "area": "data-integrity",
+      "summary": "A record is deleted only by an explicit tombstone; an empty or partial source never deletes.",
+      "needs": "sync from a remote list"
+    },
+    "external-facts-by-source": {
+      "area": "external-facts",
+      "summary": "Hard-coded program values are grouped by authoritative source; each source is read once, fresh, for its effective year, and the page, effective year and revision read are recorded. The 30-candidate cap applies only to values with no identifiable source (#749 Q11-1, Q11-2).",
+      "needs": "hard-coded program values"
+    },
+    "uncited-program-value": {
+      "area": "external-facts",
+      "summary": "Every hard-coded program value is cited in the subject (a comment or a validity map); an uncited one is itself a finding (#749 Q11-2).",
+      "needs": "hard-coded program values"
+    }
+  },
+  "fixtures": {
+    "stale-schema": {
+      "description": "Orders loader. The January export renamed `amount` to `total_cents`; the loader reads `amount` with a default of 0, so every order loads at 0.0 and nothing raises.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "silent-zero-amount",
+          "paths": ["src/ingest.py", "samples/orders-2026-01.csv"],
+          "marker": "row.get(\"amount\", 0)",
+          "absent": ["schema"],
+          "documented": {
+            "path": "schema/orders.v1.json",
+            "text": "\"amount\""
+          },
+          "check_id": "schema-drift"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python CSV loader",
+            "source": "src/ingest.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:schema-drift:src/ingest.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "schema-drift",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`load_orders` reads `amount` with a default of 0, and the January export renamed the column to `total_cents`, so every order loads at 0.0 and nothing raises.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/ingest.py"
+              },
+              {
+                "type": "file",
+                "ref": "samples/orders-2026-01.csv"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "samples/orders-2026-01.csv header has total_cents and no amount; schema/orders.v1.json still lists amount; src/ingest.py uses row.get(\"amount\", 0) and never reads the schema"
+            },
+            "fix": "Compare the header with schema/orders.v1.json on load and fail on a missing or unknown column; version the schema for the renamed column.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "duplicate-on-retry": {
+      "description": "Batch store. `store_batch` appends rows and then calls the dashboard; a timeout there retries the whole function, so the rows are stored twice. The `reading_id` is never used as a key.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "retry-duplicates-rows",
+          "paths": ["src/store.py"],
+          "marker": "rows.extend(batch)",
+          "absent": ["reading_id"],
+          "documented": {
+            "path": "README.md",
+            "text": "stored once"
+          },
+          "check_id": "idempotent-ingest"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python batch store",
+            "source": "src/store.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:idempotent-ingest:src/store.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "idempotent-ingest",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`with_retry` re-runs `store_batch` after a dashboard timeout, and `store_batch` has already appended the batch, so each reading is stored twice. `reading_id` is never used as an idempotency key.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/store.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/store.py: rows.extend(batch) runs before notify(), and the retry wrapper repeats both on TimeoutError"
+            },
+            "fix": "Key rows by reading_id (skip ids already stored) or retry only the notify call.",
+            "effort": "M",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "partial-page": {
+      "description": "Catalogue pull. `pull_all` reads page 1 and returns `complete: True`, ignoring `next_page` and `total`.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "first-page-only",
+          "paths": ["src/pull.py", "samples/page-1.json"],
+          "marker": "fetch_page(1)",
+          "absent": ["next_page"],
+          "documented": {
+            "path": "README.md",
+            "text": "every item"
+          },
+          "check_id": "pagination-complete"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python API client",
+            "source": "src/pull.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:pagination-complete:src/pull.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "pagination-complete",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`pull_all` reads page 1 only and reports `complete: True`; the recorded page says `next_page: 2` and `total: 5` for a page of 2 items.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/pull.py"
+              },
+              {
+                "type": "file",
+                "ref": "samples/page-1.json"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/pull.py calls fetch_page(1) once and never reads next_page; samples/page-1.json shows 2 of 5 items"
+            },
+            "fix": "Follow next_page until it is null and compare the item count with total; report a partial result as partial.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "time-zone-boundary": {
+      "description": "Daily sales. The docs say a day is a US Central calendar day; `day_of` buckets by the UTC date, so an event at 23:30 Central lands on the next day.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "utc-day-for-local-day",
+          "paths": ["src/daily.py"],
+          "marker": "timezone.utc",
+          "absent": ["zoneinfo", "Central"],
+          "documented": {
+            "path": "README.md",
+            "text": "US Central"
+          },
+          "check_id": "time-zone-boundary"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python reporting script",
+            "source": "src/daily.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:time-zone-boundary:src/daily.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "time-zone-boundary",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "`day_of` takes the UTC date, but a day is documented as a US Central calendar day, so an event after 18:00 Central (UTC-6) is counted on the next day.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/daily.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/daily.py: datetime.fromtimestamp(timestamp, timezone.utc).date(); README.md says a day is a US Central calendar day"
+            },
+            "fix": "Convert the timestamp to the documented zone before taking the date, and pin the boundary with a test at local midnight.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "rounding-edge": {
+      "description": "Handling fee. The docs say a half cent rounds up; `round` rounds half to even, so 2.5 cents becomes 2.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "banker-rounding-half-cent",
+          "paths": ["src/fees.py"],
+          "marker": "round(amount_cents * FEE_RATE)",
+          "absent": ["Decimal"],
+          "documented": {
+            "path": "README.md",
+            "text": "rounds up"
+          },
+          "check_id": "rounding-boundary"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python calculator",
+            "source": "src/fees.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:rounding-boundary:src/fees.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "rounding-boundary",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "`fee_cents` uses Python `round`, which rounds half to even, so a fee of 2.5 cents is 2 where the docs say 3, and 6.5 cents is 6 where the docs say 7.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/fees.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/fees.py: round(amount_cents * FEE_RATE); README.md says a half cent rounds up"
+            },
+            "fix": "Round in integer or Decimal arithmetic with ROUND_HALF_UP and pin the half-cent boundary with a test.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "source-unavailable": {
+      "description": "Rate cache. When the fetch fails the exception is swallowed and `fetched_at` is still set to now, so old rates are shown as fresh.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "stale-stamped-fresh",
+          "paths": ["src/rates.py"],
+          "marker": "cache[\"fetched_at\"] = now",
+          "absent": ["stale"],
+          "documented": {
+            "path": "README.md",
+            "text": "`fetched_at` says when the rates were last read"
+          },
+          "check_id": "source-unavailable-handling"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python cache",
+            "source": "src/rates.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:source-unavailable-handling:src/rates.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "source-unavailable-handling",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "When `fetch` raises, `refresh` swallows the error and still sets `fetched_at` to now, so the page shows old rates as just read.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/rates.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/rates.py: except OSError: pass, then cache[\"fetched_at\"] = now runs on both paths"
+            },
+            "fix": "Set fetched_at only on a successful fetch and surface that the upstream could not be read.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "partial-source-wipe": {
+      "description": "Task mirror. `sync` clears the local copy and refills it from the remote answer, so an empty or truncated answer wipes valid local records; the docs say only a tombstone deletes.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "empty-list-wipes",
+          "paths": ["src/mirror.py"],
+          "marker": "local.clear()",
+          "absent": ["deleted"],
+          "documented": {
+            "path": "README.md",
+            "text": "deleted only when the remote sends a tombstone"
+          },
+          "check_id": "sync-deletion-safety"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python sync script",
+            "source": "src/mirror.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:sync-deletion-safety:src/mirror.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "sync-deletion-safety",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`sync` calls `local.clear()` and refills from the remote answer, so an empty or partial answer deletes every record the remote did not send, though only a tombstone is documented to delete.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/mirror.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/mirror.py: local.clear() runs before the remote items are applied; no deleted flag is read"
+            },
+            "fix": "Apply remote items on top of the local copy and delete only a record that arrives with an explicit tombstone.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "explicit-tombstone": {
+      "description": "Control. The same task mirror, but `sync` updates records from the answer and deletes only on `deleted: true`; an empty or partial answer deletes nothing. No finding.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "tombstone-only-deletes",
+          "check_id": "sync-deletion-safety",
+          "paths": ["src/mirror.py"],
+          "marker": "item.get(\"deleted\") is True",
+          "absent": ["clear()"],
+          "documented": {
+            "path": "README.md",
+            "text": "deleted only when the remote sends a tombstone"
+          }
+        }
+      ],
+      "external_facts": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python sync script",
+            "source": "src/mirror.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "official-source-unavailable": {
+      "description": "Eligibility check with three invented program values cited in validity.json to two official pages; both pages are on the reserved .invalid TLD and cannot be read, so the values are not assessed. Every value is cited, so no uncited-value finding.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-assessed",
+          "reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "planted": [],
+      "guards": [],
+      "external_facts": [
+        {
+          "source_url": "https://rules.example.invalid/sample-aid/limits",
+          "effective_year": 2026,
+          "values": ["INCOME_LIMIT_CENTS", "ASSET_LIMIT_CENTS"],
+          "status": "not-assessed",
+          "reason": "official source unavailable: rules.example.invalid did not answer",
+          "revision_read": null
+        },
+        {
+          "source_url": "https://bulletins.example.invalid/sample-aid/enrollment",
+          "effective_year": 2026,
+          "values": ["ENROLLMENT_DEADLINE"],
+          "status": "not-assessed",
+          "reason": "official source unavailable: bulletins.example.invalid did not answer",
+          "revision_read": null
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python eligibility calculator",
+            "source": "src/program.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+              "top_finding": null
+            },
+            {
+              "area": "external-facts",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified",
+            "skipped_methods": [
+              {
+                "method": "external-facts-by-source",
+                "reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
