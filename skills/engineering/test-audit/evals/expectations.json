@@ -1,0 +1,940 @@
+{
+  "version": 1,
+  "schema": "shared/audit/findings.v2.schema.json",
+  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test.",
+  "checks": {
+    "removed-behaviour-survives": {
+      "area": "tests",
+      "summary": "A test that still passes when the behaviour it names is removed is a finding. The evidence is one named behaviour removed in a scratch copy, or a mutation-tool run; a mutant that the suite kills is a pass.",
+      "needs": "python tests"
+    },
+    "assertion-free-test": {
+      "area": "tests",
+      "summary": "A test that calls the code and asserts nothing only proves the code ran; it fails only when the call raises.",
+      "needs": "python tests"
+    },
+    "tautological-assertion": {
+      "area": "tests",
+      "summary": "A test whose expected value is a literal copied from the implementation, and which calls no implementation code, restates the code and cannot notice a wrong result.",
+      "needs": "python tests"
+    },
+    "duplicate-failure-mode": {
+      "area": "tests",
+      "summary": "Tests at two layers are reported as duplicates only when they fail for the same reason. A unit test and an end-to-end test that each catch a regression the other misses protect different risks and are not a finding.",
+      "needs": "tests at two layers"
+    },
+    "mutation-run": {
+      "area": "tests",
+      "summary": "A mutation tool run (mutmut for Python, Stryker for TS/JS, cargo-mutants for Rust) is opt-in only: it runs after the ask-once (ADR 0047), in scratch, scoped to named files and time-boxed. Not run, unavailable or out of time: Not assessed, with the command that would add the evidence.",
+      "needs": "python source"
+    }
+  },
+  "fixtures": {
+    "survives-removed-behaviour": {
+      "description": "Basket pricing. `line_total` takes a tenth off with the code `LAUNCH10`. The plain-line test pins the plain total; the discount test asserts only `<= 1000`, so a total with no discount passes it.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/pricing.py"
+        }
+      ],
+      "planted": [
+        {
+          "id": "discount-test-survives-removal",
+          "check_id": "removed-behaviour-survives",
+          "paths": ["tests/test_pricing.py", "src/pricing.py"],
+          "marker": "self.assertLessEqual(line_total(250, 4, \"LAUNCH10\"), 1000)",
+          "test_id": "test_pricing.LineTotalTests.test_the_launch_code_discounts_the_line",
+          "mutant": "drop-discount"
+        }
+      ],
+      "guards": [],
+      "mutants": [
+        {
+          "id": "drop-discount",
+          "path": "src/pricing.py",
+          "old": "total = total - total // 10",
+          "new": "total = total",
+          "probe": {
+            "expr": "pricing.line_total(250, 4, \"LAUNCH10\")",
+            "original": 900,
+            "mutant": 1000
+          },
+          "failing": []
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "test-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "test",
+            "check_id": "removed-behaviour-survives",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "key": "test:removed-behaviour-survives:tests/test_pricing.py",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "`test_the_launch_code_discounts_the_line` still passes with the launch discount removed: it asserts only that the discounted total is at most the undiscounted 1000, which an unchanged total satisfies, so nothing in the suite pins the discount.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "tests/test_pricing.py"
+              },
+              {
+                "type": "file",
+                "ref": "src/pricing.py"
+              }
+            ],
+            "proof": {
+              "type": "reproduction",
+              "detail": "in a scratch copy, replaced `total = total - total // 10` with `total = total` in src/pricing.py; `PYTHONPATH=src python3 -B -m unittest discover -s tests` still exits 0 while `line_total(250, 4, \"LAUNCH10\")` returns 1000 instead of 900"
+            },
+            "fix": "Assert the exact discounted total (900 for 4 x 250) so the test fails when the discount is removed.",
+            "verification": "verified",
+            "limitations": [
+              "One removal in a scratch copy, run after the ask-once; no mutation tool was run, so other surviving mutants are not listed."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "test-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/pricing.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "distinct-contracts": {
+      "description": "Document editor. `can_edit` is unit-tested as a table; `handle` is tested end to end. Dropping the admin rule fails only the unit test; skipping the permission check in the handler fails only the end-to-end test. Each layer protects a risk the other does not, so there is no duplicate.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/permissions.py, src/app.py"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "unit-pins-the-rule",
+          "check_id": "duplicate-failure-mode",
+          "paths": ["tests/test_permissions.py", "src/permissions.py"],
+          "marker": "(\"admin\", {\"id\": \"u-9\", \"role\": \"admin\"}",
+          "layer": "unit",
+          "mutant": "drop-admin-rule"
+        },
+        {
+          "id": "flow-pins-the-wiring",
+          "check_id": "duplicate-failure-mode",
+          "paths": ["tests/test_edit_flow.py", "src/app.py"],
+          "marker": "test_a_stranger_is_refused_and_the_document_is_untouched",
+          "layer": "integration",
+          "mutant": "skip-permission-check"
+        }
+      ],
+      "mutants": [
+        {
+          "id": "drop-admin-rule",
+          "path": "src/permissions.py",
+          "old": "    if user[\"role\"] == \"admin\":\n        return True\n",
+          "new": "",
+          "probe": {
+            "expr": "permissions.can_edit({\"id\": \"u-9\", \"role\": \"admin\"}, {\"owner\": \"u-1\"})",
+            "original": true,
+            "mutant": false
+          },
+          "failing": ["test_permissions.CanEditTests.test_the_rule"]
+        },
+        {
+          "id": "skip-permission-check",
+          "path": "src/app.py",
+          "old": "    if not can_edit(user, doc):\n        return {\"status\": 403}\n",
+          "new": "",
+          "probe": {
+            "expr": "app.handle({\"token\": \"t-2\", \"doc\": \"d-1\", \"text\": \"x\"}, {\"t-2\": {\"id\": \"u-2\", \"role\": \"member\"}}, {\"d-1\": {\"owner\": \"u-1\", \"text\": \"a\"}})[\"status\"]",
+            "original": 403,
+            "mutant": 200
+          },
+          "failing": [
+            "test_edit_flow.EditFlowTests.test_a_stranger_is_refused_and_the_document_is_untouched"
+          ]
+        }
+      ],
+      "layers": {
+        "unit": ["test_permissions"],
+        "integration": ["test_edit_flow"]
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/permissions.py, src/app.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "mutation-tool-unavailable": {
+      "description": "Small ledger with sharp tests. A mutation run was requested for src/ledger.py (setup.cfg names it) but mutmut is not installed, so the run cannot add its evidence. No test is reported: the one removal tried in scratch is killed.",
+      "run_state": "partial",
+      "run_conditions": {
+        "mutation_requested": true,
+        "tool": "mutmut",
+        "tool_installed": false,
+        "time_box_seconds": null,
+        "time_box_reached": false
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run requested but mutmut is not installed; to add the evidence, install it in a scratch environment and run `mutmut run`, scoped by setup.cfg to src/ledger.py"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "withdrawal-fee-is-pinned",
+          "check_id": "removed-behaviour-survives",
+          "paths": ["tests/test_ledger.py", "src/ledger.py"],
+          "marker": "self.assertEqual(post(1000, -200), 775)",
+          "mutant": "drop-fee"
+        }
+      ],
+      "mutants": [
+        {
+          "id": "drop-fee",
+          "path": "src/ledger.py",
+          "old": "balance_cents + amount_cents - FEE_CENTS",
+          "new": "balance_cents + amount_cents",
+          "probe": {
+            "expr": "ledger.post(1000, -200)",
+            "original": 775,
+            "mutant": 800
+          },
+          "failing": [
+            "test_ledger.PostTests.test_a_withdrawal_takes_the_amount_and_the_fee"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run requested but mutmut is not installed; to add the evidence, install it in a scratch environment and run `mutmut run`, scoped by setup.cfg to src/ledger.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "mutation-time-budget-hit": {
+      "description": "Small ledger and interest module with sharp tests. A mutation run was requested for both files with a 60 second time box, and the box ended first, so the run cannot add its evidence. No test is reported: each removal tried in scratch is killed.",
+      "run_state": "partial",
+      "run_conditions": {
+        "mutation_requested": true,
+        "tool": "mutmut",
+        "tool_installed": true,
+        "time_box_seconds": 60,
+        "time_box_reached": true
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run requested but the 60 second time box ended before it finished; to add the evidence, run `mutmut run` with a longer time box, scoped by setup.cfg to src/ledger.py, src/rates.py"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "withdrawal-fee-is-pinned",
+          "check_id": "removed-behaviour-survives",
+          "paths": ["tests/test_ledger.py", "src/ledger.py"],
+          "marker": "self.assertEqual(post(1000, -200), 775)",
+          "mutant": "drop-fee"
+        },
+        {
+          "id": "interest-divisor-is-pinned",
+          "check_id": "removed-behaviour-survives",
+          "paths": ["tests/test_rates.py", "src/rates.py"],
+          "marker": "self.assertEqual(monthly_interest_cents(120000, 300), 300)",
+          "mutant": "wrong-divisor"
+        }
+      ],
+      "mutants": [
+        {
+          "id": "drop-fee",
+          "path": "src/ledger.py",
+          "old": "balance_cents + amount_cents - FEE_CENTS",
+          "new": "balance_cents + amount_cents",
+          "probe": {
+            "expr": "ledger.post(1000, -200)",
+            "original": 775,
+            "mutant": 800
+          },
+          "failing": [
+            "test_ledger.PostTests.test_a_withdrawal_takes_the_amount_and_the_fee"
+          ]
+        },
+        {
+          "id": "wrong-divisor",
+          "path": "src/rates.py",
+          "old": "// 120000",
+          "new": "// 10000",
+          "probe": {
+            "expr": "rates.monthly_interest_cents(120000, 300)",
+            "original": 300,
+            "mutant": 3600
+          },
+          "failing": [
+            "test_rates.InterestTests.test_three_percent_a_year_on_1200_a_month_is_3"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run requested but the 60 second time box ended before it finished; to add the evidence, run `mutmut run` with a longer time box, scoped by setup.cfg to src/ledger.py, src/rates.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "assertion-free-test": {
+      "description": "Title slugs. `test_lowercases_and_joins_words_with_hyphens` pins the result; `test_slugify_runs` calls `slugify` and asserts nothing. Removing the lowercasing fails the first test, so the behaviour is pinned and only the second test is the finding.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/slugs.py"
+        }
+      ],
+      "planted": [
+        {
+          "id": "smoke-test-asserts-nothing",
+          "check_id": "assertion-free-test",
+          "paths": ["tests/test_slugs.py", "src/slugs.py"],
+          "marker": "slugify(\"Hello World\")",
+          "test_id": "test_slugs.SlugifyTests.test_slugify_runs",
+          "mutant": "drop-lowercase"
+        }
+      ],
+      "guards": [],
+      "mutants": [
+        {
+          "id": "drop-lowercase",
+          "path": "src/slugs.py",
+          "old": "title.lower()",
+          "new": "title",
+          "probe": {
+            "expr": "slugs.slugify(\"Hello World\")",
+            "original": "hello-world",
+            "mutant": "ello-orld"
+          },
+          "failing": [
+            "test_slugs.SlugifyTests.test_lowercases_and_joins_words_with_hyphens"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "test-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "test",
+            "check_id": "assertion-free-test",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "key": "test:assertion-free-test:tests/test_slugs.py",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "`test_slugify_runs` calls `slugify` and asserts nothing: it fails only if the call raises, so a wrong slug passes it (with the lowercasing removed it still passes).",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "tests/test_slugs.py"
+              }
+            ],
+            "proof": {
+              "type": "static",
+              "detail": "read tests/test_slugs.py: the body of `test_slugify_runs` is one call with no `assert` statement and no assert method"
+            },
+            "fix": "Assert the slug it returns.",
+            "verification": "verified",
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "test-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/slugs.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "tautological-test": {
+      "description": "Basket shipping. `test_the_standard_rate_is_the_standard_rate` reads `RATES[\"standard\"]` and compares it with 499, copied from the implementation. The express and free-shipping tests call `shipping_cents`, so a wrong lookup is caught by them and only the table test is the finding.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/shipping.py"
+        }
+      ],
+      "planted": [
+        {
+          "id": "rate-test-restates-the-table",
+          "check_id": "tautological-assertion",
+          "paths": ["tests/test_shipping.py", "src/shipping.py"],
+          "marker": "self.assertEqual(shipping.RATES[\"standard\"], 499)",
+          "test_id": "test_shipping.ShippingTests.test_the_standard_rate_is_the_standard_rate",
+          "mutant": "ignore-method",
+          "literal": "499"
+        }
+      ],
+      "guards": [],
+      "mutants": [
+        {
+          "id": "ignore-method",
+          "path": "src/shipping.py",
+          "old": "return RATES[method]",
+          "new": "return RATES[\"standard\"]",
+          "probe": {
+            "expr": "shipping.shipping_cents(\"express\", 1000)",
+            "original": 1299,
+            "mutant": 499
+          },
+          "failing": [
+            "test_shipping.ShippingTests.test_express_costs_the_express_rate_under_the_threshold"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "test-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "test",
+            "check_id": "tautological-assertion",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "key": "test:tautological-assertion:tests/test_shipping.py",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "`test_the_standard_rate_is_the_standard_rate` compares `shipping.RATES[\"standard\"]` with 499, the literal in src/shipping.py: it reads the table back and calls no function, so it fails only when the table is edited and cannot notice a wrong rate lookup (with `RATES[method]` replaced by `RATES[\"standard\"]` it still passes).",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "tests/test_shipping.py"
+              },
+              {
+                "type": "file",
+                "ref": "src/shipping.py"
+              }
+            ],
+            "proof": {
+              "type": "static",
+              "detail": "read tests/test_shipping.py: the only assertion has no call and its expected value 499 is the literal in the `RATES` table of src/shipping.py"
+            },
+            "fix": "Assert through `shipping_cents(\"standard\", 1000)` against the rate the README states (4.99).",
+            "verification": "verified",
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "test-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/shipping.py"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
