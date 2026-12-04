@@ -45,7 +45,9 @@ Two kinds of check, one catalog:
   verdict on the page ("not compliant") is still a claim and is rejected.
   A check's own status may sit beside its criterion ("pass (WCAG 2.2 SC 2.4.7,
   level AA)"); a verdict after the bare standard ("WCAG 2.2 AA: passed") is a
-  claim.
+  claim. The status sits directly beside one criterion, after a colon or at
+  line start ("Contrast (WCAG 1.4.3): passed"); a verdict that speaks for the
+  page ("All criteria: met (WCAG 1.4.3)") is a claim.
 - **A check that could not run is never a pass.** Missing tool, no reviewer, no
   device, unreadable input: `not-assessed` (the input was not available) or
   `error` (the tool failed), with the reason, and the run is `partial`. Statuses

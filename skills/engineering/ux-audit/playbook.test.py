@@ -16,16 +16,18 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
@@ -994,6 +996,241 @@ class ConformanceStringTests(unittest.TestCase):
 
     def test_the_search_ignores_case(self):
         self.assertTrue(checks.conformance_claims("wcag COMPLIANT"))
+
+
+class ConformanceStatusFormTests(unittest.TestCase):
+    """A criterion's own status is not a claim; the three forms that say so are narrow.
+
+    Each form binds one verdict to one WCAG anchor. A base `_CLAIM` match is
+    dropped only when both are bound, so anything the base guard catches beyond
+    that pair is still caught.
+    """
+
+    FORMS: ClassVar[dict[str, re.Pattern[str]]] = dict(checks._STATUS_FORMS)
+
+    # form -> (texts it matches, texts it must not match)
+    CASES: ClassVar[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
+        "status-then-bracket": (
+            (
+                "met (WCAG 1.4.3)",
+                "- met (WCAG 1.4.3)",
+                "Checkout page. Met (WCAG 2.2 SC 2.5.8, level AA).",
+                "| Contrast | met (WCAG 1.4.3) |",
+                "Focus visible: passed (WCAG 2.4.7, level AA).",
+            ),
+            (
+                "Contrast met (WCAG 1.4.3)",
+                "met (WCAG 2.2 AA)",
+                "met (WCAG 1.4.3 and all other AA criteria)",
+                "met (WCAG 1.4.3 to 4.1.3)",
+                "met (WCAG 1.4.3-4.1.3)",
+                "met (WCAG 1.4.312)",
+            ),
+        ),
+        "bracket-then-status": (
+            (
+                "Contrast (WCAG 1.4.3): passed",
+                "Contrast on the page (WCAG 1.4.3): met",
+                "Contrast (WCAG 2.2 SC 1.4.3, AA): met.",
+                "(WCAG 1.4.3): passed, after a manual review",
+            ),
+            (
+                "(WCAG 2.2 AA): passed",
+                "(WCAG 1.4.3 and 2.4.7): passed",
+                "(WCAG 1.4.3): passed everything else",
+                "Contrast (WCAG 1.4.3) passed",
+            ),
+        ),
+        "label-then-status": (
+            (
+                "WCAG 2.4.7 (level AA): pass.",
+                "WCAG 2.2 1.4.3: pass.",
+                "WCAG 1.4.3: met; WCAG 2.4.7: passed.",
+                "WCAG 2.4.7, level AA: passed, after a manual review.",
+            ),
+            (
+                "WCAG 2.2 AA: passed.",
+                "WCAG 1.4.3 and 2.4.7: passed",
+                "WCAG 1.4.3-4.1.3: passed",
+                "WCAG 1.4.3: passed everything else",
+                "Contrast WCAG 1.4.3: passed",
+            ),
+        ),
+    }
+    # Claims the first rewrite of the guard lost, now caught again.
+    LOST = (
+        "WCAG 1.1.1 to 4.1.3: all met, the page passes",
+        "WCAG 1.4.3 through 4.1.3, all passed",
+        "Under WCAG 1.4.3 and all of level AA the page passed",
+        "met (WCAG 1.4.3 and all other AA criteria)",
+    )
+    # One criterion's status, cited without "SC": not a claim.
+    CITATIONS = (
+        "met (WCAG 1.4.3)",
+        "Contrast (WCAG 1.4.3): passed",
+        "WCAG 2.4.7 (level AA): pass.",
+        "Contrast: met (WCAG 1.4.3); focus: met (WCAG 2.4.7).",
+        "Contrast: met (WCAG 1.4.3).",
+        "Contrast: met (WCAG 2.2 1.4.3, level AA).",
+        "Focus visible: passed (WCAG 2.4.7, level AA).",
+        "WCAG 2.2 1.4.3: pass.",
+        "Focus: passed (wcag 2.4.7).",
+        "Target size: met (WCAG SC 2.5.8).",
+        "- met (WCAG 1.4.3)",
+        "| Contrast | met (WCAG 1.4.3) |",
+        "Contrast (WCAG 2.2 SC 1.4.3, AA): met.",
+        "WCAG 1.4.3: met; WCAG 2.4.7: passed.",
+        "Line one.\nmet (WCAG 1.4.3)",
+        "WCAG 2.4.7, level AA: passed, after a manual review.",
+        "Focus visible on the checkout page: passed (WCAG 2.4.7).",
+        "Checkout page. Contrast: met (WCAG 1.4.3).",
+        "Contrast on the page (WCAG 1.4.3): met",
+    )
+    # A status next to a cited criterion must not hide a claim around it.
+    HIDDEN = (
+        "The page passes: met (WCAG 1.4.3)",
+        "met (WCAG 1.4.3), the page passes",
+        "Contrast: met (WCAG 1.4.3) and everything else passed",
+        "Met (WCAG 1.4.3). The page meets WCAG.",
+        "Meets (WCAG 2.2 AA).",
+        "WCAG 2.4.7 (level AA): pass. WCAG 2.2 AA: passed.",
+        "(WCAG 1.4.3): passed, as did all of WCAG 2.2 AA",
+        "(WCAG 1.4.3): passes all WCAG checks",
+        "WCAG 2.2 AA: passed (WCAG 1.4.3)",
+        "WCAG 2.2 AA and WCAG 2.4.7: passed",
+        "WCAG 4.1.3: all met, the page passes",
+        "The page meets WCAG 2.4.7: pass",
+        "The page passes (WCAG 1.4.3)",
+        "All criteria are met (WCAG 1.4.3)",
+        "met (WCAG 1.4.3-4.1.3)",
+        "met (WCAG 1.4.3, 2.4.7 and the rest)",
+        "met (WCAG 1.4.3 etc.)",
+        "met (WCAG 2.2)",
+        "met (WCAG 2.2 AA)",
+        "met (WCAG)",
+        "met (all of WCAG 1.4.3)",
+        "met (WCAG 1.4.3 & all AA)",
+        "WCAG 1.4.3 and 2.4.7: passed",
+        "WCAG 1.4.3, 2.4.7: met",
+        "WCAG 2.2 AA (1.4.3): passed",
+        "WCAG 1.4.3 (every other criterion): passed",
+        "WCAG 1.4.3: passed everything else too meets WCAG",
+        "Contrast (WCAG 1.4.3): passed, so the page meets WCAG",
+        "Contrast (WCAG 1.4.3): passed all of level AA under WCAG 2.2",
+        "met (WCAG 1.4.3) is compliant",
+        "Everything passed, see (WCAG 1.4.3)",
+        "WCAG 2.2 AA; contrast: met (WCAG 1.4.3)",
+        "Contrast: met (WCAG 1.4.3); the product passes",
+        "Contrast: met (WCAG 1.4.3); all of level AA is met",
+        "the page passes; WCAG 1.4.3: met",
+        "Page passes WCAG; contrast (WCAG 1.4.3): passed",
+        "met (WCAG 1.4.3)(WCAG 2.2 AA)",
+        "met (WCAG 1.4.3) throughout WCAG 2.2 AA: passed",
+    )
+    # Whole-page labels: the form binds, but the label speaks for the page.
+    WHOLE_LABEL = (
+        "The page: passed (WCAG 1.4.3)",
+        "Overall: passed (WCAG 1.4.3)",
+        "All criteria: met (WCAG 1.4.3)",
+        "the page (WCAG 1.4.3): passes",
+        "Everything (WCAG 1.4.3): met",
+        "This site: meets (WCAG 1.4.3)",
+        "All of it - met (WCAG 1.4.3)",
+        "Every check: WCAG 1.4.3: met",
+        "Whole product: passed (WCAG 1.4.3)",
+        "Entire app (WCAG 1.4.3): met",
+        "Each page: passed (WCAG 2.4.7)",
+        "Site: fully met WCAG 1.4.3",
+    )
+
+    def test_every_form_has_cases(self):
+        self.assertEqual(set(self.FORMS), set(self.CASES))
+
+    def test_each_form_matches_its_statuses(self):
+        for name, (positive, _) in self.CASES.items():
+            for text in positive:
+                with self.subTest(name, text=text):
+                    self.assertTrue(self.FORMS[name].search(text))
+
+    def test_each_form_skips_what_is_not_its_status(self):
+        for name, (_, negative) in self.CASES.items():
+            for text in negative:
+                with self.subTest(name, text=text):
+                    self.assertIsNone(self.FORMS[name].search(text))
+
+    def test_one_criterion_cited_without_sc_is_not_a_claim(self):
+        for text in self.CITATIONS:
+            with self.subTest(text):
+                self.assertEqual(checks.conformance_claims(text), [])
+
+    def test_the_claims_the_first_rewrite_lost_are_found(self):
+        for text in self.LOST:
+            with self.subTest(text):
+                self.assertTrue(checks.conformance_claims(text))
+
+    def test_a_cited_criterion_does_not_hide_a_claim_around_it(self):
+        for text in self.HIDDEN:
+            with self.subTest(text):
+                self.assertTrue(checks.conformance_claims(text))
+
+    def test_a_status_labelled_for_the_whole_page_is_a_claim(self):
+        for text in self.WHOLE_LABEL:
+            with self.subTest(text):
+                self.assertTrue(checks.conformance_claims(text))
+
+    def test_the_claim_reported_is_the_base_phrase(self):
+        self.assertEqual(
+            checks.conformance_claims("Met (WCAG 1.4.3). The page meets WCAG."),
+            ["meets WCAG"],
+        )
+
+    def test_the_gap_between_verdict_and_wcag_is_capped(self):
+        self.assertEqual(checks.conformance_claims("met " + "x" * 300 + " wcag"), [])
+        self.assertTrue(checks.conformance_claims("met " + "x" * 150 + " wcag"))
+        self.assertEqual(checks.conformance_claims("wcag " + "x" * 300 + " met"), [])
+
+    def test_a_long_run_of_spaces_does_not_stall_the_guard(self):
+        for text in (
+            "(" + " " * 50_000 + "WCAG 1.4.3)",
+            "met" + " " * 50_000 + "(WCAG 1.4.3)",
+            "WCAG 1.4.3" + " " * 50_000 + ":",
+            "wcag" + " " * 50_000,
+        ):
+            start = time.monotonic()
+            checks.conformance_claims(text)
+            self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_the_guard_never_flags_what_the_base_pattern_does_not(self):
+        tables = (
+            ConformanceStringTests.CLAIMS
+            + ConformanceStringTests.HONEST
+            + self.LOST
+            + self.CITATIONS
+            + self.HIDDEN
+            + self.WHOLE_LABEL
+        )
+        words = (
+            "met", "meets", "passed", "passes", "pass", "satisfied", "all",
+            "the page", "WCAG", "WCAG 2.2", "WCAG 1.4.3", "(WCAG 1.4.3)",
+            "(WCAG 2.2 SC 1.4.3, level AA)", "SC", "AA", "level AA", ":", ";",
+            ",", ".", "(", ")", "to", "and", "4.1.3", "Contrast", "compliant",
+            "no conformance claim", "\n", "-", "2.2",
+        )  # fmt: skip
+        rng = random.Random(814)
+        generated = []
+        for _ in range(3000):
+            text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 9)))
+            for mark in (" :", " ;", " ,", " ."):
+                text = text.replace(mark, mark[1])
+            generated.append(text)
+        for text in (*tables, *generated):
+            flagged = checks.conformance_claims(text)
+            masked = checks._DISCLAIMER.sub(" ", text)
+            base = [m.group(0) for m in checks._CLAIM.finditer(masked)]
+            if flagged:
+                self.assertTrue(base, text)
+            if not any(form.search(masked) for _, form in checks._STATUS_FORMS):
+                self.assertEqual(flagged, base, text)
 
 
 class CommandLineTests(unittest.TestCase):

@@ -19,7 +19,8 @@ rules that must not drift between runs are here:
 - `decide`, `evaluate`: each check's status and reason, the run state, the area
   verdict and the coverage. An unknown check id or key is an error, never a default.
 - `validate_finding`: the arch finding rules on top of the v2 schema. An import
-  cycle or a co-change pair is a lead (Low) until a consequence is shown.
+  cycle or a co-change pair is a lead (Low) until a consequence is shown; a commit
+  counts as one only as a full hash or one that resolves in the audited repo.
 - `read_only_problems`, `report_problems`: the allow-list of commands the playbook
   may run (read-only on the audited repo, writes only to the scratch folder) and the
   string test for a report (no URL, no active HTML, the co-change statement).
@@ -35,7 +36,7 @@ Run: python3 checks.py graph DIR LIST        # source files named in LIST -> gra
      python3 checks.py cochange LOG [--tracked LIST] [--generated GLOB]...
      python3 checks.py layers FILE          # wrapper layers JSON -> a check row
      python3 checks.py evaluate FILE        # check rows -> statuses, run state
-     python3 checks.py findings FILE        # findings.json -> problems
+     python3 checks.py findings FILE [--repo DIR]  # findings.json -> problems
      python3 checks.py report FILE          # Markdown report -> problems
      python3 checks.py commands FILE        # Markdown -> commands not allowed
 `graph` and `cochange` print one JSON document with a `row` that `evaluate` takes
@@ -56,6 +57,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -142,7 +144,13 @@ GENERATED_PATTERNS = (
     "*/node_modules/*",
 )
 SQUASH_SHARE_PERCENT = 50  # of commits whose subject ends "(#<number>)"
-_COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
+# A commit named in a finding's proof: the full 40-hex form, or a 7 to 39 hex
+# abbreviation that must resolve to a commit in the audited repo (a run of digits
+# is not a commit just because it is long enough).
+_FULL_SHA = re.compile(r"\b[0-9a-f]{40}\b")
+_SHORT_SHA = re.compile(r"\b[0-9a-f]{7,39}\b")
+MAX_SHA_CANDIDATES = 10  # abbreviations looked up per finding
+GIT_TIMEOUT_SECONDS = 10
 _PR_SUFFIX = re.compile(r"\(#\d+\)\s*$")
 _STATEMENT = re.compile(
     r"^Co-change: (?:Not assessed, .+\.|"
@@ -1070,8 +1078,51 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------- findings
 
 
-def validate_finding(finding: Mapping[str, Any]) -> list[str]:
+def resolves_to_commit(ref: str, repo: str) -> bool:
+    """Whether `ref` (hex only) names a commit in the git repo at `repo`.
+
+    Read-only: `git -C <repo> rev-parse --verify --quiet <ref>^{commit}`. A
+    missing repo, a missing git, a timeout or an ambiguous abbreviation is False.
+    """
+    if not re.fullmatch(r"[0-9a-f]{4,40}", ref):
+        return False
+    try:
+        done = subprocess.run(
+            [
+                "git",
+                "-C",
+                repo,
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                f"{ref}^{{commit}}",
+            ],
+            capture_output=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def names_a_commit(text: str, repo: str | None = None) -> bool:
+    """Whether `text` names a commit: a full 40-hex hash, or, when `repo` is
+    given, an abbreviation (7 to 39 hex) that resolves to a commit there."""
+    if _FULL_SHA.search(text):
+        return True
+    if repo is None:
+        return False
+    candidates = list(dict.fromkeys(_SHORT_SHA.findall(text)))[:MAX_SHA_CANDIDATES]
+    return any(resolves_to_commit(c, repo) for c in candidates)
+
+
+def validate_finding(finding: Mapping[str, Any], repo: str | None = None) -> list[str]:
     """Problems with one arch finding beyond the v2 schema; empty when sound.
+
+    `repo` is the audited repo; with it, an abbreviated commit hash in a proof
+    counts when it resolves to a commit there. Without it, only a full 40-hex
+    hash does.
 
     A cycle or a co-change pair is a lead until a consequence is shown: Low
     severity, low confidence, static proof, unverified, with a limitation saying
@@ -1109,7 +1160,7 @@ def validate_finding(finding: Mapping[str, Any]) -> list[str]:
         run = False
         commit = (
             proof.get("type") == "static"
-            and bool(_COMMIT.search(detail))
+            and names_a_commit(detail, repo)
             and any(
                 e.get("type") == "command" and str(e.get("ref", "")).startswith("git ")
                 for e in evidence
@@ -1205,6 +1256,20 @@ WRITE_LONG_FLAGS = (
     "--remote",
     "--open-files-in-pager",
 )
+# Short git flags that write a file or open a program: `-o`, `-O` (the pager).
+WRITE_SHORT_FLAGS = frozenset("oO")
+# Short flags that take a value, per git subcommand: (letters whose rest of the
+# word is the value, as `-Sfoo`; letters that take a number, as `-n5`, after which
+# a letter is a flag again). The same letter means different things in different
+# subcommands (`-L` takes a range in log and is a plain flag in grep), so a
+# subcommand with no entry has no value letters: every letter is checked.
+SHORT_VALUE_FLAGS = {
+    "log": ("SGL", "nUMCBl"),
+    "show": ("SGL", "nUMCBl"),
+    "diff-tree": ("SGL", "nUMCBl"),
+    "rev-list": ("SGL", "n"),
+    "grep": ("ef", "ABCm"),
+}
 MIN_FLAG_PREFIX = 4  # `--ou`: shorter prefixes are ambiguous and git refuses them
 READ_TOOLS = frozenset(["cat", "head", "tail", "wc", "ls", "sort", "grep", "cut"])
 PYTHON_FLAGS = frozenset(["-B", "-I"])
@@ -1228,18 +1293,39 @@ def _is_scratch(token: str) -> bool:
     return token.startswith(SCRATCH_TOKEN) and ".." not in token.split("/")
 
 
-def _writes_with(tool: str, arg: str) -> bool:
-    """Whether a flag of a read tool writes a file or opens a program."""
+def _writes_with(tool: str, arg: str, sub: str = "") -> bool:
+    """Whether a flag of a read tool (of git subcommand `sub`) writes a file or
+    opens a program."""
     if tool == "sort":
         return arg.startswith("--o") or re.match(r"^-[A-Za-z]*o", arg) is not None
     if tool == "git":
         flag = arg.split("=", 1)[0]
-        return arg.startswith(("-o", "-O")) or (
-            flag.startswith("--")
-            and len(flag) >= MIN_FLAG_PREFIX
-            and any(long.startswith(flag) for long in WRITE_LONG_FLAGS)
-        )
+        if flag.startswith("--"):
+            return len(flag) >= MIN_FLAG_PREFIX and any(
+                long.startswith(flag) for long in WRITE_LONG_FLAGS
+            )
+        return any(f in WRITE_SHORT_FLAGS for f in _short_flags(arg, sub))
     return False
+
+
+def _short_flags(arg: str, sub: str = "") -> list[str]:
+    """The letters of a combined short git flag (`-nO` is `n`, `O`), up to a
+    letter that takes a value in git subcommand `sub`: what follows it is that
+    value, not more flags. A numeric option (`-n5`, `-U3`) takes only digits, so
+    a letter after the digits, or in place of them, is read as a flag."""
+    if not arg.startswith("-") or arg.startswith("--"):
+        return []
+    values, numeric = SHORT_VALUE_FLAGS.get(sub, ("", ""))
+    letters: list[str] = []
+    body = arg[1:]
+    for i, char in enumerate(body):
+        if char in values:
+            break
+        letters.append(char)
+        if char in numeric:
+            rest = body[i + 1 :].lstrip("0123456789")
+            return letters + (_short_flags("-" + rest, sub) if rest else [])
+    return letters
 
 
 def _segment_problems(words: list[str], in_scratch: bool) -> tuple[list[str], bool]:
@@ -1306,7 +1392,7 @@ def _git_problems(args: list[str], in_scratch: bool) -> list[str]:
         return [] if rest == ["-v"] else ["git remote is allowed only as `remote -v`"]
     if sub not in GIT_READ:
         return [f"git {sub} is not an allowed command"]
-    return [f"git {sub} writes with {a}" for a in rest if _writes_with("git", a)]
+    return [f"git {sub} writes with {a}" for a in rest if _writes_with("git", a, sub)]
 
 
 def _python_problems(
@@ -1480,7 +1566,10 @@ def main(argv: list[str] | None = None) -> int:
     co_cmd.add_argument("--tracked")
     co_cmd.add_argument("--generated", action="append", default=[])
     for name in ("layers", "evaluate", "findings", "report", "commands"):
-        sub.add_parser(name).add_argument("file")
+        cmd = sub.add_parser(name)
+        cmd.add_argument("file")
+        if name == "findings":
+            cmd.add_argument("--repo")
     args = parser.parse_args(argv)
     if args.command == "graph":
         print(json.dumps(_graph(args.directory, args.listing), indent=2))
@@ -1516,7 +1605,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.command == "findings":
         problems = [
-            p for f in _load(args.file).get("findings", []) for p in validate_finding(f)
+            p
+            for f in _load(args.file).get("findings", [])
+            for p in validate_finding(f, args.repo)
         ]
     elif args.command == "report":
         problems = report_problems(Path(args.file).read_text(encoding="utf-8"))

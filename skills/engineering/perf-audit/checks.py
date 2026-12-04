@@ -18,9 +18,9 @@ runs are here:
   never fills a field row.
 - `evaluate`: the rows, run state and area verdict for a run.
 - `validate_finding`: the perf finding rules on top of the v2 schema.
-- `is_loopback_host`, `local_only_problems`: the allow-list for what a command
-  may target (loopback only, everywhere) and the deny-list of network-reaching
-  commands, which only the playbook's Setup section is exempt from. Measurement
+- `is_loopback_host`, `local_only_problems`: every host a command names is
+  loopback, everywhere; outside the playbook's Setup section a command runs only
+  when it is on the measurement allowlist (`measurement_refusals`). Measurement
   runs against local instances only.
 
 Check status and run state use the audit vocabulary (shared/status.py, the
@@ -50,13 +50,14 @@ import json
 import math
 import os
 import re
+import shlex
 import statistics
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from urllib.parse import urlsplit
 
 DOMAIN = "perf"
@@ -404,33 +405,82 @@ def validate_measurement(
 
 # -------------------------------------------------------------- loopback only
 
-# Anything that starts a process or reaches a host. An inline code span is a
-# command when it starts with one of these or holds a scheme URL.
-COMMAND_WORDS = frozenset(
+# Names that make an inline code span a command when one of its words is one of
+# them. This only decides whether a span in prose is read as a command; what a
+# command may do outside Setup is decided by the allowlist below, never by this
+# set. A fenced line is always a command.
+TOOL_WORDS = frozenset(
     [
         "node",
+        "deno",
+        "bun",
+        "bunx",
         "pnpm",
+        "pnpx",
         "npm",
-        "yarn",
         "npx",
+        "yarn",
+        "corepack",
+        "pip",
+        "pip3",
+        "pipx",
+        "uv",
+        "uvx",
+        "poetry",
+        "conda",
+        "mamba",
+        "micromamba",
         "python",
         "python3",
-        "curl",
-        "wget",
-        "git",
-        "ssh",
-        "scp",
-        "gh",
-        "docker",
-        "sh",
-        "bash",
-        "env",
-        "timeout",
+        "playwright",
         "lighthouse",
+        "vitest",
         "autocannon",
         "k6",
         "wrk",
         "hey",
+        "hyperfine",
+        "curl",
+        "wget",
+        "git",
+        "gh",
+        "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "nc",
+        "docker",
+        "docker-compose",
+        "podman",
+        "podman-compose",
+        "brew",
+        "apt",
+        "apt-get",
+        "cargo",
+        "rustup",
+        "go",
+        "gem",
+        "bundle",
+        "make",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "eval",
+    ]
+)
+# First words that hand the rest of the span to another command.
+LAUNCHER_WORDS = frozenset(
+    [
+        "env",
+        "time",
+        "timeout",
+        "nice",
+        "nohup",
+        "command",
+        "exec",
+        "xargs",
+        "stdbuf",
     ]
 )
 # A bare name ending in one of these is a file, not a host.
@@ -441,9 +491,6 @@ FILE_SUFFIXES = frozenset(
         "cjs",
         "ts",
         "json",
-        "md",
-        "py",
-        "sh",
         "html",
         "css",
         "svg",
@@ -459,11 +506,23 @@ FILE_SUFFIXES = frozenset(
         "pdf",
     ]
 )
+_PIP = re.compile(r"pip\d*(?:\.\d+)?")
+_PYTHON = re.compile(r"python\d*(?:\.\d+)?")
 _SPLIT = re.compile(r"[\s'\"`=,;()<>|]+")
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _SCP = re.compile(r"^[\w.-]+@([\w.-]+):")
+# A file suffix that is also a top-level domain: a bare `name.sh` is a file only
+# straight after an interpreter that reads it as one, otherwise a host. A name
+# written with a path (`./install.sh`) is always a file.
+TLD_FILE_SUFFIXES = {"sh": ("bash", "sh", "zsh"), "py": ("python",), "md": ()}
+_NUM = r"(?:0x[0-9a-f]+|\d+)"
+# A bare host: a name with a dot, `localhost`, a bracketed IPv6 address, an IPv4
+# address in any form a resolver reads (four parts in decimal, octal or hex; a
+# hex number; a decimal or octal number of 8 to 12 digits; two or three numeric parts
+# before a port or a path), or one label before a port.
 _BARE = re.compile(
-    r"^(?P<host>localhost|\[[0-9a-f:.]+\]|(?:\d{1,3}\.){3}\d{1,3}"
+    rf"^(?P<host>localhost|\[[0-9a-f:.]+\]|{_NUM}(?:\.{_NUM}){{3}}"
+    rf"|0x[0-9a-f]+(?:\.{_NUM}){{0,2}}|\d{{8,12}}|\d+(?:\.\d+){{1,2}}(?=[:/])"
     r"|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?P<tld>[a-z]{2,})"
     r"|[a-z][a-z0-9-]*(?=:\d))(?::\d+)?(?:/.*)?$",
     re.IGNORECASE,
@@ -485,6 +544,8 @@ def is_loopback_host(host: str | None) -> bool:
 
 def url_host(url: str) -> str | None:
     """The host of a URL or `host[:port][/path]`, or None when there is none."""
+    if "\\" in url:  # browsers read a backslash as a slash: no host can be shown
+        return None
     try:
         parts = urlsplit(url if "://" in url else f"//{url}")
         return parts.hostname
@@ -492,108 +553,954 @@ def url_host(url: str) -> str | None:
         return None
 
 
+# The value of `CHROME_PATH` is a file path (an app bundle's can hold spaces and
+# `.app`); it is never read as a host. Outside Setup `ENV_VALUES` judges it.
+_CHROME_PATH_VALUE = re.compile(r"""\bCHROME_PATH=(?:'[^']*'|"[^"]*"|\S*)""")
+
+
+def _is_file(token: str, tld: str, before: str) -> bool:
+    """Whether a bare `name.<tld>` is a file and not a host."""
+    if tld in FILE_SUFFIXES:
+        return True
+    if token.lower().endswith(f".{tld}") and tld in TLD_FILE_SUFFIXES:
+        reader = before.rsplit("/", 1)[-1]
+        if _PYTHON.fullmatch(reader):
+            reader = "python"
+        return reader in TLD_FILE_SUFFIXES[tld]
+    return False
+
+
 def command_hosts(command: str) -> list[str | None]:
     """Every host a command line names, in order; None where a URL has no host
     (a `<host>` placeholder cannot be shown to be local).
 
     Finds scheme URLs, `user@host:path` and bare `host[:port]` tokens. A bare
-    name ending in a file suffix (`probe.js`) is a file. Commands pass a target
-    as a full URL, so the bare form is a backstop.
+    name ending in a file suffix (`probe.js`) is a file; one whose suffix is
+    also a top-level domain (`TLD_FILE_SUFFIXES`) is a file only straight after
+    its interpreter and with no port or path. Commands pass a target as a full
+    URL, so the bare form is a backstop.
     """
     hosts: list[str | None] = []
-    for token in _SPLIT.split(command):
+    before = ""
+    for token in _SPLIT.split(_CHROME_PATH_VALUE.sub("CHROME_PATH=", command)):
         if not token:
             continue
         if _SCHEME.match(token):
-            if token.lower().startswith("file://"):
-                continue
-            hosts.append(url_host(token))
+            if not token.lower().startswith("file://"):
+                hosts.append(url_host(token))
         elif scp := _SCP.match(token):
             hosts.append(scp.group(1))
         elif bare := _BARE.match(token):
-            if bare.group("tld") and bare.group("tld").lower() in FILE_SUFFIXES:
-                continue
-            hosts.append(url_host(token))
+            tld = (bare.group("tld") or "").lower()
+            if not (tld and _is_file(token, tld, before)):
+                hosts.append(url_host(token))
+        before = token
     return hosts
 
 
-def commands_of(markdown: str) -> list[str]:
-    """The commands in a Markdown document: every line of a fenced code block,
-    and each inline code span that starts with a command word or holds a scheme
-    URL. Prose and Markdown links (sources, docs) are not commands."""
-    commands: list[str] = []
-    fenced = False
-    for line in markdown.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif fenced:
-            commands.append(line)
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+_QUOTE_PREFIX = re.compile(r"^(?:\s{0,3}>)+ ?")
+# A code span: a run of backticks, the text, the same run again.
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _markdown_lines(markdown: str) -> list[tuple[str, str]]:
+    """(kind, text) per line: `fence` for a fence marker, `code` inside a fenced
+    block, `text` elsewhere. A blockquote prefix is dropped first. A fence closes
+    only on a marker of the same character at least as long as the one that
+    opened it; a fence left open runs to the end, so its lines stay commands.
+    """
+    lines: list[tuple[str, str]] = []
+    opened = ""
+    for raw in markdown.split("\n"):
+        line = _QUOTE_PREFIX.sub("", raw)
+        marker = _FENCE.match(line)
+        if marker and not opened:
+            opened = marker.group(1)
+            lines.append(("fence", line))
+        elif (
+            marker
+            and marker.group(1)[0] == opened[0]
+            and len(marker.group(1)) >= len(opened)
+            and not line[marker.end() :].strip()
+        ):
+            opened = ""
+            lines.append(("fence", line))
         else:
-            for span in re.findall(r"`([^`\n]+)`", line):
-                first = span.lstrip("$ ").split(" ", 1)[0]
-                if first in COMMAND_WORDS or "://" in span:
-                    commands.append(span)
+            lines.append(("code" if opened else "text", line))
+    return lines
+
+
+def _span_is_command(span: str) -> bool:
+    """Whether an inline code span is a command and not a name in prose.
+
+    A span holding a scheme URL is one (its host is checked), and so is one
+    written with a `$ ` prompt or holding a command substitution. Otherwise it
+    needs two words or more, and either a word that names a tool (`TOOL_WORDS`,
+    any `pip` or `python` by version; a path or an opening quote or bracket
+    before the name is ignored), or a first word that is a launcher, a
+    `NAME=value` assignment or a `./` path. A single word (`exec`, `yarn`,
+    `probe.js`) names a thing and runs nothing.
+    """
+    if "://" in span or span.startswith("$ ") or "$(" in span or "`" in span:
+        return True
+    words = span.split()
+    if len(words) < 2:
+        return False
+    first = words[0]
+    if first in LAUNCHER_WORDS or _ASSIGN.match(first) or first.startswith("./"):
+        return True
+    for word in words:
+        name = word.lstrip("'\"(").rsplit("/", 1)[-1]
+        if name in TOOL_WORDS or _PIP.fullmatch(name) or _PYTHON.fullmatch(name):
+            return True
+    return False
+
+
+def _continues(line: str) -> bool:
+    """Whether a shell line ends in a line continuation: an unescaped backslash
+    outside a comment and outside quotes. A backslash after an escaped one is an
+    argument, and one in a comment is comment text, so the next line stands alone.
+    A line that ends inside a quote is not joined; it cannot be read and is
+    refused on its own.
+    """
+    quote = ""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\\":
+            if i == len(line) - 1 and not quote:
+                return True
+            i += 1
+        elif quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1] in " \t;&|"):
+            return False
+        i += 1
+    return False
+
+
+def commands_of(markdown: str) -> list[str]:
+    """The commands in a Markdown document.
+
+    Every command of a fenced code block: a line ending in a line continuation
+    (`_continues`) is joined to the next, and a blank line or a `#` comment line
+    is dropped. And each
+    inline code span that is a command (`_span_is_command`). Prose and Markdown
+    links (sources, docs) are not commands.
+    """
+    commands: list[str] = []
+    pending = ""
+    for kind, line in _markdown_lines(markdown):
+        if kind == "code":
+            text = line.strip()
+            if _continues(line):
+                pending += text[:-1].rstrip() + " "
+                continue
+            text = (pending + text).strip()
+            pending = ""
+            if text and not text.startswith("#"):
+                commands.append(text)
+            continue
+        if pending.strip():
+            commands.append(pending.strip())
+        pending = ""
+        if kind == "text":
+            for _, span in _CODE_SPAN.findall(line):
+                if _span_is_command(span.strip()):
+                    commands.append(span.strip())
+    if pending.strip():
+        commands.append(pending.strip())
     return commands
 
 
-# Commands that reach a network without naming a host, by subcommand: a registry
-# lookup or install, a fetch, a clone. `checks.py hosts` flags them with the hosts.
-NETWORK_SUBCOMMANDS = {
-    "pnpm": frozenset(
-        ["view", "info", "add", "install", "i", "dlx", "fetch", "update", "up"]
-        + ["outdated", "audit", "publish"]
+# ------------------------------------------------------ measurement allowlist
+#
+# Outside Setup a command runs only when it is one of the forms below. There is
+# no list of forbidden commands: a tool, subcommand, option, wrapper,
+# environment variable or shell construct that is not listed is refused.
+#
+# Arguments a tool reads itself are held to listed option shapes. Arguments
+# handed on to the repo's own code (a script's, a benchmark binary's) are free:
+# that code runs under the trust rule, and this check cannot see into it.
+
+# Environment variables a measured command may set, in the shell's `NAME=value`
+# prefix or after `env`, and what each may be set to (a full match). A name set
+# twice in one command is refused. None of these can select a tool's config
+# file, a binary to run or a module path from inside the repo. The ones that
+# name a folder take only the tool folders the playbook builds under the run's
+# scratch folder `$B`, never the repo's copy (`$B/perf/<build>`), where a file
+# such as `.curlrc` could change a tool's behaviour: `HOME` is `$B/home`;
+# `PROBE_MODULES` is `$B/perf-tools`, or a folder in it; `TMPDIR` is `$B/tmp`
+# or a folder in it. `PATH` takes `$PATH` unchanged. `CHROME_PATH`, the one that
+# names a binary, takes a quoted `<placeholder>`, or a path under `$B/perf-tools`,
+# `/usr`, `/opt` or `/Applications` that ends in a Chrome or Chromium binary
+# name. `HOST` takes a loopback address. Any other variable (for example
+# `XDG_CONFIG_HOME`, `NPM_CONFIG_*`, `CARGO_HOME`, `GOPATH`, `GOENV`,
+# `CURL_HOME`, `RUSTUP_TOOLCHAIN`, `NODE_OPTIONS`) is refused.
+_NO_PARENT = r"(?!.*\.\.)"
+_SUBPATH = r"(?:/[A-Za-z0-9_.-]+)*"
+_PLAIN_VALUE = r"[A-Za-z0-9_.-]+"
+# What the last part of `CHROME_PATH` may be: a Chrome or Chromium binary.
+_CHROME_NAMES = (
+    "chrome|chromium|chromium-browser|google-chrome|google-chrome-stable|Chromium"
+    "|Google Chrome|Google Chrome for Testing"
+)
+ENV_VALUES = {
+    "PATH": re.compile(r"\$PATH"),
+    "HOME": re.compile(r"\$B/home"),
+    "TMPDIR": re.compile(rf"\$B/tmp{_NO_PARENT}{_SUBPATH}"),
+    "PROBE_MODULES": re.compile(rf"\$B/perf-tools{_NO_PARENT}{_SUBPATH}"),
+    "CHROME_PATH": re.compile(
+        rf"__PH_[0-9a-f]+__|(?:\$B/perf-tools|/usr|/opt|/Applications)/{_NO_PARENT}"
+        rf"(?:[A-Za-z0-9_. -]+/)*(?:{_CHROME_NAMES})"
     ),
-    "npm": frozenset(
-        ["view", "info", "show", "install", "i", "ci", "update", "outdated"]
-        + ["audit", "publish", "exec", "x"]
-    ),
-    "yarn": frozenset(["dlx", "add", "install", "up", "upgrade", "info"]),
-    "git": frozenset(["fetch", "pull", "clone", "push", "ls-remote", "remote update"]),
+    "LANG": re.compile(_PLAIN_VALUE),
+    "LC_ALL": re.compile(_PLAIN_VALUE),
+    "TZ": re.compile(_PLAIN_VALUE),
+    "CI": re.compile(_PLAIN_VALUE),
+    "NODE_ENV": re.compile(_PLAIN_VALUE),
+    "PORT": re.compile(r"\d+"),
+    "HOST": re.compile(r"localhost|127\.0\.0\.1|::1"),
+    "NO_COLOR": re.compile(_PLAIN_VALUE),
+    "GOPROXY": re.compile(r"off"),
+    "GOTOOLCHAIN": re.compile(r"local"),
+    "GONOPROXY": re.compile(r"none"),
+    "pnpm_config_pm_on_fail": re.compile(r"ignore"),
+    "pnpm_config_verify_deps_before_run": re.compile(r"false"),
+    "RUSTUP_AUTO_INSTALL": re.compile(r"0"),
+    "GOMAXPROCS": re.compile(r"\d+"),
 }
-# Options of these tools that take a value, skipped when finding the subcommand.
-_VALUE_OPTIONS = frozenset(
-    ["-C", "-c", "-F", "--dir", "--filter", "--store-dir", "--prefix", "--git-dir"]
+ENV_NAMES = frozenset(ENV_VALUES)
+# Between commands; and redirections, whose target is a file.
+_SEPARATORS = frozenset([";", "&&", "||", "|", "&"])
+# `[1|2]> file`, `[1|2]>> file`, `&> file` and `[1|2]>&1`, `[1|2]>&2`. A number is a
+# file descriptor only when it touches the operator (`2>x`); `2 > x` passes the
+# argument `2`. `_mark_fds` records which it is before the words are split.
+_REDIRECTS = frozenset([">", ">>", ">&", "&>"])
+_FD = re.compile(r"__FD(\d+)__")
+# A `<placeholder>` is held as one word: `__PH_<hex of its text>__`, or
+# `__PHE_...__` when it is unquoted and starts or ends its word. Run as written,
+# the shell reads such a placeholder as redirections that drop that word or the
+# next one, so the words after it shift; where a tool reads its own arguments
+# (`_check_args`, `pnpm -C`, an environment value) an edge placeholder is refused.
+_HELD = re.compile(r"__PH(E?)_((?:[0-9a-f]{2})+)__")
+_EDGE = re.compile(r"__PHE_[0-9a-f]+__")
+_NOT_PLAIN_ASCII = re.compile(r"[^\x20-\x7e\t]")
+_UNREADABLE = (
+    ("$(", "command substitution"),
+    ("`", "command substitution"),
+    ("/dev/tcp/", "a network device"),
+    ("/dev/udp/", "a network device"),
+)
+_REDIRECT_TARGET = re.compile(r"[A-Za-z0-9_.:=@%+,$-][A-Za-z0-9_./:=@%+,$-]*")
+_PLACEHOLDER = re.compile(r"<[A-Za-z][A-Za-z0-9 _.-]*>")
+_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+_SCRIPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]*")
+_SIGNAL_OR_JOB = re.compile(r"-[A-Z0-9]+|%\d+|\d+|\$[A-Za-z_][A-Za-z0-9_]*|\$!")
+_WORD = re.compile(r"[A-Za-z0-9_./$]\S*")
+_COUNT = re.compile(r"\d+")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_METHOD = re.compile(r"[A-Z]+")
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.,@/-]*")
+_PATH = re.compile(r"/dev/null|[A-Za-z0-9_.$][A-Za-z0-9_./$-]*")
+_ANY = re.compile(r".*", re.DOTALL)
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+# The one shape of a measurement target: http or https, then `localhost`,
+# `127.x.x.x` in plain decimal or `[::1]`, an optional port (digits, or a
+# placeholder followed by the path), then a path. No user info, no other
+# spelling of the address, no backslash.
+_LOOPBACK_URL = re.compile(
+    rf"https?://(?:localhost|127\.{_OCTET}\.{_OCTET}\.{_OCTET}|\[::1\])"
+    r"(?::(?:\d{1,5}(?![^/?#])|__PH_[0-9a-f]+__(?=[/?#])))?(?:[/?#][^\s\\]*)?"
+)
+_GO_PACKAGE = re.compile(r"\.{1,3}(?:/[\w.-]+)*")
+_CHROME_FLAG = r"--headless(?:=new)?|--no-sandbox|--disable-gpu"
+ELLIPSIS = "..."
+# A measured command is refused unread past this length.
+MAX_COMMAND = 10_000
+
+
+class ArgForm(NamedTuple):
+    """The arguments one allowlisted tool may be given.
+
+    `flags`: a whole word that is an allowed option. `values`: options whose
+    value is the next word, and what that value must look like. `urls`: `one`
+    or `many` when every word that is not an option must be a loopback URL
+    (`_LOOPBACK_URL`), else empty and such a word must match `positional`.
+    `free_after`: a word after which the rest belongs to the program being
+    run. `free_after_positional`: the same, after the first positional.
+    """
+
+    flags: re.Pattern[str]
+    values: Mapping[str, re.Pattern[str]] = {}
+    urls: str = ""
+    positional: re.Pattern[str] = _WORD
+    free_after: frozenset[str] = frozenset()
+    free_after_positional: bool = False
+
+
+def _vals(pattern: re.Pattern[str], options: str) -> dict[str, re.Pattern[str]]:
+    return dict.fromkeys(options.split(), pattern)
+
+
+def _opts(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_CARGO = ArgForm(
+    flags=re.compile(
+        r"--release|--all-features|--no-default-features|--workspace|--locked"
+        r"|--no-run|-q|-v|--features=[\w,/-]+"
+    ),
+    values={
+        **_vals(_NAME, "-p --package --bench --bin --test --example --profile"),
+        **_vals(_NAME, "--features"),
+        **_vals(_PATH, "--manifest-path"),
+        **_vals(_COUNT, "-j"),
+    },
+    free_after=frozenset(["--"]),
+)
+_GO_FLAGS = (
+    r"-(?:bench|benchtime|count|cpu|run|timeout|tags)=\S+|-benchmem|-v|-short|-race"
+)
+ARG_FORMS = {
+    "lighthouse": ArgForm(
+        flags=re.compile(
+            r"--quiet|--(?:only-categories|only-audits|output|preset|form-factor"
+            r"|throttling-method)=[\w,-]+|--output-path=(?:[A-Za-z0-9_.$][A-Za-z0-9_./$-]*)"
+            rf"|--chrome-flags=(?:{_CHROME_FLAG})(?: (?:{_CHROME_FLAG}))*"
+        ),
+        urls="one",
+    ),
+    "autocannon": ArgForm(
+        flags=re.compile(r"-j|--json|-l|--latency"),
+        values={
+            **_vals(
+                _COUNT,
+                "-c --connections -d --duration -p --pipelining -a --amount -w"
+                " --workers",
+            ),
+            **_vals(_METHOD, "-m --method"),
+        },
+        urls="one",
+    ),
+    "curl": ArgForm(
+        flags=re.compile(r"-[sSfiIv]+|--silent|--show-error|--fail|--include|--head"),
+        values={
+            **_vals(_PATH, "-o --output"),
+            **_vals(_ANY, "-w --write-out -H --header -d --data"),
+            **_vals(_METHOD, "-X --request"),
+            **_vals(_NUMBER, "-m --max-time"),
+        },
+        urls="many",
+    ),
+    "vitest bench": ArgForm(
+        flags=re.compile(
+            r"--run|--(?:outputJson|compare)=[A-Za-z0-9_.$][A-Za-z0-9_./$-]*"
+        )
+    ),
+    "python -m pytest": ArgForm(
+        flags=re.compile(
+            r"-q|-x|-v|--benchmark-only|--benchmark-autosave"
+            r"|--benchmark-json=[A-Za-z0-9_.$][A-Za-z0-9_./$-]*"
+        ),
+        values=_vals(re.compile(r"[\w ()\[\].-]+"), "-k"),
+    ),
+    "cargo bench": _CARGO,
+    "cargo test": _CARGO,
+    "cargo run": _CARGO,
+    "cargo build": _CARGO,
+    "go test": ArgForm(
+        flags=re.compile(_GO_FLAGS),
+        positional=_GO_PACKAGE,
+        free_after=frozenset(["-args"]),
+    ),
+    "go run": ArgForm(
+        flags=re.compile(_GO_FLAGS),
+        positional=_GO_PACKAGE,
+        free_after_positional=True,
+    ),
+    "go build": ArgForm(
+        flags=re.compile(_GO_FLAGS), values=_vals(_PATH, "-o"), positional=_GO_PACKAGE
+    ),
+}
+CARGO_OFFLINE = frozenset(["--offline", "--frozen"])
+# pnpm runs only with both of these (name -> the one value allowed).
+PNPM_NO_FETCH = {
+    "pnpm_config_pm_on_fail": "ignore",
+    "pnpm_config_verify_deps_before_run": "false",
+}
+# Installed binaries `pnpm <name>` may run without `exec`. None is a pnpm command.
+PNPM_BINS = frozenset(["lighthouse", "vitest", "autocannon"])
+NODE_FLAGS = frozenset(["--expose-gc", "--cpu-prof", "--heap-prof"])
+NODE_SCRIPT = (".js", ".mjs", ".cjs", ".ts")
+HYPERFINE_FLAGS = frozenset(["-N", "--show-output"])
+HYPERFINE_NUMBER_OPTIONS = _opts("-w --warmup -r --runs -m --min-runs -M --max-runs")
+HYPERFINE_PATH_OPTIONS = frozenset(["--export-json", "--export-markdown"])
+HYPERFINE_COMMAND_OPTIONS = _opts("-p --prepare -c --cleanup")
+
+# The commands a measurement may run outside Setup and the form of each, for the
+# reader; the rules are the `_check_*` functions and `ARG_FORMS`. `python` is any
+# python by version. `<command> --version` is allowed for every entry, but `pnpm`
+# and `cargo` still need their settings, and `go` has `version` instead.
+MEASUREMENT_ALLOWLIST = {
+    "node": "[--expose-gc|--cpu-prof|--heap-prof] <script.js|.mjs|.cjs|.ts> [its args]",
+    "python": "<file.py> [its args] | -m pytest [listed options, paths]",
+    "pnpm": "pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm"
+    " [-C <dir>] exec <allowlisted command> | [-C <dir>] run <script> [its args]"
+    " | [-C <dir>] start | [-C <dir>] <lighthouse|vitest|autocannon> ...",
+    "lighthouse": "<one loopback URL> [listed options]",
+    "autocannon": "[listed options] <one loopback URL>",
+    "vitest": "bench [--run, --outputJson=, --compare=, filters]",
+    "curl": "[listed options] <loopback URL>...",
+    "hyperfine": "[listed options] <allowlisted command line>...",
+    "cargo": "RUSTUP_AUTO_INSTALL=0 cargo <bench|test|run|build> <--offline|--frozen> "
+    "[listed options] [-- its args]",
+    "go": "GOPROXY=off GONOPROXY=none go <test|run|build> [listed options, ./packages] | GOTOOLCHAIN=local"
+    " go <test|run|build> -mod=vendor [the same] | version",
+    "cd": "<dir>",
+    "sleep": "<duration>",
+    "kill": "[-SIGNAL] <pid|%job|$VAR>...",
+    "wait": "[<pid|%job|$VAR>...]",
+}
+ALLOWLIST_ADVICE = (
+    "not on the measurement allowlist; move it to Setup or add it to the allowlist"
 )
 
 
-def _subcommands(tokens: Sequence[str], start: int) -> list[str]:
-    """The first two words after the tool that are not options or their values."""
-    words: list[str] = []
-    i = start
-    while i < len(tokens) and len(words) < 2:
-        if tokens[i] in _VALUE_OPTIONS:
-            i += 2
-        elif tokens[i].startswith("-"):
-            i += 1
-        else:
-            words.append(tokens[i])
-            i += 1
-    return words
+# Shell parameters a measured command may name: the run's scratch folder, a
+# process id, the caller's PATH, this skill's folder, and `$!`.
+PARAMETERS = ("B", "PID", "PATH", "CLAUDE_SKILL_DIR")
+_PARAMETER = re.compile(
+    rf"\$(?:(?:{'|'.join(PARAMETERS)})(?![A-Za-z0-9_])"
+    rf"|\{{(?:{'|'.join(PARAMETERS)})\}}|!)"
+)
+_BRACKET_HOST = re.compile(r"\[[0-9A-Fa-f:.]+\]")
+_EXPANDS = "{}*?[]~\\`$"
+_WORD_END = " \t\r\n;&|<>()"
 
 
-def network_commands(command: str) -> list[str]:
-    """What in a command line reaches a network without naming a remote host.
+class _Refused(Exception):
+    """A command the allowlist does not hold; the message says what is missing."""
 
-    The known registry and fetch subcommands (`pnpm view`, `npm info`, `git
-    fetch`, `git pull`, `git clone` and the like), `curl` or `wget` with no
-    loopback URL, and `npx` without `--no-install` (it downloads what is missing).
+
+def _restore(text: str) -> str:
+    """The text with each held placeholder written as it was."""
+    return _HELD.sub(lambda m: bytes.fromhex(m.group(2)).decode("ascii"), text)
+
+
+def _no_edge_placeholder(word: str) -> None:
+    if _EDGE.search(word):
+        raise _Refused(
+            f"the placeholder in {word} starts or ends its word: quote the word, "
+            "since the shell would read < and > there as redirections"
+        )
+
+
+def _plain_words(text: str) -> None:
+    """Refuse a word the shell would expand before the command runs.
+
+    Outside quotes: brace expansion, a glob (`*`, `?`, `[`), a leading `~`,
+    `$` other than a listed parameter (`PARAMETERS`, `$!`) or one that ends a
+    word (`-run=^$`), a backtick, a backslash escape and a `#` that starts a
+    word (a comment). The `[::1]` of a URL is the one bracket allowed. Inside
+    double quotes: `$` other than a listed parameter, a backtick and a backslash.
+    Inside single quotes everything is literal. Names the word it refused.
     """
-    # A `<build>` placeholder is one word, so it is not read as two tokens.
-    tokens = [t for t in _SPLIT.split(re.sub(r"<[^<>\s]*>", "X", command)) if t]
-    found: list[str] = []
-    for i, token in enumerate(tokens):
-        if token in NETWORK_SUBCOMMANDS:
-            words = _subcommands(tokens, i + 1)
-            for sub in (" ".join(words), words[0] if words else ""):
-                if sub in NETWORK_SUBCOMMANDS[token]:
-                    found.append(f"{token} {sub}")
-                    break
-        elif token in ("curl", "wget"):
-            if not any(is_loopback_host(h) for h in command_hosts(command)):
-                found.append(f"{token} with no loopback URL")
-        elif token == "npx" and "--no-install" not in tokens:
-            found.append("npx without --no-install")
-    return found
+    quote = ""
+    word = ""
+    bad = ""
+    i = 0
+    while i <= len(text):
+        char = text[i] if i < len(text) else " "
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif quote == '"' and char == '"':
+            quote = ""
+        elif char == "$" and (param := _PARAMETER.match(text, i)):
+            word += param.group(0)
+            i += len(param.group(0))
+            continue
+        elif char == "$" and text[i + 1 : i + 2] in ("", *_WORD_END, *quote):
+            pass  # a `$` ending a word, or a quoted string, is a plain character
+        elif quote == '"':
+            if char in "$`\\":
+                bad = bad or char
+        elif char in "'\"":
+            quote = char
+        elif char in _WORD_END:
+            if bad:
+                raise _Refused(f"the word {word} uses shell expansion ({bad})")
+            word, bad = "", ""
+            i += 1
+            continue
+        elif (
+            char == "[" and word.endswith("://") and (b := _BRACKET_HOST.match(text, i))
+        ):
+            word += b.group(0)
+            i += len(b.group(0))
+            continue
+        elif char in _EXPANDS or (char == "#" and not word):
+            bad = bad or char
+        word += char
+        i += 1
+    if bad:  # the line ends inside a quote; the tokenizer would refuse it anyway
+        raise _Refused(f"the word {word[:-1]} uses shell expansion ({bad})")
+
+
+def _quoted_at(text: str) -> list[str]:
+    """The quote character each position of a line is inside, or ``."""
+    state: list[str] = []
+    quote = ""
+    for char in text:
+        if quote:
+            state.append(quote)
+            quote = "" if char == quote else quote
+        else:
+            quote = char if char in "'\"" else ""
+            state.append(quote)
+    return state
+
+
+def _hold_placeholders(text: str) -> str:
+    """Each `<placeholder>` as one held word (`_HELD`), marked as an edge when
+    it is outside quotes and starts or ends its word."""
+    quoted = _quoted_at(text)
+
+    def hold(match: re.Match[str]) -> str:
+        start, end = match.span()
+        edge = not quoted[start] and (
+            start == 0
+            or text[start - 1] in _WORD_END
+            or end == len(text)
+            or text[end] in _WORD_END
+        )
+        return f"__PH{'E' if edge else ''}_{match.group(0).encode('ascii').hex()}__"
+
+    return _PLACEHOLDER.sub(hold, text)
+
+
+def _mark_fds(text: str) -> str:
+    """Write the file descriptor of a redirection as its own word, `__FD<n>__`.
+
+    A run of digits is a file descriptor only when it is a whole unquoted word
+    that touches the `>` after it (`2>x`, `2>&1`). With a space between
+    (`-m 2 > x`) the number is an argument and stays one.
+    """
+    out: list[str] = []
+    quote = ""
+    digits = 0  # length of the current word when it is unquoted digits only, else 0
+    in_word = False
+    for char in text:
+        if quote:
+            quote = "" if char == quote else quote
+            digits = 0
+        elif char in "'\"":
+            quote = char
+            digits, in_word = 0, True
+        elif char == ">" and digits:
+            number = "".join(out[len(out) - digits :])
+            del out[len(out) - digits :]
+            out.append(f"__FD{number}__ ")
+            digits, in_word = 0, False
+        elif char in _WORD_END:
+            digits, in_word = 0, False
+        else:
+            digits = digits + 1 if char.isdigit() and (digits or not in_word) else 0
+            in_word = True
+        out.append(char)
+    return "".join(out)
+
+
+def _tokens(command: str) -> list[str]:
+    """The words and operators of a line.
+
+    Refuses what cannot be read as plain words: command substitution, a
+    backtick, an open quote, the bash network devices, a character that is not
+    printable ASCII (the shell and this reader split words at different ones).
+    """
+    for mark, what in _UNREADABLE:
+        if mark in command:
+            raise _Refused(f"{what} cannot be read")
+    if odd := _NOT_PLAIN_ASCII.search(command):
+        raise _Refused(f"the character {odd.group(0)!r} is not plain ASCII")
+    text = _hold_placeholders(command.strip().removeprefix("$ "))
+    _plain_words(text)
+    lexer = shlex.shlex(_mark_fds(text), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        raise _Refused("an open quote cannot be read") from None
+
+
+def _is_operator(token: str) -> bool:
+    return bool(token) and all(c in "();<>|&" for c in token)
+
+
+def _check_redirect_target(target: str) -> None:
+    """A redirection writes `/dev/null`, a file path under the working folder
+    (relative) or one under `$B`, the scratch folder. Never another `/dev/`
+    path (bash opens `/dev/tcp/<host>/<port>` as a socket, however it is
+    spelled once the quotes are gone), another absolute path, or a name that
+    is not plain."""
+    if target == "/dev/null":
+        return
+    if "/dev/" in f"/{target}/" or not _REDIRECT_TARGET.fullmatch(target):
+        raise _Refused(f"the redirect target {target} is not a plain file")
+
+
+def _segments(tokens: Sequence[str]) -> list[list[str]]:
+    """The words of each simple command, split at `; && || | &`.
+
+    A redirection is dropped with its target and its file descriptor
+    (`_mark_fds`): `[1|2]> file`, `[1|2]>> file`, `&> file`, and `[1|2]>&1` or
+    `>&2`. Any other descriptor or operator (grouping, input redirection, a
+    here-document, process substitution, `>&3`, `>& file`) is refused.
+    """
+    segments: list[list[str]] = [[]]
+    redirected = [False]
+    fd = ""
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if marked := _FD.fullmatch(token):
+            fd = marked.group(1)
+            if fd not in ("1", "2") or tokens[i : i + 1] not in ([">"], [">>"], [">&"]):
+                raise _Refused(f"the file descriptor {fd} is not allowed here")
+        elif not _is_operator(token):
+            segments[-1].append(token)
+        elif token in _SEPARATORS:
+            segments.append([])
+            redirected.append(False)
+        elif token in _REDIRECTS and i < len(tokens) and not _is_operator(tokens[i]):
+            target = tokens[i]
+            redirected[-1] = True
+            i += 1
+            if token == ">&":
+                if target not in ("1", "2"):
+                    raise _Refused(f"{fd}>&{target} is not allowed: only >&1 and >&2")
+            else:
+                _check_redirect_target(target)
+            fd = ""
+        else:
+            raise _Refused(f"the shell operator {token} is not allowed")
+    if any(wrote and not segment for segment, wrote in zip(segments, redirected)):
+        raise _Refused("a redirection has no command")
+    return [segment for segment in segments if segment]
+
+
+def _prefix(words: Sequence[str]) -> tuple[dict[str, str], int]:
+    """(the environment the command's own words set, index of the command word).
+
+    Reads `NAME=value` words and the wrappers `env [-i]`, `time [-p]`,
+    `timeout <duration>` and `nice [-n <number>]`. `env -i` drops what was set
+    before it. Any other wrapper, or wrapper option, is refused.
+    """
+    env: dict[str, str] = {}
+    seen: set[str] = set()
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if _ASSIGN.match(word):
+            name, value = word.split("=", 1)
+            if name not in ENV_NAMES:
+                raise _Refused(f"the environment variable {name} is not listed")
+            if name in seen:
+                raise _Refused(f"{name} is set twice")
+            _no_edge_placeholder(value)
+            if not ENV_VALUES[name].fullmatch(value):
+                raise _Refused(f"{name}={value} is not a value allowed for {name}")
+            seen.add(name)
+            env[name] = value
+            i += 1
+        elif word == "env":
+            i += 1
+            if words[i : i + 1] == ["-i"]:
+                env.clear()
+                i += 1
+            if words[i : i + 1] and words[i].startswith("-"):
+                raise _Refused(f"env takes only -i here, not {words[i]}")
+        elif word == "time":
+            i += 2 if words[i + 1 : i + 2] == ["-p"] else 1
+        elif word == "timeout":
+            if not (words[i + 1 : i + 2] and _DURATION.fullmatch(words[i + 1])):
+                raise _Refused("timeout takes a duration and no option here")
+            i += 2
+        elif word == "nice":
+            if words[i + 1 : i + 2] == ["-n"]:
+                if not (words[i + 2 : i + 3] and words[i + 2].lstrip("-").isdigit()):
+                    raise _Refused("nice -n takes a number")
+                i += 3
+            else:
+                i += 1
+        else:
+            break
+    return env, i
+
+
+def _check_args(name: str, args: Sequence[str]) -> None:
+    """Hold a tool's arguments to its `ARG_FORMS` entry."""
+    form = ARG_FORMS[name]
+    urls = 0
+    i = 0
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word in form.free_after:
+            break
+        _no_edge_placeholder(word)
+        if word in form.values:
+            if i >= len(args) or not form.values[word].fullmatch(args[i]):
+                raise _Refused(
+                    f"{name} {word} needs a value of its kind, not "
+                    f"{args[i] if i < len(args) else 'nothing'}"
+                )
+            _no_edge_placeholder(args[i])
+            i += 1
+        elif word.startswith("-"):
+            if "://" in word or not form.flags.fullmatch(word):
+                raise _Refused(f"the {name} option {word} is not listed")
+        elif form.urls:
+            if not _LOOPBACK_URL.fullmatch(word):
+                raise _Refused(
+                    f"{name} takes a loopback URL (http://localhost, 127.x.x.x or "
+                    f"[::1]), not {word}"
+                )
+            urls += 1
+        elif "://" in word or not form.positional.fullmatch(word):
+            raise _Refused(f"{name} does not take {word}")
+        elif form.free_after_positional:
+            break
+    if form.urls and not urls:
+        raise _Refused(f"{name} needs a loopback URL")
+    if form.urls == "one" and urls > 1:
+        raise _Refused(f"{name} takes one URL")
+
+
+def _check_script(tool: str, args: Sequence[str], flags: frozenset[str]) -> None:
+    suffixes = (".py",) if tool == "python" else NODE_SCRIPT
+    i = 0
+    while i < len(args) and args[i] in flags:
+        i += 1
+    script = args[i] if i < len(args) else ""
+    if not script.endswith(suffixes) or script.startswith("-") or "://" in script:
+        raise _Refused(f"{tool} runs a script file ({', '.join(suffixes)})")
+
+
+def _check_hyperfine(args: Sequence[str]) -> None:
+    commands = 0
+    i = 0
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word in HYPERFINE_FLAGS:
+            continue
+        if word.startswith("-"):
+            if i >= len(args):
+                raise _Refused(f"hyperfine {word} needs a value")
+            value = args[i]
+            i += 1
+            if word in HYPERFINE_NUMBER_OPTIONS:
+                if not value.isdigit():
+                    raise _Refused(f"hyperfine {word} takes a number, not {value}")
+                continue
+            if word in HYPERFINE_PATH_OPTIONS:
+                if not _PATH.fullmatch(value) or _EDGE.search(value):
+                    raise _Refused(f"hyperfine {word} takes a file, not {value}")
+                continue
+            if word not in HYPERFINE_COMMAND_OPTIONS:
+                raise _Refused(f"the hyperfine option {word} is not listed")
+            word = value
+        else:
+            commands += 1
+        inner = _refusals(_restore(word))
+        if inner:
+            raise _Refused(f"hyperfine would run {inner[0]}")
+    if not commands:
+        raise _Refused("hyperfine needs a command")
+
+
+def _check_go(args: Sequence[str], env: Mapping[str, str]) -> None:
+    if args == ["version"]:
+        # A `toolchain` line in the repo's go.mod makes even `go version`
+        # download that toolchain unless it is told not to.
+        if env.get("GOTOOLCHAIN") != "local" and not (
+            env.get("GOPROXY") == "off" and env.get("GONOPROXY") == "none"
+        ):
+            raise _Refused(
+                "go version needs GOTOOLCHAIN=local, or GOPROXY=off and "
+                "GONOPROXY=none, set in its own command, so that a toolchain "
+                "line in the repo cannot download a toolchain"
+            )
+        return
+    name = f"go {args[0]}" if args else "go"
+    if name not in ARG_FORMS:
+        raise _Refused("go runs only test, run, build and version")
+    vendored = args[1:2] == ["-mod=vendor"]
+    vendor_only = vendored and env.get("GOTOOLCHAIN") == "local"
+    if env.get("GOPROXY") != "off" and not vendor_only:
+        raise _Refused(
+            "go needs GOPROXY=off and GONOPROXY=none, or GOTOOLCHAIN=local with "
+            "-mod=vendor straight after the subcommand, set in its own command"
+        )
+    # GOPRIVATE or GONOPROXY (in the caller's environment, or from `go env -w`)
+    # sends a module past the proxy setting; GONOPROXY=none takes that away.
+    if (
+        env.get("GOPROXY") == "off"
+        and not vendor_only
+        and env.get("GONOPROXY") != "none"
+    ):
+        raise _Refused(
+            "go with GOPROXY=off also needs GONOPROXY=none, set in its own command, "
+            "so that GOPRIVATE cannot fetch past the proxy setting"
+        )
+    _check_args(name, args[2 if vendored else 1 :])
+
+
+def _check_pnpm(args: Sequence[str], env: Mapping[str, str]) -> None:
+    # The repo's `packageManager` field makes pnpm download that version, and a
+    # missing dependency makes it install; both settings turn that off.
+    for name, value in PNPM_NO_FETCH.items():
+        if env.get(name) != value:
+            raise _Refused(
+                f"pnpm needs {name}={value}, set in its own command, so that it "
+                "cannot download itself or install dependencies"
+            )
+    if args == ["--version"]:
+        return
+    rest = list(args)
+    if rest[:1] and rest[0] in ("-C", "--dir"):
+        if len(rest) < 2 or rest[1].startswith("-"):
+            raise _Refused("pnpm -C needs a folder")
+        _no_edge_placeholder(rest[1])
+        rest = rest[2:]
+    if rest[:1] == ["exec"]:
+        if rest[1:] != [ELLIPSIS]:
+            _check_command(rest[1:], env)
+    elif rest[:1] == ["run"]:
+        if not (rest[1:2] and _SCRIPT_NAME.fullmatch(rest[1])) or _HELD.search(rest[1]):
+            raise _Refused("pnpm run needs a script name straight after it")
+    elif rest[:1] and rest[0] in PNPM_BINS:
+        _check_command(rest, env)
+    elif rest != ["start"]:
+        raise _Refused(
+            f"pnpm runs only exec, run, start or {sorted(PNPM_BINS)}, after -C <dir> "
+            "at most"
+        )
+
+
+def _check_command(words: Sequence[str], env: Mapping[str, str]) -> None:
+    """Raise `_Refused` unless the words are one allowlisted invocation."""
+    if not words:
+        raise _Refused("there is no command")
+    tool, args = words[0], list(words[1:])
+    if _PYTHON.fullmatch(tool):
+        tool = "python"
+    if tool not in MEASUREMENT_ALLOWLIST:
+        raise _Refused(f"{words[0]} is not a listed command")
+    # A tool that can fetch itself or a toolchain from the repo's own files is
+    # checked even for --version: the settings it needs are judged by its branch.
+    if args == ["--version"] and tool not in ("pnpm", "cargo", "go"):
+        return
+    if tool == "node":
+        _check_script(tool, args, NODE_FLAGS)
+    elif tool == "python":
+        if args[:2] == ["-m", "pytest"]:
+            _check_args("python -m pytest", args[2:])
+        else:
+            _check_script(tool, args, frozenset())
+    elif tool == "pnpm":
+        _check_pnpm(args, env)
+    elif tool in ("lighthouse", "autocannon", "curl"):
+        _check_args(tool, args)
+    elif tool == "vitest":
+        if args[:1] != ["bench"]:
+            raise _Refused("vitest runs only bench")
+        _check_args("vitest bench", args[1:])
+    elif tool == "hyperfine":
+        _check_hyperfine(args)
+    elif tool == "cargo":
+        name = f"cargo {args[0]}" if args else "cargo"
+        version = args == ["--version"]
+        if not version and (
+            name not in ARG_FORMS or not (args[1:2] and args[1] in CARGO_OFFLINE)
+        ):
+            raise _Refused(
+                "cargo runs only bench, test, run and build, with --offline or "
+                "--frozen straight after the subcommand"
+            )
+        # A rust-toolchain file in the repo copy makes rustup download a toolchain
+        # before cargo starts, even for --version; --offline does not stop that.
+        if env.get("RUSTUP_AUTO_INSTALL") != "0":
+            raise _Refused(
+                "cargo needs RUSTUP_AUTO_INSTALL=0, set in its own command, so that "
+                "a rust-toolchain file in the repo cannot download a toolchain"
+            )
+        if not version:
+            _check_args(name, args[2:])
+    elif tool == "go":
+        _check_go(args, env)
+    elif tool == "cd":
+        if len(args) != 1 or args[0].startswith("-"):
+            raise _Refused("cd takes one folder")
+    elif tool == "sleep":
+        if not (len(args) == 1 and _DURATION.fullmatch(args[0])):
+            raise _Refused("sleep takes a duration")
+    elif not all(_SIGNAL_OR_JOB.fullmatch(a) for a in args):  # kill, wait
+        raise _Refused(f"{tool} takes a signal, a job or a process id")
+
+
+def _refusals(command: str) -> list[str]:
+    try:
+        segments = _segments(_tokens(command))
+    except _Refused as err:
+        return [f"{command.strip()}: {ALLOWLIST_ADVICE} ({_restore(str(err))})"]
+    refusals: list[str] = []
+    for words in segments:
+        if len(words) == 1 and _SCHEME.match(words[0]):
+            continue
+        try:
+            env, start = _prefix(words)
+            _check_command(words[start:], env)
+        except _Refused as err:
+            shown = _restore(f"{' '.join(words)}: {ALLOWLIST_ADVICE} ({err})")
+            refusals.append(shown)
+    return refusals
+
+
+def measurement_refusals(command: str) -> list[str]:
+    """Why a command line may not run outside Setup; empty when it may.
+
+    The line is split into simple commands at `; && || | &`, and each must be on
+    the measurement allowlist by itself: optional `NAME=value` words and
+    wrappers (`_prefix`), then one invocation in a listed form
+    (`MEASUREMENT_ALLOWLIST`). Everything else is refused, and the reason names
+    the command. A line that cannot be read (command substitution, grouping, an
+    open quote) is refused whole. A lone URL names a page and runs nothing; its
+    host is checked by `non_local_hosts`.
+    """
+    if len(command) > MAX_COMMAND:
+        return [
+            (
+                f"{command.strip()[:80]}...: {ALLOWLIST_ADVICE} (longer than "
+                f"{MAX_COMMAND} characters)"
+            )
+        ]
+    for mark in ("__PH", "__FD"):
+        if mark in command:
+            return [f"{command.strip()}: {ALLOWLIST_ADVICE} ({mark} cannot be read)"]
+    return _refusals(command)
 
 
 def split_setup(markdown: str) -> tuple[str, str]:
@@ -605,11 +1512,9 @@ def split_setup(markdown: str) -> tuple[str, str]:
     """
     setup: list[str] = []
     rest: list[str] = []
-    in_setup = fenced = False
-    for line in markdown.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and line.startswith("## "):
+    in_setup = False
+    for kind, line in _markdown_lines(markdown):
+        if kind == "text" and line.startswith("## "):
             in_setup = line[3:].strip() == "Setup"
         (setup if in_setup else rest).append(line)
     return "\n".join(setup), "\n".join(rest)
@@ -619,13 +1524,12 @@ def local_only_problems(markdown: str) -> list[str]:
     """Every command in a document that may leave the machine.
 
     A host that is not loopback is a problem anywhere, Setup included: no
-    measurement target, and no setup, names a remote host. A known
-    network-reaching command (a registry install, a fetch) is a problem outside
-    the Setup section only.
+    measurement target, and no setup, names a remote host. Outside the Setup
+    section a command that is not on the measurement allowlist is a problem.
     """
     problems = [f"{h!r} in: {c}" for c, h in non_local_hosts(markdown)]
     for command in commands_of(split_setup(markdown)[1]):
-        problems += [f"{n} in: {command}" for n in network_commands(command)]
+        problems += measurement_refusals(command)
     return problems
 
 

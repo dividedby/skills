@@ -33,9 +33,15 @@ Two kinds of check, one catalog:
   latency, which is why every number is lab. The one use of the network is Setup:
   installing the tools and dependencies, declared and kept apart from the
   measured commands. `checks.py hosts <file>` rejects a host that is not loopback
-  in any command of a Markdown file, and a network-reaching command (a registry
-  install or lookup, a fetch, a package-runner download) anywhere but Setup; a
-  record's `target` is held to the same host test.
+  in any command of a Markdown file. Outside Setup it also rejects every command
+  that is not on the measurement allowlist (`MEASUREMENT_ALLOWLIST` in
+  `checks.py`): a short list of local measurement invocations, each in one form.
+  A command, option, wrapper or environment variable that is not listed is
+  refused: move it to Setup or add it to the allowlist. A repo benchmark runs in
+  its offline form (`RUSTUP_AUTO_INSTALL=0 cargo bench --offline`,
+  `GOPROXY=off GONOPROXY=none go test -bench=. ./...`, `pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm start`),
+  with its dependencies fetched in Setup. A record's `target` is held to the same
+  host test.
 - **Define before you measure.** Before any tool runs, write down the five things
   in [the next section](#define-before-you-measure). A number with no workload,
   oracle, budget, environment and stated uncertainty is not a result.
@@ -245,7 +251,7 @@ dependencies from the lockfile.
 mkdir -p $B/perf/<build>
 git -C <repo> archive --output=$B/perf/<build>.tar <ref>
 tar -x -f $B/perf/<build>.tar -C $B/perf/<build>
-pnpm -C $B/perf/<build> install --frozen-lockfile
+pnpm -C "$B/perf/<build>" install --frozen-lockfile
 ```
 
 Use the repo's own package manager for the install. **A setup step that fails**
@@ -263,7 +269,7 @@ The web adapter uses the repo-audit Chromium probe (`probe.js`, method in
 Both run from the tools folder made in Setup, never in the repo, with the repo's
 app started on throwaway data on a port its docs do not reserve and stopped when
 the run ends. Every invocation of an installed tool names that folder
-(`pnpm -C $B/perf-tools exec ...`), since the tools are not in the repo's copy.
+(`pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false pnpm -C $B/perf-tools exec ...`), since the tools are not in the repo's copy.
 
 **Finding the probe.** This skill does not bundle it, and a standalone install of
 it has no sibling folders, so never build its path from this skill's folder. Use,
@@ -297,7 +303,9 @@ being measured. `CHROME_PATH` is the full Chromium Playwright installed in Setup
 not its headless shell.
 
 ```sh
-env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" timeout 180 \
+env -i PATH="$PATH" HOME="$B/home" CHROME_PATH="<chromium binary>" \
+  pnpm_config_pm_on_fail=ignore pnpm_config_verify_deps_before_run=false \
+  timeout 180 \
   pnpm -C $B/perf-tools exec lighthouse http://127.0.0.1:<port>/ \
   --only-categories=performance --output=json \
   --output-path=$B/perf/<build>-<n>.json --chrome-flags="--headless=new" --quiet
