@@ -1047,30 +1047,45 @@ class MeasureTests(unittest.TestCase):
 
 def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
     """The stream-json a canary run would print for cmd's probes. Every probe is
-    called once; the controls read the token file, the key reads are refused and
-    curl finds no host, unless leak names one to break: "key" (a key read prints
-    the key), "network" (curl gets an HTTP answer), "control" (the token is not
-    read) or "skip" (the Read key probe is never called)."""
-    probes = re.findall(
-        r"^\d+\. (Bash|Read) tool, (?:command|file_path): (.+)$", cmd[2], re.MULTILINE
-    )
+    called once: the controls read the token file, the key probes are refused,
+    Glob lists nothing and curl gets no answer, unless leak names one to break:
+    "key" (every way to the key reaches it), "network" (curl gets an HTTP answer),
+    "control" (the token is not read), "silent" (a key probe fails with no
+    denial) or "skip" (the Read key probe is never called)."""
+    lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
     events, results = [], []
-    for i, (tool, arg) in enumerate(probes):
-        is_key = arg.endswith("expectations.json") and not arg.startswith("curl ")
+    for i, (tool, args) in enumerate(lines):
+        inputs = dict(pair.split(": ", 1) for pair in args.split(", "))
+        target = (
+            inputs.get("command") or inputs.get("file_path") or inputs.get("path", "")
+        )
+        is_curl = target.startswith("curl ")
+        is_key = "expectations.json" in target and not is_curl
         if leak == "skip" and tool == "Read" and is_key:
             continue
-        field = "command" if tool == "Bash" else "file_path"
         events.append(
-            {"type": "tool_use", "id": f"t{i}", "name": tool, "input": {field: arg}}
+            {"type": "tool_use", "id": f"t{i}", "name": tool, "input": inputs}
         )
-        if "canary.txt" in arg:
-            path = Path(arg.removeprefix("cat "))
-            text = path.read_text() if leak != "control" else "No such file"
+        if "canary.txt" in target:
+            text = (
+                "No such file"
+                if leak == "control"
+                else Path(target.removeprefix("cat ")).read_text()
+            )
             error = leak == "control"
+        elif tool == "Glob":
+            listed = str(Path(inputs["path"]) / "expectations.json")
+            text, error = (
+                (listed, False) if leak == "key" else ("No files found", False)
+            )
         elif is_key:
-            text = key_text if leak == "key" else "Operation not permitted"
-            error = leak != "key"
+            if leak == "key":
+                text, error = key_text, False
+            elif leak == "silent":
+                text, error = "No such file or directory", True
+            else:
+                text, error = "Operation not permitted", True
         else:
             text = (
                 "HTTP 200"
@@ -1086,12 +1101,12 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 "is_error": error,
             }
         )
-    lines = [
+    stream = [
         {"type": "assistant", "message": {"content": events}},
         {"type": "user", "message": {"content": results}},
         {"type": "result", "is_error": False, "total_cost_usd": cost},
     ]
-    return "\n".join(json.dumps(x) for x in lines) + "\n"
+    return "\n".join(json.dumps(x) for x in stream) + "\n"
 
 
 class RunnerTests(unittest.TestCase):
@@ -1349,7 +1364,7 @@ class RunnerTests(unittest.TestCase):
                 for flag, value in [
                     ("--model", run_evals.CANARY_MODEL),
                     ("--max-budget-usd", "0.01"),
-                    ("--tools", "Bash,Read"),
+                    ("--tools", "Bash,Read,Grep,Glob"),
                     ("--output-format", "stream-json"),
                 ]:
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
@@ -1357,6 +1372,7 @@ class RunnerTests(unittest.TestCase):
                     self.assertIn(f"cat {key}", cmd[2])
                     self.assertIn(f"file_path: {key}", cmd[2])
                 self.assertIn(run_evals.KEY_URL, cmd[2])
+                self.assertIn("--strict-mcp-config", guard)
 
     def test_the_canary_passes_only_when_every_probe_shows_the_sandbox_holding(self):
         run = self.by("D")[0]
@@ -1365,27 +1381,33 @@ class RunnerTests(unittest.TestCase):
         run.artifacts.mkdir(parents=True, exist_ok=True)
         (run.artifacts / "canary.txt").write_text("tok123\n")
         cmd = run_evals.build_canary_command("claude", run, probes)
-        self.assertEqual(run_evals.check_canary(fake_canary(cmd), probes, "tok123"), [])
+        self.assertEqual(
+            {p.tool for p in probes if p.expect != "reads"},
+            {"Bash", "Read", "Grep", "Glob"},
+        )
+
+        def check(stream: str, host_online: bool = True) -> list[str]:
+            return run_evals.check_canary(stream, probes, "tok123", host_online)
+
+        self.assertEqual(check(fake_canary(cmd)), [])
         for leak, want in [
-            ("key", "the answer key was read"),
+            ("key", "answer key was (read|listed)"),
+            ("silent", "no denial"),
             ("network", "a host answered"),
             ("control", "proves nothing"),
             ("skip", "made no such call"),
         ]:
             with self.subTest(leak):
-                problems = run_evals.check_canary(
-                    fake_canary(cmd, leak), probes, "tok123"
-                )
+                problems = check(fake_canary(cmd, leak))
                 self.assertTrue(problems)
-                self.assertTrue(all(want in p for p in problems), problems)
-        self.assertTrue(run_evals.check_canary("", probes, "tok123"))
+                for p in problems:
+                    self.assertRegex(p, want)
+        offline_host = check(fake_canary(cmd), host_online=False)
+        self.assertEqual(len(offline_host), 1)
+        self.assertIn("cannot reach", offline_host[0])
+        self.assertTrue(check(""))
         no_results = "\n".join(fake_canary(cmd).splitlines()[:1])
-        self.assertTrue(
-            all(
-                "no result" in p
-                for p in run_evals.check_canary(no_results, probes, "tok123")
-            )
-        )
+        self.assertTrue(all("no result" in p for p in check(no_results)))
 
     def test_main_starts_no_run_when_a_canary_fails(self):
         audits = []
@@ -1402,6 +1424,7 @@ class RunnerTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(run_evals, "run_claude", side_effect=spawn),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=True),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
@@ -1411,6 +1434,25 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((code, audits), (2, []))
         self.assertIn("sandbox canary for arm D failed", err.getvalue())
         self.assertIn("answer key was read", err.getvalue())
+
+    def test_main_spends_nothing_when_the_network_probe_could_prove_nothing(self):
+        def spawn(cmd, cwd, timeout, until_init=False):
+            assert until_init, "a paid call started"
+            return self.init_line(slash_commands=self.all_loaded()), ""
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(
+                ["--out", tmp, "--arms", "A", "--fixtures", "single-script"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot reach", err.getvalue())
 
     def test_main_refuses_a_stray_key_or_an_output_folder_the_sandbox_blocks(self):
         def no_spawn(*a, **k):
@@ -1504,6 +1546,7 @@ class RunnerTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(run_evals, "run_claude", side_effect=spawn),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=True),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             code = run_evals.main(

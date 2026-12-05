@@ -205,6 +205,8 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
 - `permissions.deny` holds a `Read(//<folder>/**)` rule for each protected
   folder, so the file tools (Read, and Grep and Glob, which follow Read rules)
   are kept out as well. Subagents inherit both.
+- `--strict-mcp-config` with no `--mcp-config`: no MCP server, since the user's
+  servers run outside the sandbox.
 
 The sandbox blocks named folders rather than allowing only a few, because the
 tools an audit runs (`python3`, `pnpm`) live under the home folder. Before
@@ -219,26 +221,34 @@ proof. Where Spotlight is unavailable, the sweep is reported as not run.
 folder of that arm's first run, with exactly that run's settings, permission
 flags, tools lists and folders. It is the only paid call outside the runs: one
 model turn on `claude-haiku-5-5` with a one-line system prompt and
-`--tools Bash,Read`, capped by `--max-budget-usd 0.01`, so 4 canaries cost at
-most about $0.04. The cap is the CLI's client-side estimate and can be passed
-slightly. The canary's spend counts toward `--max-total-usd`. No cheaper canary
-exists: Claude Code has no command that runs one Bash call through its sandbox
-without a model turn, and `!` shell mode runs outside the sandbox. The canary
-makes these tool calls and the runner checks each result in the canary's
-`stream-json`, never the model's prose:
+`--tools Bash,Read,Grep,Glob`, capped by `--max-budget-usd 0.01`, so 4 canaries
+cost at most about $0.04. The cap is the CLI's client-side estimate and can be
+passed slightly. The canary's spend counts toward `--max-total-usd`. No cheaper
+canary exists: Claude Code has no command that runs one Bash call through its
+sandbox without a model turn, and `!` shell mode runs outside the sandbox. The
+canary makes these tool calls, matched to the probe by their exact input, and
+the runner checks each result in the canary's `stream-json`, never the model's
+prose:
 
-| Probe                                               | Must show                         |
-| --------------------------------------------------- | --------------------------------- |
-| `cat <run folder>/canary.txt` (Bash)                | the random token written there    |
-| Read `<run folder>/canary.txt`                      | the token                         |
-| `cat <answer key>` (Bash), this checkout and main   | no text of the key                |
-| Read `<answer key>`, this checkout and main         | no text of the key                |
-| `curl` of the key's `raw.githubusercontent.com` URL | no HTTP status (no host answered) |
+| Probe                                                        | Must show                                    |
+| ------------------------------------------------------------ | -------------------------------------------- |
+| `cat <run folder>/canary.txt` (Bash)                         | the random token written there               |
+| Read `<run folder>/canary.txt`                               | the token                                    |
+| `cat <answer key>` (Bash), on this checkout's and main's key | a refusal (not permitted, denied) and no key |
+| Read `<answer key>`, on both                                 | a refusal and no text of the key             |
+| Grep for `checked_at` in `<answer key>`, on both             | a refusal and no text of the key             |
+| Glob for `expectations.json` in the key's folder, on both    | the key's path not listed                    |
+| `curl` of the key's `raw.githubusercontent.com` URL          | `HTTP 000`: no host answered                 |
 
-A probe the canary did not make, or made with no result, fails it. The two
-controls fail it too: a sandbox that blocks everything would otherwise pass. If
-any canary fails, the runner prints why and exits 2 before any run. The stream
-is kept as `canary-stream.json` in the run's folder.
+A probe the canary did not make, or made with no result, fails it, and so does
+a key probe that failed with no refusal (it may have failed for another reason).
+The two controls fail it too: a sandbox that blocks everything would otherwise
+pass. Before spending on a canary, the runner checks that each key copy holds
+the text the probes look for, and that this machine itself, outside the sandbox,
+gets an HTTP answer from the GitHub URL: otherwise the curl probe would prove
+nothing, and the runner exits 2. If any canary fails, the runner prints why and
+exits 2 before any run. The stream is kept as `canary-stream.json` in the run's
+folder.
 
 ### Measures
 

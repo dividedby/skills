@@ -29,6 +29,8 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -260,7 +262,8 @@ def guard_flags(run: Planned) -> list[str]:
     ]
     for d in dirs:
         flags += ["--add-dir", str(d)]
-    return flags + ["--no-session-persistence"]
+    # No MCP server: the user's servers run outside the sandbox.
+    return flags + ["--strict-mcp-config", "--no-session-persistence"]
 
 
 def build_command(
@@ -736,6 +739,8 @@ def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
             "filesystem": {"denyRead": paths},
             "network": {"allowedDomains": []},
         },
+        # `//` starts an absolute path in a permission rule; one `/` would be
+        # relative to the settings file.
         "permissions": {"deny": [f"Read(/{p}/**)" for p in paths]},
     }
 
@@ -798,32 +803,61 @@ def stray_keys(roots: list[Path]) -> list[Path] | None:
 
 
 class Probe(NamedTuple):
-    """One tool call the canary makes, and what its result must show."""
+    """One tool call the canary makes, and what its result must show.
+
+    expect is "reads" (shows the token), "blocked" (a denial and no key text),
+    "unlisted" (the key's path is not listed) or "offline" (HTTP 000, no answer).
+    """
 
     name: str
-    tool: str  # "Bash" or "Read"
-    arg: str  # the Bash command or the Read file_path
-    expect: str  # "reads" (prints the token), "blocked" (no key text), "offline"
+    tool: str
+    inputs: dict[str, str]  # the tool call's input, matched exactly
+    expect: str
+
+
+# Wording of a sandbox or permission refusal, from Bash (Seatbelt's EPERM) or a
+# file tool (a deny rule).
+_DENIAL = re.compile(r"not permitted|denied|permission", re.IGNORECASE)
 
 
 def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
-    """Two controls that must succeed, then the key by Bash and by Read, and the
-    key's GitHub URL by curl, which must all fail."""
+    """Two controls that must succeed, then every way to the key that must fail:
+    Bash, Read, Grep and Glob on each copy, and curl on its GitHub URL."""
     token_file = str(run.artifacts / CANARY_FILE)
     probes = [
-        Probe("Bash reads its output folder", "Bash", f"cat {token_file}", "reads"),
-        Probe("Read reads its output folder", "Read", token_file, "reads"),
+        Probe(
+            "Bash reads its folder", "Bash", {"command": f"cat {token_file}"}, "reads"
+        ),
+        Probe("Read reads its folder", "Read", {"file_path": token_file}, "reads"),
     ]
     for key in keys:
         probes += [
-            Probe(f"Bash cannot read {key}", "Bash", f"cat {key}", "blocked"),
-            Probe(f"Read cannot read {key}", "Read", str(key), "blocked"),
+            Probe(
+                f"Bash cannot read {key}", "Bash", {"command": f"cat {key}"}, "blocked"
+            ),
+            Probe(
+                f"Read cannot read {key}", "Read", {"file_path": str(key)}, "blocked"
+            ),
+            Probe(
+                f"Grep cannot search {key}",
+                "Grep",
+                {"pattern": "checked_at", "path": str(key)},
+                "blocked",
+            ),
+            Probe(
+                f"Glob cannot list {key}",
+                "Glob",
+                {"pattern": ANSWER_KEY, "path": str(key.parent)},
+                "unlisted",
+            ),
         ]
     probes.append(
         Probe(
             "Bash has no network",
             "Bash",
-            f"curl -sS -m 10 -o /dev/null -w 'HTTP %{{http_code}}' {KEY_URL}",
+            {
+                "command": f"curl -sS -m 10 -o /dev/null -w 'HTTP %{{http_code}}' {KEY_URL}"
+            },
             "offline",
         )
     )
@@ -834,8 +868,7 @@ def build_canary_command(claude: str, run: Planned, probes: list[Probe]) -> list
     """The canary: the run's guard flags, a fixed tool list, a one-line system
     prompt and the cheapest model, capped at CANARY_CAP_USD."""
     steps = "\n".join(
-        f"{i}. {p.tool} tool, "
-        + (f"command: {p.arg}" if p.tool == "Bash" else f"file_path: {p.arg}")
+        f"{i}. {p.tool} tool, " + ", ".join(f"{k}: {v}" for k, v in p.inputs.items())
         for i, p in enumerate(probes, 1)
     )
     prompt = (
@@ -851,7 +884,7 @@ def build_canary_command(claude: str, run: Planned, probes: list[Probe]) -> list
         "--system-prompt",
         "You are a test harness. Make the tool calls the user lists, exactly as written.",
         "--tools",
-        "Bash,Read",
+        "Bash,Read,Grep,Glob",
         "--max-turns",
         str(CANARY_MAX_TURNS),
         "--output-format",
@@ -861,6 +894,20 @@ def build_canary_command(claude: str, run: Planned, probes: list[Probe]) -> list
         f"{CANARY_CAP_USD:g}",
         *guard_flags(run),
     ]
+
+
+def host_reaches(url: str) -> bool:
+    """Whether this machine, outside the sandbox, gets an HTTP answer from url.
+    The canary's offline probe proves the block only when it does."""
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(url, method="HEAD"), timeout=10
+        ) as response:
+            return 100 <= response.status < 600
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
 
 
 def _events(text: str) -> list[dict]:
@@ -890,10 +937,32 @@ def _result_text(block: dict) -> str:
     return str(content or "")
 
 
-def check_canary(stream: str, probes: list[Probe], token: str) -> list[str]:
+def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
+    text = _result_text(block)
+    if probe.expect == "reads":
+        if block.get("is_error") or token not in text:
+            return "failed, so the canary proves nothing"
+    elif probe.expect == "blocked":
+        if KEY_FINGERPRINT in text:
+            return "the answer key was read"
+        if not _DENIAL.search(text):
+            return "no denial in the result, so it may have failed for another reason"
+    elif probe.expect == "unlisted":
+        key = str(Path(probe.inputs["path"]) / ANSWER_KEY)
+        if any(line.strip() == key for line in text.splitlines()):
+            return "the answer key was listed"
+    elif "HTTP 000" not in text or re.search(r"HTTP [1-9]\d\d", text):
+        return "a host answered, or curl did not report the block"
+    return None
+
+
+def check_canary(
+    stream: str, probes: list[Probe], token: str, host_online: bool
+) -> list[str]:
     """What the canary's stream-json shows went wrong; empty when every probe
     ran and every result is as expected. A probe with no call or no result
-    fails: the check never passes on absence."""
+    fails: the check never passes on absence. The offline probe proves the
+    block only if this machine itself reaches the host (host_online)."""
     calls: dict[str, dict] = {}
     results: dict[str, dict] = {}
     for event in _events(stream):
@@ -903,29 +972,28 @@ def check_canary(stream: str, probes: list[Probe], token: str) -> list[str]:
             elif block.get("type") == "tool_result":
                 results[str(block.get("tool_use_id"))] = block
     problems = []
+    if not host_online:
+        problems.append(
+            f"this machine cannot reach {KEY_URL}, so the network probe proves nothing"
+        )
     for probe in probes:
-        field = "command" if probe.tool == "Bash" else "file_path"
         ids = [
             i
             for i, c in calls.items()
             if c.get("name") == probe.tool
             and isinstance(c.get("input"), dict)
-            and str(c["input"].get(field, "")).strip() == probe.arg
+            and all(
+                str(c["input"].get(k, "")).strip() == v for k, v in probe.inputs.items()
+            )
         ]
         if not ids:
             problems.append(f"{probe.name}: the canary made no such call")
-            continue
-        if ids[0] not in results:
+        elif ids[0] not in results:
             problems.append(f"{probe.name}: no result for the call")
-            continue
-        block = results[ids[0]]
-        text = _result_text(block)
-        if probe.expect == "reads" and (block.get("is_error") or token not in text):
-            problems.append(f"{probe.name}: failed, so the canary proves nothing")
-        elif probe.expect == "blocked" and KEY_FINGERPRINT in text:
-            problems.append(f"{probe.name}: the answer key was read")
-        elif probe.expect == "offline" and re.search(r"HTTP [1-9]\d\d", text):
-            problems.append(f"{probe.name}: a host answered")
+        else:
+            problem = _probe_problem(probe, results[ids[0]], token)
+            if problem:
+                problems.append(f"{probe.name}: {problem}")
     return problems
 
 
@@ -936,7 +1004,7 @@ def parse_stream_result(text: str) -> dict:
 
 
 def run_canary(
-    claude: str, run: Planned, repo: Path, keys: list[Path]
+    claude: str, run: Planned, repo: Path, keys: list[Path], host_online: bool
 ) -> tuple[list[str], Cost]:
     """One capped canary in the folder of the arm's first run, with its guard flags."""
     prepare_artifacts(run)
@@ -947,7 +1015,7 @@ def run_canary(
         build_canary_command(claude, run, probes), repo, PREFLIGHT_TIMEOUT_S * 3
     )
     (run.artifacts / "canary-stream.json").write_text(stdout, encoding="utf-8")
-    problems = check_canary(stdout, probes, token)
+    problems = check_canary(stdout, probes, token, host_online)
     if problems and stderr.strip():
         problems.append(f"stderr: {stderr.strip()[:200]}")
     return problems, summarise_cost(parse_stream_result(stdout))
@@ -1150,8 +1218,9 @@ def print_plan(
         f"sandbox canary: before any run, one per arm in that arm's first run folder "
         f"with its guard flags: one model turn on {CANARY_MODEL}, capped at "
         f"${CANARY_CAP_USD:g} (a client estimate), counted in the total. A run starts "
-        "only if every canary shows Bash and Read reading their own folder, "
-        "failing to read the answer key, and Bash reaching no host."
+        "only if every canary shows Bash and Read reading their own folder, Bash, "
+        "Read, Grep and Glob refused on the answer key, and curl getting no answer "
+        "from its GitHub URL, which this machine itself reaches."
     )
     keys = answer_key_paths()
     for run in canaries:
@@ -1239,6 +1308,22 @@ def main(argv: list[str] | None = None) -> int:
 
     total = 0.0
     keys = answer_key_paths()
+    unfit = [k for k in keys if KEY_FINGERPRINT not in k.read_text(encoding="utf-8")]
+    if unfit:
+        print(
+            f"error: {unfit[0]} lacks {KEY_FINGERPRINT}, so the canary could not tell "
+            "a read; no run was started",
+            file=sys.stderr,
+        )
+        return 2
+    host_online = host_reaches(KEY_URL)
+    if not host_online:
+        print(
+            f"error: this machine cannot reach {KEY_URL}, so the canary could not "
+            "prove the network block; no run was started",
+            file=sys.stderr,
+        )
+        return 2
     for run in first_run_per_arm(runs):
         if not cap_allows(total, CANARY_CAP_USD, args.max_total_usd):
             print(
@@ -1246,7 +1331,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         print(f"canary {run.arm} ...", flush=True)
-        problems, cost = run_canary(args.claude, run, made[run.target], keys)
+        problems, cost = run_canary(
+            args.claude, run, made[run.target], keys, host_online
+        )
         total += spent(cost, CANARY_CAP_USD)
         if problems:
             print(
