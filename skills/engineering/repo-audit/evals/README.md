@@ -210,7 +210,7 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   `stat` of its own output. Every run and canary therefore gets a fresh
   `CLAUDE_CODE_TMPDIR` of its own, `re-<random>` under the resolved `/tmp`
   (`/private/tmp` on macOS), checked to be outside every protected folder and
-  removed after the spawn. Each folder holds the runner's pid in `.runner-pid`. Before the first spawn the runner removes any such folder of this user's whose runner is dead, or, with no readable pid, that is older than the longest spawn's timeout plus ten minutes, so a second runner never removes a live one's folders. One run cannot read another's
+  removed after the spawn. Each folder holds the runner's pid in `.runner-pid`. Before the first spawn the runner removes any such folder of this user's whose runner is dead, or, with no usable pid (missing, not a number, or naming no single process), that is older than the longest spawn's timeout plus ten minutes, so a second runner never removes a live one's folders. One run cannot read another's
   temp files. The base must stay short: if
   `<base>/claude-<uid>` is longer than 44 bytes, Claude Code falls back to
   `/tmp/claude-<uid>`, so the runner refuses a longer base. Every deny rule

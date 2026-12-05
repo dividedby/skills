@@ -709,24 +709,33 @@ def child_tmp() -> Path:
     return tmp
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_alive(pid: int) -> bool | None:
+    """Whether the process runs; None when pid cannot name one."""
+    if pid <= 0:  # 0 and negatives signal process groups, not one process
+        return None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:  # exists, under another user
         return True
+    except (OverflowError, ValueError):
+        return None
     return True
 
 
 def _left_by_killed_run(path: Path, mtime: float, max_age_s: float) -> bool:
-    """True when the folder's runner is dead, or, with no readable pid, when
+    """True when the folder's runner is dead, or, with no usable pid, when
     the folder is older than any spawn could run."""
     try:
         pid = int((path / CHILD_TMP_OWNER).read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
+        alive = None
+    else:
+        alive = _pid_alive(pid)
+    if alive is None:
         return time.time() - mtime > max_age_s
-    return pid > 0 and not _pid_alive(pid)
+    return not alive
 
 
 def sweep_child_tmps(max_age_s: float, base: Path | None = None) -> list[Path]:

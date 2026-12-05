@@ -1640,6 +1640,14 @@ class RunnerTests(unittest.TestCase):
             folder("re-newbare1")
             old_junk = folder("re-oldjunk1", "not-a-pid", aged=True)
             folder("re-newjunk1", "not-a-pid")
+            # Pids that name no single process: kept while young, swept when
+            # old, and never an error.
+            bad_pids = {"huge": "99999999999", "zero": "0", "negv": "-5"}
+            old_bad = [
+                folder(f"re-old{tag}1", pid, aged=True) for tag, pid in bad_pids.items()
+            ]
+            for tag, pid in bad_pids.items():
+                folder(f"re-new{tag}1", pid)
             other = root / "elsewhere"
             other.mkdir()
             (root / "re-linkto99").symlink_to(other)
@@ -1650,7 +1658,7 @@ class RunnerTests(unittest.TestCase):
             with mock.patch.object(run_evals.os, "getuid", return_value=mine + 1):
                 self.assertEqual(run_evals.sweep_child_tmps(max_age, root), [])
             removed = run_evals.sweep_child_tmps(max_age, root)
-            self.assertEqual(removed, sorted([dead_pid, old_bare, old_junk]))
+            self.assertEqual(removed, sorted([dead_pid, old_bare, old_junk, *old_bad]))
             self.assertEqual(
                 sorted(p.name for p in root.iterdir()),
                 [
@@ -1659,7 +1667,10 @@ class RunnerTests(unittest.TestCase):
                     "re-linkto99",
                     "re-livepid1",
                     "re-newbare1",
+                    "re-newhuge1",
                     "re-newjunk1",
+                    "re-newnegv1",
+                    "re-newzero1",
                     "re-short",
                     "re-toolong123",
                 ],
