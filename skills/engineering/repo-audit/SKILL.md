@@ -300,9 +300,10 @@ say each module runs:
   `rules.md` is harvested from agent files, coding standards, accepted ADRs and
   `VERIFY` markers only.
 - **Unselected, skipped and unavailable domains.** Each area a domain that did not
-  run owns reads "Not assessed" with the reason: "Not selected", "Depth: quick
-  run, `<domain>` not launched", "module unavailable" or the playbook's own (the
-  UI-less `ux`). An area whose Applies-when fact fails stays Not applicable: the
+  run owns reads "Not assessed" with the reason: "Not selected", "module
+  unavailable" or the playbook's own (the UI-less `ux`). Depth launches every
+  selected domain; the one depth skip is research gated in by `--all` at `quick`,
+  "Depth: quick run, research module not launched". An area whose Applies-when fact fails stays Not applicable: the
   fact wins. The page and the closing message name these areas.
 
 **Budgets.** A worker's budget is the one its module's playbook states

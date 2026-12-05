@@ -41,10 +41,9 @@ fleet-standards check adds ([`fleet-standards.md`](../fleet-standards.md#2-pin-t
 Pin the repo facts). Write the profile as a table of `fact | value | source`. A part or
 package that matches no type, or a repo with none, follows the fallback in
 [`types.md`](../types.md). In a large monorepo with no `--scope`, ask once which packages to audit
-when the run can ask. With `--scope`, check that the path is relative, exists at
-the pinned commit and stays inside the repo (no `..`, no absolute path, no
-symlink out); otherwise stop before anything executes. Write the result in the
-profile.
+when the run can ask. With `--scope`, check the path as
+[Arguments](../SKILL.md#arguments) says, and stop before anything executes when
+it fails. Write the result in the profile.
 
 **Private literals.** A private string the repo's own rules name (an agent
 file's hard rule about a household ZIP, a town or a person's name) is listed in

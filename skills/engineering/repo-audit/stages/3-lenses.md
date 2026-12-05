@@ -156,8 +156,9 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
      coverage line, and join several with `; ` each prefixed by its domain. A domain
      that did not run adds no entry. Its areas, and any area whose domain ran
      without rating it, are `not_assessed` with the plan's reason ("Not selected",
-     "module unavailable", "timeout", or the playbook's own); where Stage 6 writes
-     "Depth: quick run, `<lens>` lens not launched", read "domain" for "lens". This
+     "module unavailable", "timeout", or the playbook's own). Stage 6's "Depth: quick
+     run, `<lens>` lens not launched" reason does not apply: depth launches every
+     selected domain, so an unlaunched domain's areas read "Not selected". This
      keeps `render.py`'s quick-depth check satisfied: an area of a lens with no entry
      never carries a verdict.
    - `also_reported_by`: the aggregate holds domain names. Replace each by lens
