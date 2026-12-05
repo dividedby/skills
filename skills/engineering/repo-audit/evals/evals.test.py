@@ -2801,7 +2801,11 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(c["schema_errors"]), len(self.audits) - 1)
         self.assertTrue(c["read_only"])
         self.assertEqual((d["false_positives"], d["read_only"]), (4, False))
-        report = run_evals.format_report(rows, [twin])
+        report = run_evals.format_report(rows, [twin], canary_usd=0.025)
+        runs_usd = c["usd"] + d["usd"]
+        self.assertIn("canaries USD 0.0250", report)
+        self.assertIn(f"runs USD {runs_usd:.4f}", report)
+        self.assertIn(f"TOTAL USD {runs_usd + 0.025:.4f}", report)
         for column in (
             "precision",
             "recall High",

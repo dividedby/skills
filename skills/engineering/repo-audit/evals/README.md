@@ -405,7 +405,10 @@ prints one row per target and arm, and writes it to `summary.json`:
 8. **False positives on the clean twins:** every finding on a twin, and how many
    are Blocker or High.
 
-Cost in USD and each run's status sit beside them. A finding matches a plant
+Cost in USD and each run's status sit beside them. Below the table the report
+gives the canaries' spend, the runs' spend and their sum as `TOTAL USD`, the
+figure `--max-total-usd` caps; `summary.json` records `canary_usd` and
+`total_usd`. A finding matches a plant
 when its key's path or a file evidence path is one of the plant's `paths` and
 its check id, key check or claim matches the plant's `check` regex. The domain
 is not compared: arm A writes free-form domains, and the focused audits name a
