@@ -93,10 +93,7 @@ itself still ran the old lens roster, so the same checks lived in two places.
   `run-log.md:167,175` give "standard four-agent cap" as a market skip reason;
   `stages/6-publish.md:34,86,144` and `rubric.md:503` word quick-depth and
   coverage rules by lens; `rubric.md:515` defines "Not selected" for packages only,
-  and it now also covers unselected domains; `research-audit/playbook.md:196-203`
-  still says the cap is hard and research is skipped for it. That playbook leaves
-  the limit to the orchestrator, so this ADR's queue rule governs.
+  and it now also covers unselected domains;
   `shared/audit/migration-matrix.md`'s `go-public` row cites `SKILL.md:207-209`
   for the quick-depth skip, a line this change moved. Aligning these files is a
   follow-up.
-- **ADR banners.** ADRs 0042 and 0049 carry no "amended by 0052" note yet.

@@ -998,28 +998,32 @@ class PlaybookDocTests(unittest.TestCase):
         for feed in checks.FEEDS:
             self.assertIn(f"`{feed}`:", text)
 
-    def test_the_depth_and_agent_cap_limits_of_adr_0049_are_stated(self):
+    def test_the_depth_and_queue_rules_of_adr_0052_are_stated(self):
         text = self.flat()
         adr = " ".join(
             (
                 REPO_ROOT
                 / "docs"
                 / "adr"
-                / "0049-repo-audit-lens-roster-depth-levels-and-budgets.md"
+                / "0052-repo-audit-orchestrates-focused-audits.md"
             )
             .read_text()
             .split()
         )
-        self.assertIn("ADR 0049", text)
-        self.assertIn("At `quick` depth the market lens is not launched", text)
-        self.assertIn("At `standard` at most four lens agents launch", text)
-        self.assertIn("runs only when a slot is free", text)
-        self.assertIn('"standard four-agent cap"', text)
-        self.assertIn("The cap is hard: no prompt overrides it", text)
+        self.assertIn("ADR 0052", text)
+        self.assertIn("explicit `--research` runs the module at any depth", text)
+        self.assertIn("covers only research brought in by `--all`", text)
+        self.assertIn("At most four workers run at a time and the rest queue", text)
+        self.assertIn("never skipped for the limit", text)
+        # The old hard cap and its skip reason are gone.
+        self.assertNotIn("four-agent cap", text)
+        self.assertNotIn("The cap is hard", text)
         # The ADR says the same.
-        self.assertIn("At most four lens agents at `standard`", adr)
-        self.assertIn("`quick` launches the `code` and `architecture` lenses only", adr)
-        self.assertIn('skipped with the reason "standard four-agent cap"', adr)
+        self.assertIn(
+            "an explicit `--research` runs at any depth, `quick` included", adr
+        )
+        self.assertIn("At most four workers run at a time and the rest queue", adr)
+        self.assertIn("a selected module is never skipped for a limit", adr)
 
     def test_the_read_rules_are_stated(self):
         text = self.flat()
