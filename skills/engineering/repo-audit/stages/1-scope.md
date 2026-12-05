@@ -2,6 +2,12 @@ Shared rules (Execution boundary, run log, lenses, depth and budgets, failure co
 
 ## Stage 1 — Scope
 
+**Read the selection first.** The arguments were parsed by
+[`selector_parser.py`](../selector_parser.py) as [Arguments](../SKILL.md#arguments)
+says; a rejected token stopped the run before this stage. Record the parsed
+selection (domains, mode, research, depth, scope) in the run log's Run block and
+the profile. The selection is data: it is never run, expanded or corrected here.
+
 Pin the subject: repo path, branch, commit, remote (if any). Every agent brief
 names that commit and every agent confirms which one it read. Then take the
 read-only baseline for the [Execution boundary](../SKILL.md#execution-boundary): save
@@ -17,7 +23,7 @@ Profile the project at the pinned commit and branch: languages (any; each with
 tracked source beyond a stray script), type or types and the areas each needs
 ([`types.md`](../types.md)), size (lines per area after the exclusions, largest
 files), tier and exclusions with their line counts, the depth (`quick` or
-`standard`, read from the prompt as [Lenses, depth and
+`standard`, from `--depth` as [Lenses, depth and
 budgets](../SKILL.md#lenses-depth-and-budgets) sets), packages for a monorepo, natural
 language of the docs and UI text, test suite (test files or a test command) and
 its run time, build and release path, CI (any CI config file: a
@@ -34,8 +40,10 @@ the private literals the repo's own rules name, and the repo facts the
 fleet-standards check adds ([`fleet-standards.md`](../fleet-standards.md#2-pin-the-repo-facts)
 Pin the repo facts). Write the profile as a table of `fact | value | source`. A part or
 package that matches no type, or a repo with none, follows the fallback in
-[`types.md`](../types.md). In a large monorepo, ask once which packages to audit
-when the run can ask.
+[`types.md`](../types.md). In a large monorepo with no `--scope`, ask once which packages to audit
+when the run can ask. With `--scope`, check the path as
+[Arguments](../SKILL.md#arguments) says, and stop before anything executes when
+it fails. Write the result in the profile.
 
 **Private literals.** A private string the repo's own rules name (an agent
 file's hard rule about a household ZIP, a town or a person's name) is listed in
@@ -43,7 +51,7 @@ the profile by kind with its source file and line, never its value. The values g
 to `<scratchpad>/private-literals.txt`, one `kind<TAB>value` per line (no blank
 lines), so a count can be grouped by kind without reading a value. The file
 never goes in the publish folder, and every reader takes the value field only.
-A lens that reports a hard-coded private value (a Privacy finding such as an
+A worker that reports a hard-coded private value (a Privacy finding such as an
 app default) adds it to the file too.
 
 When the hard rule points at a real data file (a household list, a customer
@@ -90,17 +98,25 @@ execute repo code  | no (asked 21:03 CT, no answer by 21:05 CT) | the question
   Pin the repo facts); a
   prompt override trusts the repo for running its code only and never changes
   that.
-- **Untrusted: ask once.** Before anything in Stage 2 runs, the main session
-  asks the user one question: may this run execute the repo's code? It lists
-  what would run: tests, builds, the app or dev server, the repo's gate
-  commands, scanners that execute repo code, and a fresh-clone install. When the
-  user is driving the run, use one popup, batched with the monorepo package
-  question when that is also due, and say in it that a prompt line ("the repo's
-  code may run") answers it in advance and makes the repo trusted. Log the times
-  asked and answered.
+- **Untrusted: ask once.** Before anything in Stage 2 runs, and only when a selected
+  domain (or, in `plan-and-ask` mode, a domain the popup offers) has the cost
+  class "runs code" or "heavy", the main session asks the user one question: may
+  this run execute the repo's code? It lists what would run: tests, builds, the
+  app or dev server, the repo's gate commands, scanners that execute repo code,
+  and a fresh-clone install. When the user is driving the run, use one popup,
+  batched with the monorepo package question (when it fits) and, in `plan-and-ask` mode, with
+  the domain choice below, and say in it that a prompt line ("the repo's code may
+  run") answers it in advance and makes the repo trusted. `plan-only` mode does
+  not ask it. Log the times asked and answered. When it is not asked because only
+  `light` or `web` domains are selected, the answer is **No** and the profile says
+  "no (not asked: no selected domain runs repo code)": Stage 2's baseline then runs
+  only what does not execute the repo's code (static reads, and scanners that do not
+  execute it), each skipped gate gets the reason "Untrusted not run", and an
+  untrusted repo's code is never run on the strength of a question that was not
+  asked. A trusted repo runs the baseline as usual.
   - **Yes.** The code runs inside the [Execution boundary](../SKILL.md#execution-boundary),
     and every execution (gates and scanners that run repo code, tests, builds,
-    the app for screenshots, any lens that runs code, a fresh-clone install)
+    the app for screenshots, any worker that runs code, a fresh-clone install)
     runs from a scratch clone of the pinned commit, never the repo folder. The
     yes covers this run only: a resumed run in the same session keeps it, a new
     run asks again.
@@ -108,7 +124,7 @@ execute repo code  | no (asked 21:03 CT, no answer by 21:05 CT) | the question
     another session) does not ask: the answer is No. A question nobody answers is
     No. Nothing that executes the repo's code runs: its tests, builds, gate
     commands, app or dev server, screenshots that need it running, installs of
-    its dependencies and any lens benchmark. Static reading, and scanners that do
+    its dependencies and any worker benchmark. Static reading, and scanners that do
     not execute repo code, still run. Each skipped method gets the reason
     "Untrusted not run" ([`rubric.md`](../rubric.md)). An area whose applicable
     methods all needed execution is Not assessed with that reason; an area still
@@ -124,16 +140,57 @@ profile's facts: it applies, or it is Not assessed with a reason from that
 file's list. Record the decision and its fact per area. A type's
 usually-not-applicable list is a hint; the fact decides.
 
-Decide which lenses launch, from the Runs-when column of [Lenses, depth and
-budgets](../SKILL.md#lenses-depth-and-budgets) and the depth. State each lens and each skip
-with its reason, one line each, with the [`types.md`](../types.md) entries that
-apply and the brief bullets they add. A UI-less repo skips `design` (a library
-has none; [`rubric.md`](../rubric.md) defines a UI); a repo that fails the market
-test, or a `standard` run with four core lenses, skips `market`; a `quick` run
-skips `product`, `design` and `market`.
+**Write the plan.** Decide which domains run, from the parsed selection, the
+area decisions above, the depth and the Runs-when column of [Lenses, depth and
+budgets](../SKILL.md#lenses-depth-and-budgets). Write `<scratchpad>/plan.md`, one
+row per domain (the eight, then `research`): `domain | selected | applies |
+cost class | module | reason`. The rules for each cell:
 
-Read the user's prompt for a focus ("design only", "perf first") and weight the
-briefs toward it.
+- **Selected** is the parsed selection and nothing else. In `plan-and-ask` mode
+  every domain starts unselected; the popup below selects.
+- **Applies** is the decision for the domain's areas ([`rubric.md`](../rubric.md)
+  Applies-when facts, a UI-less repo skips `ux`); a selected domain that does not
+  apply is not launched and its areas keep the reason.
+- **Module** is whether `${CLAUDE_SKILL_DIR}/../<module>/playbook.md` exists. A
+  selected domain whose playbook is missing is "module unavailable": not launched,
+  Not assessed, and the run is `partial`.
+- **Research** runs for `--research`, or for `--all` when the repo is public and
+  passes the market test ([Lenses, depth and
+  budgets](../SKILL.md#lenses-depth-and-budgets)); it is never dropped for a
+  worker limit (workers queue instead), and an explicit `--research` runs at any depth; at `quick`, research gated in by `--all` is not launched. The
+  row states which rule decided, the visibility the test read and whether the
+  docs, release notes or listing name users other than the owner, with its source.
+- **Cost class** is `light`, `runs code`, `heavy` or `web` as that section defines
+  it, with what the domain would run in a few words from its playbook, and the
+  types.md entries that apply.
+
+Then act on the mode:
+
+- **`plan-only`:** show the plan, write the run log's State as `plan only`, and
+  stop. Nothing is asked, no domain runs and no page is written; the closing
+  message is the plan.
+- **`plan-and-ask`:** ask in **one popup** which domains to run. The popup tool
+  allows at most four questions of two to four options each, so build it this way.
+  List the options: one per domain that applies and has a module, then research
+  (labelled `web`, with the market test's result; picking it is an explicit
+  `--research`). Order them by cost class (`light`, `runs code`, `heavy`, `web`),
+  then roster order. Split the list into the fewest multi-select questions of at
+  most four options each, sized as evenly as the count allows and never one option
+  alone (nine options are three questions of three), each option naming its cost
+  class and what it would run, none preselected. With a single option, add the
+  option "Run nothing". Selecting nothing in every question means none. Then add the
+  execute question (yes or no) when due, as above. That is at most four questions.
+  The domain questions and the execute question are always in this one popup; the
+  domain choice is never split or asked twice. The monorepo package question is a
+  different decision (scope, not domains): it joins when the total stays within
+  four questions; otherwise it alone is asked first, before the plan is written,
+  because the packages decide which areas apply. The answers
+  become the selection and the run continues as `run`. "None", no answer, or a run
+  that cannot ask ends as `plan-only` does, State `plan only (no answer)`; it never
+  starts a domain unasked.
+- **`run`:** continue with the selected domains that apply.
+
+The plan is the one place the selection is decided; no later stage re-decides it.
 
 **Read the previous run, when the prompt gives its page link.** Read its
 `findings.json` now (the Artifact `files` map or the link) and check it as Stage
@@ -160,7 +217,7 @@ release cadence      | monthly        | unverified
 ```
 
 **Harvest the repo's own rules.** The strongest spec for a repo is the one it
-wrote itself, so the lenses hold it to that before generic practice. Write
+wrote itself, so the workers hold it to that before generic practice. Write
 `rules.md` to the scratchpad, one row per rule: `id | text | source file:line |
 area | check`. The area is the [`rubric.md`](../rubric.md) area id the rule
 governs (a UI doc's copy rule is `content-branding`, an infra repo's provider
@@ -205,8 +262,8 @@ with that area's reason.
 At `quick`, harvest only agent files, coding standards, accepted ADRs and `VERIFY`
 markers. At `standard`, when the harvest sources (the rule and claim documents
 above) run past about 60 KB (`wc -c`; provisional), the main session may hand
-`rules.md` to one `general-purpose` sonnet helper that runs before the lenses.
-The helper is not a lens: it is not one of the four, not in `lens_coverage`, has
+`rules.md` to one `general-purpose` sonnet helper that runs before the workers.
+The helper is not a domain worker: not counted toward the four concurrent workers, not in `lens_coverage`, has
 its own row in the run log's Agents table (`rules-harvest (helper)`) and its own
 budget row, and its tokens count in the agent total. The main session still
 checks that every row has a source `file:line`. No rules-harvest helper at `quick`.
@@ -216,6 +273,7 @@ per fact (types, tier, exclusions and package list included), the ownership test
 and trust are recorded, the execute question is answered when it is due (before
 Stage 2), every area is
 marked applicable or Not assessed with its reason, `rules.md` is written with a
-source `file:line` on every row, the lens lineup is stated with reasons, and the
+source `file:line` on every row, the plan is written with a reason per domain (a rejected selector never gets this
+far), the mode is acted on (`plan-only`, or the one popup answered), and the
 read-only baseline (status snapshot, path list, nested worktrees and marker)
 is saved.

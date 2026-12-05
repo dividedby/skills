@@ -1,25 +1,35 @@
 ---
 name: repo-audit
 description: >
-  User-invoked, read-only audit of a repo's code, design, repo hygiene and docs, fleet standards, and market — parallel lens agents, every high finding verified at its source, published as one private report page with screenshots, mockups (only when a design finding is High or worse) and a Now/Next/Later plan.
+  User-invoked, read-only orchestrator for the focused audits: it profiles a repo once, runs only the domains you select (hygiene, infra, security, ux, perf, data, arch, tests, and the opt-in research module) as parallel workers that each follow their module's playbook, checks every high finding at its source, and publishes one private report page with a Now/Next/Later plan; with no arguments it shows the domains that apply, each with a cost class, and asks which to run.
 disable-model-invocation: true
 ---
 
 # Repo Audit
 
 A **read-only** review a maintainer can start and walk away from (overnight is
-the intended use). It looks at a repo through a roster of five lenses, at most
-four launched at `standard` depth — code, architecture and security, product and
-docs, design, and the outside world (market) — checks
-the repo against the fleet-wide repo standards, checks every claim that matters
-against the source, and ends in **one report page**:
-a readiness scorecard with a verdict per area, a phased plan, evidenced findings,
-screenshots, mockups when a design finding is High or worse, and an honest list of what was and was not verified. The
-areas, severity scale and verdict rules are in [`rubric.md`](./rubric.md).
+the intended use). It is the orchestrator of the focused audits: it profiles the
+repo once, pins one commit, runs only the domains asked for, each as a worker that
+follows its module's playbook under one shared contract, checks every claim that
+matters against the source, and ends in **one report page**: a scorecard with a
+verdict per area, a phased plan, evidenced findings, screenshots, mockups when a
+UX finding is High or worse, and an honest list of what was and was not verified.
+It owns no domain checklist: what each domain checks is in its module's
+`playbook.md`. The areas, severity scale and verdict rules are in
+[`rubric.md`](./rubric.md).
 
 Defers:
 
-- Agent tool (lens agents run in parallel); the Artifact tool to publish the page.
+- The module playbooks, one per domain, read as sibling folders of this skill
+  (`${CLAUDE_SKILL_DIR}/../<module>/playbook.md`, listed under [Lenses, depth and
+  budgets](#lenses-depth-and-budgets)). Each module's own `shared/` folder holds
+  the findings contract (schema version 2, check statuses and run states, the
+  scrub) its worker writes to.
+- Agent tool (domain workers run in parallel); the Artifact tool to publish the page.
+- [`selector_parser.py`](./selector_parser.py), a supporting script (not a skill):
+  parses the arguments. Python standard library only.
+- [`aggregate.py`](./aggregate.py), a supporting script (not a skill): combines
+  the workers' results into one run record. Python standard library only.
 - Playwright in a scratch install ([`probe.md`](./probe.md), a supporting file,
   not a skill) for web-app capture and the UI probe; the project's own run
   tooling for other types; the built-in browser pane, opened on a short-lived
@@ -40,14 +50,14 @@ Defers:
 
 ## When to use
 
-- You want a full, evidenced picture of a repo: what is slow, what is fragile,
-  what looks unfinished, what the docs lack, and where it stands against others.
-- You want a design bar check ("does this look first-class?") with counts,
-  task walkthroughs and, for serious findings, concrete mockups, not adjectives.
+- You want a full, evidenced picture of a repo, or of the domains you pick:
+  what is slow, what is fragile, what looks unfinished, what the docs lack.
+- You want one report across several domains with duplicates merged and every
+  serious finding re-checked, not several separate reports.
 - You want a plan to pick from, not tickets filed for you.
 - Only a typed `/repo-audit` starts a run. The frontmatter's
   `disable-model-invocation: true` stops a model, or a session another session
-  started, from invoking it, because a run costs about 0.5 to 1M tokens. To
+  started, from invoking it, because a run costs up to about 1M tokens. To
   delegate a run, start the side session with the brief and have the maintainer
   type `/repo-audit` in it.
 
@@ -55,7 +65,59 @@ Defers:
 
 - Reviewing one branch or PR: use `/code-review`.
 - One design decision: use `/council`.
+- One domain on its own: use that domain's own command where it has one (for
+  example `/security-audit`); it runs the same playbook.
 - You want issues filed now: run this, then `/to-tickets` on the plan.
+
+## Arguments
+
+```text
+/repo-audit [domain ...] [--research] [--all] [--plan-only] [--depth quick|standard] [--scope <path>]
+```
+
+Domains: `hygiene`, `infra`, `security`, `ux`, `perf`, `data`, `arch`, `tests`.
+`uiux` means `ux` and `architecture` means `arch`. The grammar, the exact-match
+rules and every rejection are in the docstring of
+[`selector_parser.py`](./selector_parser.py), which is the one place the selector
+set lives.
+
+**Arguments are data.** They are parsed by that script and nowhere else: split the argument string on runs of whitespace and nothing
+else (Python `str.split()`: no quote, escape, glob, variable or `~` handling;
+an empty string is no tokens), so a quote stays part of its token and a path
+with a space cannot be given; write the tokens to a scratchpad JSON file with the file-write tool and read them in Python
+(`parse(tokens)`), never put one in a shell command line, never evaluate or
+expand one. An unknown token, a missing or invalid flag value, a repeated flag or
+`--all` with named domains is rejected with the valid tokens listed, **before
+anything executes**: no baseline, no `gh` call, no agent. Nothing is guessed or
+corrected.
+
+| Mode (from the parser) | When                                         | What the run does                                                                                                                |
+| ---------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `plan-and-ask`         | No domain, no `--all`, no `--research`       | Profiles, shows the domains that apply with a cost class for each, asks in **one popup** which to run, and runs only the answer. |
+| `plan-only`            | `--plan-only`, with or without domains       | Profiles and writes the plan, then stops: no question, no baseline beyond Stage 1's read-only snapshot, no worker, no page.      |
+| `run`                  | Any domain, `--all` or `--research` selected | Runs exactly the selected domains.                                                                                               |
+
+- **Explicit selectors run only those domains.** `infra security` never runs `ux`
+  or research. Every unselected domain is Not assessed with the reason "Not
+  selected", never given a verdict and never read.
+- **`--all`** selects every domain. It reproduces the coverage of the five-lens
+  audit: every area of the [rubric](./rubric.md) has an owning module (the
+  migration matrix, `shared/audit/migration-matrix.md` in the skills repo, is the
+  map, and the table below repeats its areas). It also selects the research
+  module, but only on a public repo that passes the market test below. It never
+  licenses repairs, issue filing, publishing outside Stage 6, or inspecting live
+  production.
+- **`--research`** selects the research module alone or beside domains; the
+  market test does not gate an explicit request.
+- **`--depth`** is `standard` unless it says `quick`; it is a profile row,
+  `depth`, passed to every worker.
+- **`--scope <path>`** limits the workers to one subtree and is passed to each.
+  Stage 1 checks that it is a relative path that exists in the pinned commit and
+  stays inside the repo (no `..`, no absolute path, no symlink out); otherwise
+  the run stops before executing anything. The profile and the baseline still
+  cover the whole repo.
+- **No argument starts nothing expensive.** The popup lists, for each applicable
+  domain, its cost class (below) and what it would run, and defaults to nothing.
 
 ## The read-only rule
 
@@ -75,7 +137,7 @@ everything else that is published.
 ## Execution boundary
 
 What the run may run, with what, and where it writes. Stage 2's baseline, the
-screenshot capture and every lens that runs the repo's code follow it; other
+screenshot capture and every worker that runs the repo's code follow it; other
 sections cite it rather than restate it.
 
 - **Scrubbed environment.** The repo's own code (its tests, gates, build,
@@ -103,7 +165,7 @@ sections cite it rather than restate it.
   read-only proof in the run log records each. The check is defined once, in
   [`baseline.md`](./baseline.md#keeping-the-repo-unchanged). It runs after each
   baseline gate or scan that runs the repo's code, one gate per check, and after
-  each lens command that runs it, so a breach names the command that caused it.
+  each worker command that runs it, so a breach names the command that caused it.
   Git worktrees nested in the repo are other sessions' checkouts: they are left
   out of the check and the proof names them. A directory whose mtime alone moved
   (same status, same paths, no newer file) is reported apart as `mtime only` and
@@ -120,7 +182,8 @@ and a cut-off run can resume as the resume rule below directs. Write each sectio
 event happens. Before Stage 1, if the scratchpad already holds `run-log.md`,
 apply the resume rule below.
 
-- **Run** (skill commit, subject commit, ownership test, trust, execute answer):
+- **Run** (skill commit, subject commit, ownership test, trust, execute answer,
+  and the parsed selection: domains, mode, research, depth, scope):
   at Stage 1, once the commit is pinned; the execute answer and its time are
   added when the question is answered, or when the run decides it cannot ask.
 - **Stages:** the start time when a stage begins, the end time when it ends,
@@ -135,7 +198,7 @@ apply the resume rule below.
 - **Read-only proof:** `git status` and `HEAD` at Stage 1 and again at Stage 6,
   with untracked and ignored files and the ignored files' mtimes checked, `HEAD`
   and the result at each check, one `after gate` row per baseline gate and per
-  lens command that runs repo code, a `probe` row per main-session probe run in
+  worker command that runs repo code, a `probe` row per main-session probe run in
   the repo folder, `mtime only`, `nested worktrees excluded` and `HEAD moved`
   rows when they occur, and any process started and stopped
   (Stage 6's preview server included).
@@ -147,120 +210,119 @@ apply the resume rule below.
 
 **Resume, same session only** (the scratchpad is per-session). Read `state`
 from the run log and restart at the first incomplete stage if the repo `HEAD`
-is unchanged, relaunching lenses still `running` and launching any with no row
-yet. The execute answer is read from the log's Run block, not asked again. The
+is unchanged, relaunching workers still `running` and launching any with no row
+yet. The execute answer is read from the log's Run block, not asked again, and so
+is the selection: a resumed run never asks which domains to run again. The
 instances are checked and restarted from the same data directories if they no
-longer answer (as background tasks, logged `process restarted`, per Stage 3). A lens cut off at `running (retry)` counts as its second failure. Lenses
+longer answer (as background tasks, logged `process restarted`, per Stage 3). A worker cut off at `running (retry)` counts as its second failure. Workers
 marked `done`, `partial` or `failed` keep their status and any retry already
 used. A changed `HEAD` starts a new run (a `HEAD` that moves while the run is
 live re-pins and restarts Stage 1, as Stage 1 says).
 
 ## Lenses, depth and budgets
 
-Five lenses, each launched with the Agent tool as `general-purpose`: it has
-Write, which every lens report file needs, and the named read-only agent types do
-not. This section is the one home for each lens's model, tools, areas and run
-condition; [`briefs.md`](./briefs.md) holds what each lens does. Every lens has
-Read, Grep, Glob, Bash and Write; the Tools column adds the web tools. A lens's
-short name (`code`, `architecture`, `product`, `design`, `market`) is the name in
-the run log, `lens_coverage` and the page.
+A worker is what [`run-log.md`](./run-log.md) and Stages 2, 4, 5 and 6 call a
+lens. Each is launched with the Agent tool as `general-purpose`: it has Write,
+which every report file needs, and the named read-only agent types do not. The
+orchestrator calls no module skill and preloads none (every module's `SKILL.md`
+carries `disable-model-invocation: true`, and the flag blocks both): it gives a
+worker its module's `playbook.md` and the shared contract to read, and the
+worker's output is the same whoever calls the module. A module folder missing
+beside this skill is Not assessed ("module unavailable"), never an error and
+never silently skipped.
 
-| Lens           | Agent type      | Model  | Owns (areas by name)                                                                                               | Tools                                              | Runs when (`standard`)                                                | At `quick`   |
-| -------------- | --------------- | ------ | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------- | ------------ |
-| `code`         | general-purpose | sonnet | Code quality; Tests; Performance                                                                                   | base                                               | Always                                                                | Launched     |
-| `architecture` | general-purpose | sonnet | Architecture; Tech stack, dependencies and supply chain; Security; Privacy; Data integrity; External facts         | base, WebSearch and WebFetch (External facts)      | Always                                                                | Launched     |
-| `product`      | general-purpose | sonnet | Feature completeness vs docs; Repo organisation, docs and hygiene; Ops, release and observability; Agent readiness | base, WebFetch (billing rates)                     | Always                                                                | Not launched |
-| `design`       | general-purpose | opus   | Accessibility; Content, copy and branding; Usability and flows                                                     | base, WebSearch and WebFetch (platform guidelines) | The profile shows a user-facing UI                                    | Not launched |
-| `market`       | general-purpose | sonnet | No area: evidence for External facts, Tech stack and the Research section                                          | base, WebSearch and WebFetch                       | The market test below passes and a slot is free (the four-agent rule) | Not launched |
+| Domain     | Module folder    | Owns (areas by name)                                                               | Cost class | Runs when                                                                             |
+| ---------- | ---------------- | ---------------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------- |
+| `hygiene`  | `hygiene-audit`  | Feature completeness vs docs; Repo organisation, docs and hygiene; Agent readiness | light      | Selected, and any of its areas applies                                                |
+| `infra`    | `infra-audit`    | Ops, release and observability                                                     | light      | Selected, and the area applies                                                        |
+| `security` | `security-audit` | Tech stack, dependencies and supply chain; Security; Privacy                       | light      | Selected, and any of its areas applies                                                |
+| `ux`       | `ux-audit`       | Accessibility; Content, copy and branding; Usability and flows                     | heavy      | Selected, and the profile shows a user-facing UI                                      |
+| `perf`     | `perf-audit`     | Performance                                                                        | heavy      | Selected, and the area applies                                                        |
+| `data`     | `data-audit`     | Data integrity; External facts                                                     | light      | Selected, and any of its areas applies                                                |
+| `arch`     | `arch-audit`     | Code quality; Architecture                                                         | light      | Selected, and any of its areas applies                                                |
+| `tests`    | `test-audit`     | Tests                                                                              | runs code  | Selected, and the area applies                                                        |
+| `research` | `research-audit` | No area: evidence for External facts and Tech stack, and the Research section      | web        | `--research` at any depth; or `--all` at `standard` when the market test below passes |
 
-Each lens also gets the `rules.md` rows of the areas it owns.
+The page and its schema still name a worker's output by lens and by rubric area;
+[Stage 3](./stages/3-lenses.md) maps each domain to them from the rubric's area
+owners, so nothing here is renamed.
 
-- **Market test.** The lens runs only when the profile says the repo is public
-  (`gh api repos/$GH --jq .private` is false; "unknown (no GitHub remote)" counts
-  as not public) **and** its docs, release notes or listing name users other than
-  the owner. A private, local-only or single-user repo skips it, and the profile
-  says why.
-- **Four-agent rule.** At `standard` at most four lens agents launch. The core
-  lenses are `code`, `architecture`, `product` and, with a UI, `design`; `market`
-  launches only when fewer than four core lenses do. Otherwise it is skipped with
-  the reason "standard four-agent cap", and no prompt overrides the cap. `market`
-  owns no area, so no verdict is lost. The helpers below are not lenses and do
-  not count.
+The table is a routing map, not a checklist. Areas move to a domain as the
+migration matrix says (split-off checks such as lint config presence going to
+`hygiene` are the owning playbook's business), and `rules.md` rows go to the
+worker that owns each row's area. The `tests` module is a playbook folder with no
+`SKILL.md` and no command of its own.
+
+**Cost class** is shown in the plan and the popup so the choice is informed. No
+playbook states one: it is the class this table assigns, from what the playbooks
+say each module runs:
+
+- **light:** reads files and runs scanners; never runs the repo's code.
+- **runs code:** runs the repo's own tests or gates in a scratch clone, which needs
+  the Stage 1 execute answer; a domain that otherwise reads files and may run code
+  for one reproduction (`arch`) is light and says so in the plan.
+- **heavy:** starts instances or a browser or takes measurements, and takes the
+  host's heavy-work lease where it has one; otherwise heavy work runs one at a
+  time.
+- **web:** searches and reads pages; its network use is read-only and recorded.
+
+- **Market test.** The research module runs without `--research` only when the
+  profile says the repo is public (`gh api repos/$GH --jq .private` is false;
+  "unknown (no GitHub remote)" counts as not public) **and** its docs, release
+  notes or listing name users other than the owner ([ADR 0049]). A private,
+  local-only or single-user repo skips it, and the profile says why. The module
+  owns no area, rates nothing and is the only one whose job is web research.
+- **Concurrency, never a drop.** No selected module, and no research module the
+  gate lets in, is skipped for a limit. At most four workers run at a time: the
+  rest queue in the plan's order and start as a slot frees, so a run with more
+  than four workers takes longer and omits nothing. The research module runs
+  whenever the rules above say so: `--research`, or `--all` on a public repo that
+  passes the market test. An explicit `--research` runs at any depth. At `quick`,
+  research gated in by `--all` is not launched (the market lens was not launched
+  at `quick` in [ADR 0049]), and the plan, the page and the closing message say so
+  with the reason "Depth: quick run, research module not launched". The number of
+  workers is the selection.
 - **Helpers.** Three optional `general-purpose` sonnet agents take bulk reading
   off the main session: `rules-harvest` (Stage 1), `fleet-check` (Stage 2) and
-  `findings-extract` (Stage 4). None is a lens: not one of the four, not in
-  `lens_coverage`. Each has its own row in the run log's Agents table (named
-  `<name> (helper)`) and its own budget row, and its tokens count in the agent
-  total. A helper decides nothing: the main session reads its output file and
-  keeps every decision. `fleet-check` is allowed at both depths; `rules-harvest`
-  and `findings-extract` at `standard` only.
-- **Depth.** Two levels: `standard` and `quick`. The prompt sets it ("quick",
-  "quick audit"); with no word it is `standard`. It is a profile row, `depth`.
-  The baseline (Stage 2's gates and 10-minute time-box) is the same at both,
-  except the all-refs secret scan for go-public feasibility, which is `standard`
-  only.
-  - **`standard`:** every method under the tier's reading rule, the four-agent
-    rule, a probe matrix of at most 60 cells (provisional), `rules.md` from every
-    source (a rules-harvest helper allowed), External facts under its 30-candidate rule.
-  - **`quick`:** only `code` and `architecture`, from static reading, the
-    baseline digest and the fleet check. No instances, probe, benchmarks, faults,
-    fresh-clone install or walkthroughs; module depth review skipped; go-public
-    feasibility skipped, reason "Depth: quick run, go-public feasibility not
-    run" (it needs `gh` calls and a full-history scan); `rules.md`
-    harvested from agent files, coding standards, accepted ADRs and `VERIFY`
-    markers only, with no rules-harvest helper; External facts checks the `VERIFY`-marked
-    values first, then at most 10 more, and lists the rest as not checked with
-    the count.
-  - **Skipped areas.** Each area a lens not launched at `quick` owns reads "Not
-    assessed (depth)", with the reason "Depth: quick run, `<lens>` lens not
-    launched", the lens named. An area whose Applies-when fact fails stays Not
-    applicable: the fact wins. The page and the closing message name these
-    areas.
+  `findings-extract` (Stage 4). None is a domain worker: not
+  counted toward the four concurrent workers, not in `lens_coverage`. Each has its
+  own row in the run log's Agents table (named `<name> (helper)`), and its tokens
+  count in the agent total. A helper decides
+  nothing: the main session reads its output file and keeps every decision.
+  `fleet-check` is allowed at both depths; `rules-harvest` and `findings-extract`
+  at `standard` only.
+- **Depth.** Two levels, `standard` and `quick`, from `--depth` (default
+  `standard`); a profile row. The baseline (Stage 2's gates and 10-minute
+  time-box) is the same at both. What `quick` drops inside a domain is that
+  playbook's rule, passed through unchanged; a module with no `quick` level runs
+  as at `standard` and the plan says so. At `quick` the orchestrator itself skips
+  instances, the probe and the rules-harvest and findings-extract helpers;
+  `rules.md` is harvested from agent files, coding standards, accepted ADRs and
+  `VERIFY` markers only.
+- **Unselected, skipped and unavailable domains.** Each area a domain that did not
+  run owns reads "Not assessed" with the reason: "Not selected", "module
+  unavailable" or the playbook's own (the UI-less `ux`). Depth launches every
+  selected domain; the one depth skip is research gated in by `--all` at `quick`,
+  "Depth: quick run, research module not launched". An area whose Applies-when fact fails stays Not applicable: the
+  fact wins. The page and the closing message name these areas.
 
-**Budgets.** The `standard` and `quick` figures below are wall time and agent
-tokens per row; Medium and Large share a column (Large samples, so reading is
-bounded). They come from three costed runs at `standard` (a UI web app, an infra
-repo and a CLI with a menu-bar app) that ran at the same time on one machine, so
-wall times may overstate a lone run; the evidence table is in ADR 0049 in the
-skills repo's `docs/adr/`. The totals also carry a **main-session
-reading** line, which is reported and has no budget or overrun rule: the lines of
-skill files the main session read (`wc -l` of each file, or of the section it
-read, at the pinned skill commit), per stage and summed, and the main session's
-context size at each stage end (327k to 415k tokens, up to 83% of a 500k
-window, in the runs that recorded it). The run reports it in the run log, the
-page's `method_note` and the closing message. Provisional reference: about
-1,840 lines through Stage 1.
+**Budgets.** A worker's budget is the one its module's playbook states
+(`research-audit`: 120k tokens and 3 minutes, 60k and 2 minutes for a Small repo,
+from [ADR 0049]); a module with none is logged with its wall time and tokens and
+has no overrun rule. The old per-lens rows are retired with the lenses.
 
-| Row                     | Standard, Medium and Large | Standard, Small           | Quick, Medium and Large | Quick, Small |
-| ----------------------- | -------------------------- | ------------------------- | ----------------------- | ------------ |
-| `code`                  | 300k / 15 min              | 150k / 8 min              | 180k / 9 min            | 90k / 5 min  |
-| `architecture`          | 200k / 10 min              | 100k / 6 min              | 120k / 6 min            | 60k / 4 min  |
-| `product`               | 150k / 8 min               | 75k / 5 min               | not launched            | not launched |
-| `design`                | 320k / 15 min              | 160k / 8 min              | not launched            | not launched |
-| `market`                | 120k / 3 min               | 60k / 2 min               | not launched            | not launched |
-| rules-harvest helper    | 150k / 3 min               | 150k / 3 min              | not allowed             | not allowed  |
-| fleet-check helper      | 100k / 3 min               | 100k / 3 min              | 100k / 3 min            | 100k / 3 min |
-| findings-extract helper | 150k / 4 min               | 150k / 4 min              | not allowed             | not allowed  |
-| Lenses total, UI        | 970k                       | 485k                      | 300k                    | 150k         |
-| Lenses total, no UI     | 650k (770k with `market`)  | 325k (385k with `market`) | 300k                    | 150k         |
+- **Ceiling.** A worker's ceiling is 1.5 times its stated budget, in wall time and
+  in tokens. Past it the worker stops and its result is partial (outcome `timeout`), as Stage 3 says.
+- **Over budget by more than 50%** (a worker against its stated budget): the page
+  states the measure and by how much, the run log's totals row shows it, and the
+  closing message says so.
+- **Main-session reading** is reported and has no budget or overrun rule: the
+  lines of skill files the main session read (`wc -l` of each file, or of the
+  section it read, at the pinned skill commit), per stage and summed, and the main
+  session's context size at each stage end. The run reports it in the run log, the
+  page's `method_note` and the closing message.
 
-Whole run, Stages 1 to 6: Medium 45 min with a UI and 35 without; Large 40 min;
-Small 25 min with a UI and 20 without; `quick` 20 min (Medium and Large) or 12
-min (Small). A helper's tokens add to the lens total when it runs. The helpers
-exist to keep main-session context down.
-
-Provisional until the audit's fixture runs confirm them: the `architecture` and
-`product` rows (the old single architecture agent was split in two, so the pair
-costs about 100k more), every Small and `quick` figure, the 60-cell probe cap,
-the rules-harvest helper's 60 KB size threshold and the `fleet-check` and
-`findings-extract` rows (from one marketplace run: 85.5k tokens in 1.5 min and
-132.4k in 3.2 min).
-
-- **Ceiling.** A lens's ceiling is 1.5 times its budget row, in wall time and in
-  tokens.
-- **Over budget by more than 50%** (a lens against its row, or the run against
-  its total or wall time): the page states the measure and by how much, the run
-  log's totals row shows it, and the closing message says so.
+[ADR 0049]: https://github.com/dividedby/skills/blob/main/docs/adr/0049-repo-audit-lens-roster-depth-levels-and-budgets.md
 
 ---
 
@@ -274,20 +336,25 @@ in this file: the [Execution boundary](#execution-boundary), [The run
 log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
 [Failure conditions](#failure-conditions).
 
-- **Stage 1, Scope:** read [`stages/1-scope.md`](./stages/1-scope.md). Also
+- **Stage 1, Scope:** parse the arguments, then read
+  [`stages/1-scope.md`](./stages/1-scope.md). Also
   read now: [`rubric.md`](./rubric.md), [`types.md`](./types.md),
   [`fleet-standards.md`](./fleet-standards.md) (sections 1 and 2 only),
   [`run-log.md`](./run-log.md) and only the [Keeping the repo
   unchanged](./baseline.md#keeping-the-repo-unchanged) section of
   [`baseline.md`](./baseline.md). With a previous run's page link, also the
   `diff` bullet of `findings.json` in
-  [`stages/6-publish.md`](./stages/6-publish.md).
+  [`stages/6-publish.md`](./stages/6-publish.md). It ends with the plan; in
+  `plan-only` mode the run ends there, and in `plan-and-ask` mode it waits for
+  the popup's answer.
 - **Stage 2, Capture:** read [`stages/2-capture.md`](./stages/2-capture.md),
   [`baseline.md`](./baseline.md) and sections 3 to 5 of
   [`fleet-standards.md`](./fleet-standards.md). Read [`probe.md`](./probe.md) only when a web
-  UI instance is started.
-- **Stage 3, Lenses:** read [`stages/3-lenses.md`](./stages/3-lenses.md) and the
-  shared header of [`briefs.md`](./briefs.md); each lens reads its own section.
+  UI instance is started. The baseline is taken once for all workers, and an
+  instance starts only when a selected domain (`ux`, `perf`) uses one.
+- **Stage 3, Domain workers:** read [`stages/3-lenses.md`](./stages/3-lenses.md)
+  and the shared header of [`briefs.md`](./briefs.md); each worker reads its own
+  module's `playbook.md`, not a section of `briefs.md`.
 - **Stage 4, Verify:** read [`stages/4-verify.md`](./stages/4-verify.md).
 - **Stage 5, Plan and mockups:** read [`stages/5-plan.md`](./stages/5-plan.md);
   [`snippets.html`](./snippets.html) only for a mockup frame other than the
@@ -303,6 +370,12 @@ log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
 - Any change to the audited repo. The audit has failed even if the report is good.
   A directory whose mtime alone moved (`mtime only`) and a write inside a nested
   worktree are not changes.
+- An argument put in a shell command line, evaluated, guessed at or corrected, or
+  an unknown token that did not stop the run before it executed anything.
+- A domain run that was not selected, or an unselected domain given a verdict.
+- A selected domain whose module was missing, timed out or failed and whose
+  coverage is not marked Not assessed with the reason (the run is `partial`).
+- A module skill invoked or preloaded instead of its playbook given to a worker.
 - The repo's code run with the host's tokens or API keys, or a tool installed into
   the repo or a global location.
 - Code from an untrusted repo executed without a yes for this run, or outside the
@@ -311,24 +384,26 @@ log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
 - An instance started on the user's real data folder, outside the Execution
   boundary or left running at publish, or a skipped probe dimension with no
   reason.
-- An instance a lens needed was down with no restart and no run-log reason.
+- An instance a worker needed was down with no restart and no run-log reason.
 - A fleet-standards check run that was not read-only, or a checklist copy
   reused instead of read fresh.
 - No run log, or a run log missing a section (a section with nothing to log
   says `none`).
-- A lens failed and its areas are not marked "Not assessed".
-- More than four lens agents launched at `standard`, or a `quick` run with an
-  area that has no verdict and no "Not assessed (depth)" reason.
-- A `quick` run that gives a verdict to an area whose lens was not launched
-  (`render.py` refuses the page).
-- A run over a budget by more than 50% with no statement on the page.
-- A lens report with no coverage line, a Medium or Large tier coverage line
+- A worker failed and its areas are not marked "Not assessed".
+- A selected module, or the research module when its gate passes, skipped for a
+  limit; more than four workers running at once; research gated in by `--all` launched at `quick`, or an explicit `--research` not launched.
+- A `quick` run with an area that has no verdict and no "Not assessed" reason.
+- A `quick` run that gives a verdict to an area whose domain was not launched
+  (`render.py` refuses it only when no launched domain maps to the area's lens,
+  so check it per domain).
+- A run over a stated budget by more than 50% with no statement on the page.
+- A worker report with no coverage line, a Medium or Large tier coverage line
   that names no sampling rule, or a sampled read presented as a full read.
 - A Blocker or High finding on the page that was not re-checked in Stage 4.
 - An applicable area with no verdict and no Not-assessed reason.
 - A projection presented as a measurement.
 - Real personal data or a secret value in a screenshot, on the page or in any
-  published file (a lens report, `findings.json` or the run log included).
+  published file (a worker report, `findings.json` or the run log included).
 - A report page not produced by `render.py` (hand-filled or edited after the
   build) or built from a `page-extra.json` that failed its checks.
 - A published file that did not go through the scrub, a final `--check` that
