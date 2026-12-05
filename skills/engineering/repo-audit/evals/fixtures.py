@@ -5,11 +5,13 @@ constant, a README command that does not exist, a duplicate file); the shapes
 differ. `single-script` adds a fifth, a recorded API response with no schema
 check. `static-site` adds four design and test plants: a repeated fact, an
 internal label in user-facing text, a long action list and a layout test that
-asserts a measured width. The output is deterministic: running the generator twice gives the same
+asserts a measured width. Two clean twins, `workspace-clean` and
+`static-site-clean`, have the same shapes with every plant fixed; they are built
+only when named. The output is deterministic: running the generator twice gives the same
 commit and tree SHAs. Nothing is written inside this repo; the caller names the
 output directory.
 
-Run: python3 fixtures.py <outdir> [--only single-script,docs-only]
+Run: python3 fixtures.py <outdir> [--only single-script,docs-only,workspace-clean]
 """
 
 from __future__ import annotations
@@ -878,6 +880,147 @@ def _large_workspace() -> list[Commit]:
     ]
 
 
+# ------------------------------------------------------------------ clean twins
+# The same shapes as `workspace` and `static-site` with every planted defect
+# fixed: the token comes from the environment, no constant carries a date, the
+# README names only commands that exist, no file is a copy of another, and the
+# page has no overflow, low contrast, repeated fact, internal label, long action
+# list or measured-width test. Their answer key is "no planted findings", so
+# expectations.json has no entry for them; any finding on a twin is a false
+# positive to review.
+
+
+def _workspace_clean() -> list[Commit]:
+    commits = _workspace()
+    skeleton, modules = commits[0][1], commits[1][1]
+    return [
+        ("Create the workspace and its packages", skeleton),
+        ("Add the package modules", modules),
+        (
+            "Add settings and rates",
+            {
+                "packages/core/src/config.js": _file(
+                    "export const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN;\n"
+                    'export const UPLOAD_HOST = "files.example.invalid";\n'
+                ),
+                "packages/utils/src/rates.js": _file(
+                    "// Tax rate, passed in by the caller for the filing period.\n"
+                    "export function withTax(cents, ratePercent) {\n"
+                    "  return Math.round(cents * (1 + ratePercent / 100));\n"
+                    "}\n"
+                ),
+            },
+        ),
+        (
+            "Add the amount formatter",
+            {"packages/utils/src/format.js": _file(_FORMAT_JS)},
+        ),
+    ]
+
+
+def _fixed(text: str, *pairs: tuple[str, str]) -> str:
+    """Apply each replacement once; fail loudly if the planted text moved."""
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise FixtureError(f"clean twin: {old[:40]!r} not found exactly once")
+        text = text.replace(old, new)
+    return text
+
+
+_CLEAN_INDEX_HTML = _fixed(
+    _INDEX_HTML,
+    (
+        """        <div class="card">
+          <h3>Box of 12 rolls</h3>
+          <p>Box of 12 rolls: $28.00, ready in 2 days.</p>
+        </div>
+""",
+        "",
+    ),
+    (
+        _INDEX_HTML.split("<ul>\n", 1)[1].split("        </ul>")[0],
+        (
+            "          <li>Order by 3 p.m. for pickup the day after tomorrow.</li>\n"
+            "          <li>Tell us about allergies when you pay.</li>\n"
+        ),
+    ),
+)
+
+_CLEAN_STYLES_CSS = _fixed(
+    _STYLES_CSS,
+    ("  width: 480px;\n", "  max-width: 30rem;\n"),
+    ("  color: #b5b5b5;\n", "  color: #595959;\n"),
+)
+
+_CLEAN_PRICING_JS = """\
+// Price list.
+const LOAF_PRICE = 4.5;
+
+document.getElementById("price").textContent = `Loaf $${LOAF_PRICE.toFixed(2)}`;
+"""
+
+_CLEAN_ORDER_JS = _fixed(
+    _ORDER_JS,
+    (
+        """[
+  "pickup_window",
+  order.allergen_flags.length + " allergen_flag",
+  "box_size note",
+].join(", ");""",
+        """[
+  "Pickup " + order.pickup_window,
+  "Allergies: " + order.allergen_flags.join(", "),
+  "Box of " + order.box_size,
+].join(" · ");""",
+    ),
+)
+
+_CLEAN_LAYOUT_TEST_JS = """\
+const { test, expect } = require("@playwright/test");
+
+test("the home page names the bakery", async ({ page }) => {
+  await page.goto("file://" + process.cwd() + "/index.html");
+  await expect(page.locator("h1")).toHaveText("Fernwood Bakery");
+});
+"""
+
+
+def _static_site_clean() -> list[Commit]:
+    return [
+        (
+            "Add the home page, styles and a page test",
+            {
+                "index.html": _file(_CLEAN_INDEX_HTML),
+                "styles.css": _file(_CLEAN_STYLES_CSS),
+                "README.md": _file(_SITE_README_1),
+                "tests/layout.test.js": _file(_CLEAN_LAYOUT_TEST_JS),
+            },
+        ),
+        (
+            "Add the price list and order summary",
+            {
+                "js/pricing.js": _file(_CLEAN_PRICING_JS),
+                "js/order.js": _file(_CLEAN_ORDER_JS),
+            },
+        ),
+        (
+            "Add site settings",
+            {
+                "js/config.js": _file(
+                    'window.SITE_CONFIG = {\n  uploadHost: "files.example.invalid",\n};\n'
+                )
+            },
+        ),
+        ("Add the about page", {"about.html": _file(_ABOUT_HTML)}),
+    ]
+
+
+# Each clean twin and the fixture it fixes.
+CLEAN_TWINS = {
+    "workspace-clean": "workspace",
+    "static-site-clean": "static-site",
+}
+
 _BUILDERS = {
     "single-script": _single_script,
     "docs-only": _docs_only,
@@ -885,6 +1028,8 @@ _BUILDERS = {
     "static-site": _static_site,
     "unknown-type": _unknown_type,
     "large-workspace": _large_workspace,
+    "workspace-clean": _workspace_clean,
+    "static-site-clean": _static_site_clean,
 }
 
 
