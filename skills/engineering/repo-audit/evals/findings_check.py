@@ -6,8 +6,11 @@ just the keywords findings.schema.json uses.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Iterable
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
 from typing import Any, NamedTuple
 
 AREAS = [
@@ -399,12 +402,56 @@ def _keys(doc: dict) -> list[str]:
     return seen
 
 
+def _migrator_candidates() -> list[Path]:
+    """The two places the findings migrator may be, and nowhere else.
+
+    The skill's own `shared/` bundle, then the checkout's `shared/audit/` (the
+    fixed depth evals -> repo-audit -> engineering -> skills -> root from this file;
+    `resolve()` follows an installed symlink back into the checkout). The skill
+    folder is not bundled until it becomes the orchestrator, so a copy-installed
+    skill finds neither.
+    """
+    here = Path(__file__).resolve()
+    return [
+        here.parents[1] / "shared" / "migrate_findings.py",
+        here.parents[4] / "shared" / "audit" / "migrate_findings.py",
+    ]
+
+
+def _load_migrator() -> Any | None:
+    """The migrator module loaded by path (no sys.path change), or None when not found."""
+    for path in _migrator_candidates():
+        if not path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("_audit_migrate_findings", path)
+        if spec is None or not isinstance(spec.loader, SourceFileLoader):
+            continue
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return None
+
+
+def _migrated(doc: dict) -> dict | None:
+    """A v1 document (no `schema_version`) as v2, or None if it is not v1 or cannot be converted."""
+    if "schema_version" in doc:
+        return None
+    migrator = _load_migrator()
+    if migrator is None:
+        return None
+    try:
+        return migrator.migrate(doc)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def diff_input_errors(doc: Any) -> list[str]:
     """Why a previous findings.json cannot be diffed, empty when it can.
 
     Checks only what the diff reads, not the full schema: a baseline from an older
     schema (no `go_public`, retired lens names) still diffs. `area` and `severity`
-    are optional; a string when present.
+    are optional; a string when present. A v1 document (no `schema_version`) and a
+    `schema_version` 2 one both pass; any other version is refused.
     """
     if not isinstance(doc, dict):
         return ["not a JSON object"]
@@ -424,6 +471,10 @@ def diff_input_errors(doc: Any) -> list[str]:
         for name in ("area", "severity"):
             if name in f and not isinstance(f[name], str):
                 errors.append(f"findings[{i}]: `{name}` is not a string")
+    if "schema_version" in doc:
+        version = doc["schema_version"]
+        if type(version) is not int or version != 2:
+            errors.append(f"unsupported schema_version {version!r}: expected 2 or none")
     return errors
 
 
@@ -444,6 +495,16 @@ def _areas_by_key(doc: dict) -> dict[str, str]:
     return out
 
 
+def _domains_by_key(doc: dict) -> dict[str, str]:
+    """Each key's `domain`: in a migrated v1 document, the v1 finding's own `area`."""
+    out: dict[str, str] = {}
+    for f in _dicts(doc.get("findings")):
+        key, domain = f.get("key"), f.get("domain")
+        if isinstance(key, str) and isinstance(domain, str):
+            out.setdefault(key, domain)
+    return out
+
+
 def diff_runs(
     prev: dict,
     cur: dict,
@@ -454,9 +515,10 @@ def diff_runs(
     """Compare two runs on `key`.
 
     new: only in cur. still_open: in both. A key in prev only is:
-    - not_rechecked: its area (the prev finding's `area`, else the key's prefix) was
-      not assessed in cur, or a lens named it in `not_rechecked` (sampled out, not
-      read). Absence proves nothing.
+    - not_rechecked: its area was not assessed in cur, or a lens named it in
+      `not_rechecked` (sampled out, not read). Absence proves nothing. The area is
+      the key's prefix, except in a v1 prev, where it is the finding's own `area`
+      (kept in the migrated `domain`) when set.
     - not_reraised: the code did not change under its path, or the commits could not
       be compared (`changed` is None). Absence is noise, not a fix.
     - fixed: re-checked, and a changed file lies under its path.
@@ -464,10 +526,18 @@ def diff_runs(
     changed is the files changed between the two pinned commits (`git diff
     --name-only --no-renames <prev>..<cur>`), [] when the commits are equal. A key
     named in `not_rechecked` that is still in cur stays still_open.
+
+    A v1 prev (no `schema_version`) is migrated to v2 first, so it diffs against a
+    v2 cur. A v1 baseline that cannot be migrated (the migrator is not found, or a
+    field it needs is missing) is diffed on its `key` and `area`, as before.
     """
-    before, after = _keys(prev), _keys(cur)
+    migrated = _migrated(prev)
+    if migrated is not None:
+        before, prev_area = _keys(migrated), _domains_by_key(migrated)
+    else:
+        before, prev_area = _keys(prev), _areas_by_key(prev)
+    after = _keys(cur)
     areas = _scorecard_areas(cur)
-    prev_area = _areas_by_key(prev)
     named = set(not_rechecked)
     out: dict[str, list[str]] = {
         "new": [k for k in after if k not in before],

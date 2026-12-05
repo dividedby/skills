@@ -684,6 +684,96 @@ class DiffTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertTrue(fc.diff_input_errors(doc), label)
 
+    @staticmethod
+    def v1_finding(key: str, area: str) -> dict:
+        f = copy.deepcopy(SAMPLE["findings"][0])
+        f.update(key=key, area=area)
+        return f
+
+    def sample_diff_case(self) -> tuple[dict, dict[str, list[str]]]:
+        """A v2 current run for the v1 sample as the previous one, and the expected diff."""
+        migrator = fc._load_migrator()
+        assert migrator is not None
+        sample_keys = [f["key"] for f in SAMPLE["findings"]]
+        self.assertEqual(len(sample_keys), 4)
+        secret, fact, dup, test = sample_keys
+        # cur: secret still open, a new finding, the duplicate-file fix landed,
+        # external-facts not assessed now, the recorded-fixture finding gone with
+        # no change under its path.
+        cur_v1 = copy.deepcopy(SAMPLE)
+        cur_v1["findings"] = [
+            SAMPLE["findings"][0],
+            self.v1_finding("usability:dead-end:ui/form.py", "usability"),
+        ]
+        cur = migrator.migrate(cur_v1)
+        for f in cur["findings"]:
+            f["domain"] = "hygiene"
+        row = next(
+            r for r in cur["scorecard"]["areas"] if r["area"] == "external-facts"
+        )
+        row.update(verdict="not_assessed", not_assessed_reason="Depth: quick run")
+        self.assertEqual(cur["schema_version"], 2)
+        self.assertNotIn("schema_version", SAMPLE)
+        return cur, {
+            "new": ["usability:dead-end:ui/form.py"],
+            "fixed": [dup],
+            "still_open": [secret],
+            "not_rechecked": [fact],
+            "not_reraised": [test],
+        }
+
+    def test_a_v1_previous_run_diffs_against_a_v2_run_through_the_migration(self):
+        cur, expected = self.sample_diff_case()
+        self.assertEqual(fc.diff_input_errors(SAMPLE), [])
+        self.assertEqual(
+            fc.diff_runs(SAMPLE, cur, changed=["tool.orig.py", "ui/form.py"]), expected
+        )
+
+    def test_a_v1_previous_run_still_diffs_when_the_migrator_is_not_found(self):
+        cur, expected = self.sample_diff_case()
+        with mock.patch.object(fc, "_migrator_candidates", return_value=[]):
+            self.assertEqual(fc.diff_input_errors(SAMPLE), [])
+            self.assertEqual(
+                fc.diff_runs(SAMPLE, cur, changed=["tool.orig.py", "ui/form.py"]),
+                expected,
+            )
+
+    def test_a_key_keeps_the_area_it_was_filed_under_in_a_v1_previous_run(self):
+        key = "code-quality:null-body:a.py"
+        cur = self.run_doc([], not_assessed=("feature-completeness",))
+        migrated_v2 = fc._migrated(
+            {"findings": [self.v1_finding(key, "feature-completeness")]}
+        )
+        assert migrated_v2 is not None
+        native_v2 = {**migrated_v2, "findings": [{"key": key, "domain": "hygiene"}]}
+        for label, prev, expected in [
+            (
+                "v1",
+                {"findings": [self.v1_finding(key, "feature-completeness")]},
+                "not_rechecked",
+            ),
+            (
+                "v1 the migrator cannot convert",
+                {"findings": [{"key": key, "area": "feature-completeness"}]},
+                "not_rechecked",
+            ),
+            ("native v2: the key prefix", native_v2, "fixed"),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(fc.diff_input_errors(prev), [])
+                out = fc.diff_runs(prev, cur, changed=["a.py"])
+                self.assertEqual(out[expected], [key])
+
+    def test_a_schema_version_the_diff_does_not_know_is_refused(self):
+        findings = [{"key": "tests:a:b"}]
+        for version in (1, 3, "2", 2.5, True, None):
+            with self.subTest(version=version):
+                doc = {"schema_version": version, "findings": findings}
+                self.assertEqual(len(fc.diff_input_errors(doc)), 1)
+        self.assertEqual(
+            fc.diff_input_errors({"schema_version": 2, "findings": findings}), []
+        )
+
     def test_parse_key_splits_on_the_first_two_colons(self):
         self.assertEqual(
             fc.parse_key("security:secret-scan:./a:b/c"),
