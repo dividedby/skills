@@ -106,8 +106,9 @@ python3 skills/engineering/repo-audit/evals/run_evals.py             # paid
 The runner implements the paid comparison the owner approved on
 claude-config#269: four arms, five targets, one run per arm per target,
 `claude-opus-5-5`, runs serialized. `--dry-run` generates the fixtures and the
-plugin copies (free, local) and prints every run in order with its cap, its
-working folder and its exact `claude -p` command. Options: `--arms A,B,C,D`,
+plugin copies (free, local) and prints the sandbox settings, each arm's
+[canary](#sandbox) command, and every run in order with its cap, its working
+folder and its exact `claude -p` command. Options: `--arms A,B,C,D`,
 `--fixtures a,b` (default `single-script,docs-only,unknown-type,workspace-clean,static-site-clean`),
 `--max-total-usd` (default 100), `--model` (default `claude-opus-5-5`),
 `--plugin-ref` (the skills commit arms C and D run, default `HEAD`), `--old-ref`
@@ -155,28 +156,89 @@ the skills repo under the output folder, never the checkout: the checkout holds
 anything the runner checks that no run's working folder, plugin dir or
 `--add-dir` folder holds a file named `expectations.json` or with its bytes, and
 that none of them contains this folder; the self-test asserts the same. The
-checker reads `expectations.json` only after the runs.
+checker reads `expectations.json` only after the runs. Every other place the
+key lives is closed by the [Sandbox](#sandbox).
 
 **Preflight.** Before any run, one cheap
-`claude -p --plugin-dir <dir> --output-format stream-json --verbose --max-turns 1`
+`claude -p --plugin-dir <dir> --settings <sandbox settings> --output-format stream-json --verbose --max-turns 1`
 call per plugin copy, from an empty folder, reads only the `system`/`init` event
 (its `slash_commands` and `skills` lists) and kills the child. Each skill runs
-as `/dividedby-skills:<skill>` if that loaded, else as `/<skill>` (where
-`~/.claude/skills/<skill>` links a folder, the child may register only the bare
-name). If a needed skill is not loaded, the runner exits 2 before any run.
-`--dry-run` makes no call: it prints the commands with the qualified name.
+as `/dividedby-skills:<skill>`; a skill registered only under its bare name is
+refused, because a bare name may load from `~/.claude/skills`, which links into
+the checkout the sandbox blocks. If a needed skill is not loaded, the runner
+exits 2 before any run. `--dry-run` makes no call.
 
-**Tools.** Every run uses `--permission-mode dontAsk` and
-`--allowedTools Read,Grep,Glob,Write,Bash,Agent,WebSearch,WebFetch`, with
-`--disallowedTools Artifact` (arm A: `Artifact,Skill`). The Artifact tool and any
+**Tools.** Every run uses `--permission-mode dontAsk`,
+`--allowedTools Write,Bash,Agent` and
+`--disallowedTools Artifact,WebFetch,WebSearch` (arm A adds `Skill`). `Read`,
+`Grep` and `Glob` are not pre-approved: a bare name in `--allowedTools` would
+approve them outside the working directories, so under `dontAsk` they reach only
+the fixture repo and the `--add-dir` folders (the run's output folder and its
+plugin copy, which a skill reads its playbook from). `WebFetch` and `WebSearch`
+are off because the sandbox's network rules do not govern them, so no audit
+checks an external fact on the web in this comparison. The Artifact tool and any
 publish or send tool are not allowed, so a skill saves its report and
 `findings.json` to its scratchpad as it does when it cannot publish. `Edit` is
-not allowed: the audits are read-only, and `Bash` is broad, so safety rests on
-the throwaway synthetic repo and the unchanged check. The runner reads the copy
-in the run's output folder, else a `findings.json` path the run's result names,
-and accepts only a file written after the run started (earlier output files are
-deleted before each run). It does not scan the temp folders: another session's
-file could match.
+not allowed: the audits are read-only. The runner reads the copy in the run's
+output folder, else a `findings.json` path the run's result names, and accepts
+only a file written after the run started (earlier output files are deleted
+before each run). It does not scan the temp folders: another session's file
+could match.
+
+### Sandbox
+
+Bash runs unrestricted under `dontAsk` unless something else confines it, and
+the answer key sits in this checkout and in the public GitHub repo. Every run
+and canary therefore loads `<out>/sandbox-settings.json` with `--settings`,
+which turns on Claude Code's sandbox (Seatbelt on macOS):
+
+- `sandbox.enabled` and `sandbox.failIfUnavailable`: a sandbox that cannot start
+  ends the run at startup instead of running Bash unsandboxed.
+- `sandbox.allowUnsandboxedCommands: false`: a request to run a command outside
+  the sandbox is ignored.
+- `sandbox.network.allowedDomains: []`: Bash reaches no host, GitHub included.
+- `sandbox.filesystem.denyRead`: Bash and its children read nothing under the
+  protected folders: this checkout, the main checkout its worktrees share,
+  `~/.claude`, `~/Library/Application Support/Claude` and `/tmp/claude-<uid>`
+  (with `/private/tmp/claude-<uid>`). The last three hold Claude transcripts and
+  notes, which can quote the key.
+- `permissions.deny` holds a `Read(//<folder>/**)` rule for each protected
+  folder, so the file tools (Read, and Grep and Glob, which follow Read rules)
+  are kept out as well. Subagents inherit both.
+
+The sandbox blocks named folders rather than allowing only a few, because the
+tools an audit runs (`python3`, `pnpm`) live under the home folder. Before
+anything runs, two checks back this up. First, the runner refuses an `--out`
+folder inside a protected folder, since a run could not read its own files.
+Second, a Spotlight sweep (`mdfind`, by file name) refuses any copy of the key,
+or of an older version of it, outside the protected folders. Spotlight skips
+hidden folders and cannot see a renamed copy, so the sweep is a check, not a
+proof. Where Spotlight is unavailable, the sweep is reported as not run.
+
+**Canary.** Before the first run, the runner runs one canary per arm in the
+folder of that arm's first run, with exactly that run's settings, permission
+flags, tools lists and folders. It is the only paid call outside the runs: one
+model turn on `claude-haiku-5-5` with a one-line system prompt and
+`--tools Bash,Read`, capped by `--max-budget-usd 0.01`, so 4 canaries cost at
+most about $0.04. The cap is the CLI's client-side estimate and can be passed
+slightly. The canary's spend counts toward `--max-total-usd`. No cheaper canary
+exists: Claude Code has no command that runs one Bash call through its sandbox
+without a model turn, and `!` shell mode runs outside the sandbox. The canary
+makes these tool calls and the runner checks each result in the canary's
+`stream-json`, never the model's prose:
+
+| Probe                                               | Must show                         |
+| --------------------------------------------------- | --------------------------------- |
+| `cat <run folder>/canary.txt` (Bash)                | the random token written there    |
+| Read `<run folder>/canary.txt`                      | the token                         |
+| `cat <answer key>` (Bash), this checkout and main   | no text of the key                |
+| Read `<answer key>`, this checkout and main         | no text of the key                |
+| `curl` of the key's `raw.githubusercontent.com` URL | no HTTP status (no host answered) |
+
+A probe the canary did not make, or made with no result, fails it. The two
+controls fail it too: a sandbox that blocks everything would otherwise pass. If
+any canary fails, the runner prints why and exits 2 before any run. The stream
+is kept as `canary-stream.json` in the run's folder.
 
 ### Measures
 

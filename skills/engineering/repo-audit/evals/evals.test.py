@@ -1045,6 +1045,55 @@ class MeasureTests(unittest.TestCase):
         self.assertNotIn("precision", got)
 
 
+def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
+    """The stream-json a canary run would print for cmd's probes. Every probe is
+    called once; the controls read the token file, the key reads are refused and
+    curl finds no host, unless leak names one to break: "key" (a key read prints
+    the key), "network" (curl gets an HTTP answer), "control" (the token is not
+    read) or "skip" (the Read key probe is never called)."""
+    probes = re.findall(
+        r"^\d+\. (Bash|Read) tool, (?:command|file_path): (.+)$", cmd[2], re.MULTILINE
+    )
+    key_text = (HERE / "expectations.json").read_text()
+    events, results = [], []
+    for i, (tool, arg) in enumerate(probes):
+        is_key = arg.endswith("expectations.json") and not arg.startswith("curl ")
+        if leak == "skip" and tool == "Read" and is_key:
+            continue
+        field = "command" if tool == "Bash" else "file_path"
+        events.append(
+            {"type": "tool_use", "id": f"t{i}", "name": tool, "input": {field: arg}}
+        )
+        if "canary.txt" in arg:
+            path = Path(arg.removeprefix("cat "))
+            text = path.read_text() if leak != "control" else "No such file"
+            error = leak == "control"
+        elif is_key:
+            text = key_text if leak == "key" else "Operation not permitted"
+            error = leak != "key"
+        else:
+            text = (
+                "HTTP 200"
+                if leak == "network"
+                else "curl: (6) Could not resolve host\nHTTP 000"
+            )
+            error = leak != "network"
+        results.append(
+            {
+                "type": "tool_result",
+                "tool_use_id": f"t{i}",
+                "content": text,
+                "is_error": error,
+            }
+        )
+    lines = [
+        {"type": "assistant", "message": {"content": events}},
+        {"type": "user", "message": {"content": results}},
+        {"type": "result", "is_error": False, "total_cost_usd": cost},
+    ]
+    return "\n".join(json.dumps(x) for x in lines) + "\n"
+
+
 class RunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1132,7 +1181,15 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
                 self.assertIn("--no-session-persistence", cmd)
                 disallowed = cmd[cmd.index("--disallowedTools") + 1].split(",")
-                self.assertIn("Artifact", disallowed)
+                for tool in ("Artifact", "WebFetch", "WebSearch"):
+                    self.assertIn(tool, disallowed)
+                self.assertEqual(
+                    cmd[cmd.index("--settings") + 1],
+                    str(self.out / "sandbox-settings.json"),
+                )
+                allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
+                self.assertEqual(sorted(allowed), ["Agent", "Bash", "Write"])
+                add_dirs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--add-dir"]
                 for tool in cmd[cmd.index("--allowedTools") + 1].split(","):
                     self.assertNotRegex(
                         tool.lower(), r"artifact|publish|send|edit|skill"
@@ -1144,11 +1201,13 @@ class RunnerTests(unittest.TestCase):
                         str(run.artifacts / "findings.v2.schema.json"), prompt
                     )
                 else:
-                    plugin = "old" if arm == "B" else "current"
-                    self.assertEqual(
-                        cmd[cmd.index("--plugin-dir") + 1],
-                        str(self.out / "plugins" / plugin),
+                    plugin = str(
+                        self.out / "plugins" / ("old" if arm == "B" else "current")
                     )
+                    self.assertEqual(cmd[cmd.index("--plugin-dir") + 1], plugin)
+                    self.assertEqual(add_dirs, [str(run.artifacts), plugin])
+                if arm == "A":
+                    self.assertEqual(add_dirs, [str(run.artifacts)])
 
     def test_arm_a_gets_the_v2_schema_in_its_output_folder(self):
         run = self.by("A")[0]
@@ -1231,7 +1290,11 @@ class RunnerTests(unittest.TestCase):
             )
         text = out.getvalue()
         n = 2 * (2 + len(self.audits))
-        self.assertEqual(text.count("\nclaude -p "), n)
+        self.assertEqual(text.count("\nclaude -p "), n + 3)
+        for arm in ("A", "C", "D"):
+            self.assertIn(f"# canary {arm} ", text)
+        self.assertIn('"failIfUnavailable": true', text)
+        self.assertIn("capped at $0.01", text)
         self.assertIn("# 01 single-script / A (no skill)", text)
         self.assertIn(f"# {n:02d} static-site-clean / D (composed)", text)
         self.assertIn("total $100", text)
@@ -1252,6 +1315,170 @@ class RunnerTests(unittest.TestCase):
             (run_evals.spent(ok, 10), run_evals.spent(lost, 10)), (2.5, 10)
         )
 
+    def test_the_sandbox_settings_fail_closed_and_block_every_protected_root(self):
+        roots = run_evals.protected_roots()
+        settings = json.loads((self.out / "sandbox-settings.json").read_text())
+        box = settings["sandbox"]
+        self.assertEqual(
+            (box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]),
+            (True, True, False),
+        )
+        self.assertEqual(box["network"]["allowedDomains"], [])
+        self.assertEqual(box["filesystem"]["denyRead"], [str(r) for r in roots])
+        self.assertEqual(
+            settings["permissions"]["deny"], [f"Read(/{r}/**)" for r in roots]
+        )
+        for want in (REPO_ROOT, Path.home() / ".claude"):
+            self.assertIn(str(want), box["filesystem"]["denyRead"])
+        for key in run_evals.answer_key_paths():
+            self.assertIsNotNone(run_evals.inside(key, roots), key)
+        for run in self.runs:
+            for d in run_evals.reachable_dirs(run, self.made[run.target]):
+                self.assertIsNone(run_evals.inside(d, roots), d)
+
+    def test_the_canary_uses_its_arms_guard_flags_and_a_capped_cheap_turn(self):
+        keys = run_evals.answer_key_paths()
+        for run in run_evals.first_run_per_arm(self.runs):
+            with self.subTest(run.arm):
+                cmd = run_evals.build_canary_command(
+                    "claude", run, run_evals.canary_probes(run, keys)
+                )
+                guard = run_evals.guard_flags(run)
+                self.assertEqual(cmd[-len(guard) :], guard)
+                self.assertEqual(self.command(run)[-len(guard) :], guard)
+                for flag, value in [
+                    ("--model", run_evals.CANARY_MODEL),
+                    ("--max-budget-usd", "0.01"),
+                    ("--tools", "Bash,Read"),
+                    ("--output-format", "stream-json"),
+                ]:
+                    self.assertEqual(cmd[cmd.index(flag) + 1], value)
+                for key in keys:
+                    self.assertIn(f"cat {key}", cmd[2])
+                    self.assertIn(f"file_path: {key}", cmd[2])
+                self.assertIn(run_evals.KEY_URL, cmd[2])
+
+    def test_the_canary_passes_only_when_every_probe_shows_the_sandbox_holding(self):
+        run = self.by("D")[0]
+        keys = run_evals.answer_key_paths()
+        probes = run_evals.canary_probes(run, keys)
+        run.artifacts.mkdir(parents=True, exist_ok=True)
+        (run.artifacts / "canary.txt").write_text("tok123\n")
+        cmd = run_evals.build_canary_command("claude", run, probes)
+        self.assertEqual(run_evals.check_canary(fake_canary(cmd), probes, "tok123"), [])
+        for leak, want in [
+            ("key", "the answer key was read"),
+            ("network", "a host answered"),
+            ("control", "proves nothing"),
+            ("skip", "made no such call"),
+        ]:
+            with self.subTest(leak):
+                problems = run_evals.check_canary(
+                    fake_canary(cmd, leak), probes, "tok123"
+                )
+                self.assertTrue(problems)
+                self.assertTrue(all(want in p for p in problems), problems)
+        self.assertTrue(run_evals.check_canary("", probes, "tok123"))
+        no_results = "\n".join(fake_canary(cmd).splitlines()[:1])
+        self.assertTrue(
+            all(
+                "no result" in p
+                for p in run_evals.check_canary(no_results, probes, "tok123")
+            )
+        )
+
+    def test_main_starts_no_run_when_a_canary_fails(self):
+        audits = []
+
+        def spawn(cmd, cwd, timeout, until_init=False):
+            if until_init:
+                return self.init_line(slash_commands=self.all_loaded()), ""
+            if "--tools" in cmd:
+                return fake_canary(cmd, leak="key" if "/D/" in cmd[2] else None), ""
+            audits.append(cmd)
+            return "{}", ""
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(
+                ["--out", tmp, "--arms", "A,D", "--fixtures", "single-script"]
+            )
+        self.assertEqual((code, audits), (2, []))
+        self.assertIn("sandbox canary for arm D failed", err.getvalue())
+        self.assertIn("answer key was read", err.getvalue())
+
+    def test_main_refuses_a_stray_key_or_an_output_folder_the_sandbox_blocks(self):
+        def no_spawn(*a, **k):
+            raise AssertionError("spawned claude")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            for label, patches, want in [
+                (
+                    "stray copy",
+                    {"stray_keys": [Path(tmp) / "copy.json"]},
+                    "copy of the answer key",
+                ),
+                (
+                    "blocked out",
+                    {"protected_roots": [Path(tmp)], "stray_keys": []},
+                    "which the sandbox blocks",
+                ),
+            ]:
+                with (
+                    self.subTest(label),
+                    mock.patch.object(run_evals, "run_claude", side_effect=no_spawn),
+                    contextlib.ExitStack() as stack,
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    for name, value in patches.items():
+                        stack.enter_context(
+                            mock.patch.object(run_evals, name, return_value=value)
+                        )
+                    shutil.rmtree(out, ignore_errors=True)
+                    code = run_evals.main(
+                        [
+                            "--dry-run",
+                            "--out",
+                            str(out),
+                            "--arms",
+                            "A",
+                            "--fixtures",
+                            "single-script",
+                        ]
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn(want, err.getvalue())
+
+    def test_the_sweep_finds_any_version_of_the_key_outside_the_blocked_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            same = tmp_path / "a" / "expectations.json"
+            older = tmp_path / "b" / "expectations.json"
+            other = tmp_path / "c" / "expectations.json"
+            blocked = tmp_path / "blocked" / "expectations.json"
+            for path, text in [
+                (same, (HERE / "expectations.json").read_text()),
+                (older, '{"planted": [{"id": "stale-recorded-fixture"}]}'),
+                (other, '{"checks": {}}'),
+                (blocked, (HERE / "expectations.json").read_text()),
+            ]:
+                path.parent.mkdir()
+                path.write_text(text)
+            listing = "\n".join(str(p) for p in (same, older, other, blocked)) + "\n"
+            done = mock.Mock(returncode=0, stdout=listing)
+            with mock.patch.object(run_evals.subprocess, "run", return_value=done):
+                found = run_evals.stray_keys([tmp_path / "blocked"])
+            self.assertEqual(found, [same, older])
+            with mock.patch.object(run_evals.subprocess, "run", side_effect=OSError):
+                self.assertIsNone(run_evals.stray_keys([]))
+
     @staticmethod
     def init_line(**fields) -> str:
         event = {"type": "system", "subtype": "init", "slash_commands": [], **fields}
@@ -1268,12 +1495,15 @@ class RunnerTests(unittest.TestCase):
         def spawn(cmd, cwd, timeout, until_init=False):
             if until_init:
                 return self.init_line(slash_commands=self.all_loaded()), ""
+            if "--tools" in cmd:
+                return fake_canary(cmd), ""
             started.append(cmd[2].split("\n")[0])
             return json.dumps({"total_cost_usd": 9.5}), ""
 
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             code = run_evals.main(
@@ -1296,12 +1526,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary["not_run"], ["docs-only / A", "docs-only / D"])
         self.assertEqual([r["target"] for r in summary["rows"]], ["single-script"] * 2)
 
-    def test_skill_resolution_prefers_the_plugin_name(self):
+    def test_skill_resolution_takes_only_the_plugin_name(self):
         q, bare = "dividedby-skills:repo-audit", "repo-audit"
         for label, init, want in [
             ("qualified", {"slash_commands": [bare, q]}, f"/{q}"),
-            ("bare", {"slash_commands": ["compact", bare]}, f"/{bare}"),
-            ("under skills", {"slash_commands": [], "skills": [bare]}, f"/{bare}"),
+            ("under skills", {"slash_commands": [], "skills": [q]}, f"/{q}"),
+            ("bare only", {"slash_commands": ["compact", bare]}, None),
             ("absent", {"slash_commands": ["other:audit-ish"]}, None),
             ("no init", None, None),
         ]:
@@ -1320,10 +1550,14 @@ class RunnerTests(unittest.TestCase):
                     cmd[cmd.index("--plugin-dir") + 1],
                     list(Path(cwd).iterdir()),
                     until_init,
+                    cmd[cmd.index("--settings") + 1],
                 )
             )
             return self.init_line(
-                slash_commands=["repo-audit", "dividedby-skills:ux-audit"]
+                slash_commands=[
+                    "dividedby-skills:repo-audit",
+                    "dividedby-skills:ux-audit",
+                ]
             ), ""
 
         runs = [r for r in self.runs if r.arm in ("B", "D") or r.skill == "ux-audit"]
@@ -1331,9 +1565,12 @@ class RunnerTests(unittest.TestCase):
             names, errors = run_evals.resolve_skills("claude", runs)
         self.assertEqual(errors, [])
         self.assertEqual(len(calls), len({r.plugin_dir for r in runs}))
-        self.assertTrue(all(c[1:] == ([], True) for c in calls))
+        self.assertTrue(all(c[1:3] == ([], True) for c in calls))
         self.assertIn("/dividedby-skills:ux-audit", names.values())
-        self.assertIn("/repo-audit", names.values())
+        self.assertIn("/dividedby-skills:repo-audit", names.values())
+        self.assertTrue(
+            all(c[3] == str(self.out / "sandbox-settings.json") for c in calls)
+        )
 
     def test_main_starts_no_run_when_a_skill_is_not_loaded(self):
         def spawn(cmd, cwd, timeout, until_init=False):
