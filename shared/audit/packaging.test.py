@@ -113,23 +113,17 @@ class BuildTests(TempCase):
 
     def test_bundles_are_byte_for_byte_copies_without_tests_or_caches(self):
         self.build()
-        for name in HELPERS:
-            self.assertEqual(
-                (self.bundle / name).read_bytes(),
-                (self.repo / "shared" / "audit" / name).read_bytes(),
-            )
-        self.assertEqual(sorted(p.name for p in self.bundle.iterdir()), sorted(HELPERS))
-
-    def test_repo_audit_is_bundled_like_any_audit_skill(self):
-        self.build()
-        bundle = self.repo / "skills" / "engineering" / "repo-audit" / "shared"
-        for name in HELPERS:
-            self.assertEqual(
-                (bundle / name).read_bytes(),
-                (self.repo / "shared" / "audit" / name).read_bytes(),
-            )
-        self.assertEqual(sorted(p.name for p in bundle.iterdir()), sorted(HELPERS))
-        self.assertEqual(run_script("--check", root=self.repo).returncode, 0)
+        repo_audit = self.repo / "skills" / "engineering" / "repo-audit" / "shared"
+        for bundle in (self.bundle, repo_audit):
+            with self.subTest(bundle=bundle.parent.name):
+                for name in HELPERS:
+                    self.assertEqual(
+                        (bundle / name).read_bytes(),
+                        (self.repo / "shared" / "audit" / name).read_bytes(),
+                    )
+                self.assertEqual(
+                    sorted(p.name for p in bundle.iterdir()), sorted(HELPERS)
+                )
 
     def test_check_passes_after_build_and_is_stable_on_rebuild(self):
         self.build()

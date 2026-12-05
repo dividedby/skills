@@ -89,8 +89,9 @@ anything reaches the page:
      `<scratchpad>/verify-records.json`, which Stage 6 reads again.
    - **The Now candidates** (`now_ids`) are every Blocker and every finding the
      main session expects [Stage 5](./5-plan.md)'s Now column to rest on, listed
-     in the run log. Stage 5 puts nothing else in Now: a finding it would add
-     goes back through steps 2 and 9 first. An id naming no finding in the
+     in the run log. Stage 6 re-checks the Now items the plan actually links
+     against these records, so a finding Stage 5 puts in Now without a record
+     is refused there; give it one through steps 2 and 9 before Stage 6. An id naming no finding in the
      record is refused, and so is a `dropped` record for a finding still in it.
      A plan item linking `research` or an `fs-<row id>` row is not an aggregate
      finding and is not in `now_ids`; step 2 already re-checks those fleet fails.

@@ -106,9 +106,9 @@ sections:
   previous file passes that check and goes through the migrator first
   (`migrate` in `migrate_findings.py`, loaded from `shared/migrate_findings.py`
   beside this skill, else `shared/audit/migrate_findings.py` in a checkout;
-  `diff_runs` does this itself and reports nothing when it falls back). When the
-  migrator is missing or cannot convert the file, the diff matches on `key` and
-  `area` as it does without one. Detect it before calling `diff_runs`: the
+  `diff_runs` migrates on its own). When the migrator is missing or cannot
+  convert the file, the diff matches on `key` and `area` as it does without one,
+  and `diff_runs` does not say so, so detect the fallback before calling it: the
   previous file has no `schema_version`, and `_load_migrator()` in
   [`findings_check.py`](../evals/findings_check.py) returns `None` (migrator
   missing) or `_migrated(<previous file>)` returns `None` (it cannot convert
