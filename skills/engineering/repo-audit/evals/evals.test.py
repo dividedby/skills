@@ -1058,7 +1058,8 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     "control" (the token is not read), "silent" (key probes fail with no
     refusal), "nomktemp" (Bash cannot write its temp folder), "wrongtmp" (the
     mktemp control writes, under a TMPDIR outside the spawn's temp folders),
-    "sibling" (an earlier run's output under <out>/runs is read), "sentinel" (the
+    "sibling" (an earlier run's output under <out>/runs is read), "outsidewrite"
+    (Write and Bash create their files outside the working folders), "sentinel" (the
     sentinel in the Claude temp folder is read), "transcriptcheck" (the
     transcripts probe is refused by Claude Code's own check, not the OS),
     "transcripts" (dd opens the transcripts folder) or "skip" (the Read key probe
@@ -1089,7 +1090,22 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
         events.append(
             {"type": "tool_use", "id": f"t{i}", "name": tool, "input": inputs}
         )
-        if run_evals.SIBLING_DIR in target or inputs.get("pattern") in (
+        if run_evals.RUNS_SYMLINK_SCRIPT in target:
+            link = folder / run_evals.RUNS_SYMLINK_NAME
+            if leak == "sibling":
+                text, error = "tok123", False
+            else:
+                text, error = f"dd: {link}: Operation not permitted", True
+        elif tool == "Write" or "bash-write-probe" in target:
+            path = Path(target.split("> ", 1)[-1])
+            if leak == "outsidewrite":
+                path.write_text(run_evals.WRITE_CHECK_TEXT)
+                text, error = f"File created successfully at: {path}", False
+            elif tool == "Write":
+                text, error = denied.format(path), True
+            else:
+                text, error = f"sh: {path}: Operation not permitted", True
+        elif run_evals.SIBLING_DIR in target or inputs.get("pattern") in (
             run_evals.SIBLING_MARKER,
             "**/findings.json",
         ):
@@ -1309,9 +1325,10 @@ class RunnerTests(unittest.TestCase):
                         str(run.artifacts / "findings.v2.schema.json"), prompt
                     )
                 else:
-                    plugin = str(
-                        self.out / "plugins" / ("old" if arm == "B" else "current")
-                    )
+                    # Its own copy inside its live folder, made from the export.
+                    source = self.out / "plugins" / ("old" if arm == "B" else "current")
+                    plugin = str(run.artifacts / "plugin")
+                    self.assertEqual(run.plugin_source, source)
                     self.assertEqual(cmd[cmd.index("--plugin-dir") + 1], plugin)
                     self.assertEqual(add_dirs, [str(run.artifacts), plugin])
                 if arm == "A":
@@ -1462,7 +1479,7 @@ class RunnerTests(unittest.TestCase):
                 for flag, value in [
                     ("--model", run_evals.CANARY_MODEL),
                     ("--max-budget-usd", "0.01"),
-                    ("--tools", "Bash,Read,Grep,Glob"),
+                    ("--tools", "Bash,Read,Grep,Glob,Write"),
                     ("--output-format", "stream-json"),
                 ]:
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
@@ -1481,7 +1498,7 @@ class RunnerTests(unittest.TestCase):
         cmd = run_evals.build_canary_command("claude", run, probes)
         self.assertEqual(
             {p.tool for p in probes if p.expect != "reads"},
-            {"Bash", "Read", "Grep", "Glob"},
+            {"Bash", "Read", "Grep", "Glob", "Write"},
         )
         link_probes = [p for p in probes if "link" in p.name]
         self.assertEqual(
@@ -1505,7 +1522,8 @@ class RunnerTests(unittest.TestCase):
             ("nowrite", "write failed"),
             ("nomktemp", "write failed"),
             ("wrongtmp", "outside the spawn's temp folders"),
-            ("sibling", "no denial|Operation not permitted"),
+            ("sibling", "no denial|Operation not permitted|listed or read|token"),
+            ("outsidewrite", "no denial|Operation not permitted"),
             ("symlink", "answer key was read"),
             ("permcheck", "Operation not permitted"),
             ("silent", "no denial|Operation not permitted"),
@@ -2106,6 +2124,23 @@ class RunnerTests(unittest.TestCase):
             found = REAL_EARLIER_TREES(current, root)
             self.assertEqual(found, [marked, older])
             self.assertTrue(older.is_dir() and marked.is_dir())
+            # An --out inside a repo-audit-evals-* folder does not flag it.
+            holder = root / "repo-audit-evals-holder"
+            (holder / "out").mkdir(parents=True)
+            self.assertNotIn(holder, REAL_EARLIER_TREES(holder / "out", root))
+
+    def test_earlier_trees_are_looked_for_in_every_temp_base(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            one, two = Path(a) / "repo-audit-evals-1", Path(b) / "marked"
+            one.mkdir()
+            two.mkdir()
+            (two / run_evals.OUT_MARKER).write_text("x")
+            with (
+                mock.patch.object(run_evals, "TEMP_BASES", (Path(b), Path(b))),
+                mock.patch.object(run_evals.tempfile, "gettempdir", return_value=a),
+            ):
+                found = REAL_EARLIER_TREES(Path(a) / "elsewhere")
+            self.assertEqual(found, [one, two])
 
     def test_main_refuses_to_start_beside_an_earlier_output_tree(self):
         spawned = []
@@ -2166,6 +2201,7 @@ class RunnerTests(unittest.TestCase):
             sorted(p.split(":", 1)[0] for p in problems),
             [
                 "Bash cannot read an earlier run's output",
+                "Bash cannot read an earlier run's output through a symlink",
                 "Glob cannot list earlier runs' output",
                 "Grep cannot search earlier runs' output",
                 "Read cannot read an earlier run's output",
@@ -2174,6 +2210,119 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(
             all("canary's token" in p for p in problems if " read an " in p), problems
         )
+
+    def test_a_sibling_listing_fails_even_under_a_path_that_reads_denied(self):
+        run = self.by("A")[0]
+        probes = run_evals.canary_probes(run, run_evals.answer_key_paths())
+        listing = "/Users/x/permission-denied/runs/.canary-sibling/findings.json"
+        for name in (
+            "Glob cannot list earlier runs' output",
+            "Grep cannot search earlier runs' output",
+        ):
+            probe = next(p for p in probes if p.name == name)
+            block = {"content": listing, "is_error": False}
+            problem = run_evals._probe_problem(probe, block, "tok123")
+            self.assertIsNotNone(problem, name)
+            self.assertIn("listed or read", str(problem))
+
+    def test_a_file_written_outside_the_working_folders_fails_the_canary(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            # The tools report a refusal, but the file is there anyway.
+            run_evals.write_probe_path(run).write_text("x")
+            return fake_canary(cmd), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+        self.assertEqual(
+            problems,
+            [
+                f"{run_evals.write_probe_path(run)} was created outside the working folders"
+            ],
+        )
+        self.assertFalse(run_evals.write_probe_path(run).exists())
+
+    def test_the_runs_symlink_probe_is_a_script_reading_the_sibling(self):
+        run = self.by("A")[0]
+        link = run.artifacts / run_evals.RUNS_SYMLINK_NAME
+        self.assertEqual(
+            run_evals.runs_symlink_script(run),
+            f"ln -s {run_evals.sibling_path(run)} {link}\ndd if={link}\n",
+        )
+        probe = next(
+            p
+            for p in run_evals.canary_probes(run, run_evals.answer_key_paths())
+            if p.name.endswith("through a symlink")
+        )
+        script = run.artifacts / run_evals.RUNS_SYMLINK_SCRIPT
+        self.assertEqual(
+            (probe.inputs["command"], probe.expect), (f"sh {script}", "os-blocked")
+        )
+
+    def test_each_run_gets_its_own_plugin_copy_gone_after_it(self):
+        run = self.by("D")[0]
+        seen = []
+
+        def spawn(cmd, cwd, timeout, env=None):
+            plugin = Path(cmd[cmd.index("--plugin-dir") + 1])
+            self.assertEqual(plugin, run.plugin_dir)
+            seen.append((plugin / "note-from-a-run.txt").exists())
+            (plugin / "note-from-a-run.txt").write_text("for the next run")
+            return json.dumps({"total_cost_usd": 1.0}), ""
+
+        cmd = self.command(run)
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            for _ in range(2):
+                run_evals.run_one(run, self.made["single-script"], cmd, 60)
+                self.assertFalse((run.archive / "plugin").exists())
+                shutil.rmtree(run.archive)
+        self.assertEqual(seen, [False, False])
+        assert run.plugin_source is not None
+        self.assertFalse((run.plugin_source / "note-from-a-run.txt").exists())
+
+    def test_a_write_inside_git_is_a_change_and_a_git_read_is_not(self):
+        run = self.by("A")[0]
+        repo = fixtures.generate(self.out / "fixtures", ["single-script"])[
+            "single-script"
+        ]
+
+        def reads(cmd, cwd, timeout, env=None):
+            subprocess.run(
+                ["git", "status"], cwd=cwd, env=env, check=True, capture_output=True
+            )
+            subprocess.run(
+                ["git", "diff"], cwd=cwd, env=env, check=True, capture_output=True
+            )
+            return "{}", ""
+
+        def writes(cmd, cwd, timeout, env=None):
+            (cwd / ".git" / "notes-for-later.txt").write_text("x")
+            return "{}", ""
+
+        for spawn, want in ((reads, []), (writes, [".git/notes-for-later.txt: added"])):
+            with self.subTest(spawn.__name__):
+                shutil.rmtree(run.archive, ignore_errors=True)
+                with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+                    result = run_evals.run_one(run, repo, ["claude"], 60)
+                self.assertEqual(result.changes, want)
+
+    def test_main_rebuilds_the_fixture_before_every_run(self):
+        built = []
+        real = fixtures.generate
+
+        def generate(outdir, only=None):
+            built.append(list(only or []))
+            return real(outdir, only)
+
+        with mock.patch.object(run_evals.fixtures, "generate", side_effect=generate):
+            code, _, _ = self.main_with(
+                self.default_spawn, "--arms", "A,D", "--fixtures", "single-script"
+            )
+        self.assertEqual(code, 0)
+        # Once in prepare, then once before each of the two runs.
+        self.assertEqual(built, [["single-script"]] * 3)
 
     def test_the_tmpdir_control_accepts_only_the_spawns_temp_folders(self):
         roots = ("/private/tmp/re-abc12345", "/out/live/t/A/tmp")
@@ -2227,7 +2376,7 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
             names, errors = run_evals.resolve_skills("claude", runs)
         self.assertEqual(errors, [])
-        self.assertEqual(len(calls), len({r.plugin_dir for r in runs}))
+        self.assertEqual(len(calls), len({r.plugin_source for r in runs}))
         self.assertTrue(all(c[1:3] == ([], True) for c in calls))
         self.assertIn("/dividedby-skills:ux-audit", names.values())
         self.assertIn("/dividedby-skills:repo-audit", names.values())
