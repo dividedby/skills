@@ -329,6 +329,153 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(out.findings[0]["also_reported_by"], ["tests"])
 
 
+class Wrapper(unittest.TestCase):
+    """Wrapper fixture rows: tokens through the selector parser, then aggregate."""
+
+    @staticmethod
+    def results(*domains: str) -> list[ag.DomainResult]:
+        return [done(d, finding(f"{d}-1", d, [("file", f"{d}.py:1")])) for d in domains]
+
+    def run_tokens(
+        self, tokens: list[str], available: Sequence[str] = sp.DOMAINS
+    ) -> ag.Aggregate:
+        return ag.aggregate(sp.parse(tokens).domains, self.results(*available))
+
+    def test_explicit_pair_runs_exactly_those_two_domains(self):
+        out = self.run_tokens(["ux", "perf"])
+        self.assertEqual(out.run_state, "complete")
+        self.assertEqual([f["domain"] for f in out.findings], ["ux", "perf"])
+
+    def test_explicit_pair_with_one_unavailable_reports_it_and_runs_the_other(self):
+        out = self.run_tokens(["ux", "perf"], available=["ux"])
+        self.assertEqual(out.run_state, "partial")
+        self.assertEqual([f["domain"] for f in out.findings], ["ux"])
+        self.assertEqual(
+            out.coverage,
+            [ag.CoverageRow("perf", None, "not-assessed", "module unavailable")],
+        )
+
+    def test_duplicate_aliases_dedupe_to_one_domain_aggregated_once(self):
+        for tokens in (["ux", "uiux", "ux"], ["uiux", "ux"], ["architecture", "arch"]):
+            with self.subTest(tokens):
+                out = self.run_tokens(tokens)
+                domain = sp.parse(tokens).domains
+                self.assertEqual(len(domain), 1)
+                self.assertEqual([f["domain"] for f in out.findings], list(domain))
+                self.assertEqual(out.run_state, "complete")
+
+    def test_requested_domain_with_no_result_is_one_unavailable_row(self):
+        out = self.run_tokens(["architecture", "arch"], available=[])
+        self.assertEqual(out.run_state, "partial")
+        self.assertEqual(
+            out.coverage,
+            [ag.CoverageRow("arch", None, "not-assessed", "module unavailable")],
+        )
+
+
+def rec(fid: str, source: str = "src/app.py:1", outcome: str = "confirmed"):
+    return ag.VerifyRecord(fid, source, outcome)
+
+
+class RequireVerified(unittest.TestCase):
+    def out(self, *findings: dict) -> ag.Aggregate:
+        domains = tuple(dict.fromkeys(f["domain"] for f in findings))
+        return ag.aggregate(
+            domains,
+            [done(d, *(f for f in findings if f["domain"] == d)) for d in domains],
+        )
+
+    def test_blocker_and_high_without_a_record_are_refused_by_id(self):
+        for severity in ("blocker", "high"):
+            with self.subTest(severity):
+                out = self.out(finding("f1", "ux", [("file", "a:1")], severity))
+                with self.assertRaisesRegex(ValueError, "f1"):
+                    ag.require_verified(out, [])
+
+    def test_every_missing_id_is_named(self):
+        out = self.out(
+            finding("f1", "ux", [("file", "a:1")], "high"),
+            finding("f2", "ux", [("file", "b:1")], "blocker"),
+            finding("f3", "ux", [("file", "c:1")], "high"),
+        )
+        with self.assertRaises(ValueError) as caught:
+            ag.require_verified(out, [rec("f3")])
+        self.assertIn("f1", str(caught.exception))
+        self.assertIn("f2", str(caught.exception))
+        self.assertNotIn("f3", str(caught.exception))
+
+    def test_severity_after_merge_decides(self):
+        shared = [("file", "cli.py:12")]
+        out = self.out(
+            finding("h1", "hygiene", shared, "low"),
+            finding("t1", "tests", shared, "high"),
+        )
+        self.assertEqual(out.findings[0]["severity"], "high")
+        with self.assertRaisesRegex(ValueError, "h1"):
+            ag.require_verified(out, [])
+        ag.require_verified(out, [rec("h1")])
+
+    def test_med_and_low_need_no_record(self):
+        out = self.out(
+            finding("f1", "ux", [("file", "a:1")], "med"),
+            finding("f2", "ux", [("file", "b:1")], "low"),
+        )
+        ag.require_verified(out, [])
+
+    def test_now_item_needs_a_record_whatever_its_severity(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "low"))
+        with self.assertRaisesRegex(ValueError, "f1"):
+            ag.require_verified(out, [], now_ids=["f1"])
+        ag.require_verified(out, [rec("f1", outcome="corrected")], now_ids=["f1"])
+
+    def test_now_item_naming_no_finding_is_refused_even_with_a_record(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "low"))
+        with self.assertRaisesRegex(ValueError, "ghost"):
+            ag.require_verified(out, [rec("ghost")], now_ids=["ghost"])
+
+    def test_record_that_does_not_count(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "high"))
+        for name, record in [
+            ("empty source", rec("f1", "")),
+            ("blank source", rec("f1", "  ")),
+            ("dropped but still in the output", rec("f1", outcome="dropped")),
+            ("another finding's record", rec("f2")),
+        ]:
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "f1"):
+                ag.require_verified(out, [record])
+
+    def test_dropped_record_for_a_finding_in_the_output_is_refused(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "low"))
+        for name, records in [
+            ("dropped alone", [rec("f1", outcome="dropped")]),
+            ("dropped and confirmed", [rec("f1"), rec("f1", outcome="dropped")]),
+        ]:
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "dropped.*f1"):
+                ag.require_verified(out, records)
+
+    def test_dropped_record_for_a_finding_not_in_the_output_is_accepted(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "low"))
+        ag.require_verified(out, [rec("gone", outcome="dropped")])
+
+    def test_unknown_outcome_is_rejected(self):
+        out = self.out(finding("f1", "ux", [("file", "a:1")], "high"))
+        with self.assertRaises(ValueError):
+            ag.require_verified(out, [rec("f1", outcome="looks-fine")])
+
+    def test_the_modules_own_verification_field_does_not_count(self):
+        f = finding("f1", "ux", [("file", "a:1")], "high")
+        f["verification"] = "verified"
+        with self.assertRaisesRegex(ValueError, "f1"):
+            ag.require_verified(self.out(f), [])
+
+    def test_all_recorded_passes(self):
+        out = self.out(
+            finding("f1", "ux", [("file", "a:1")], "high"),
+            finding("f2", "ux", [("file", "b:1")], "med"),
+        )
+        ag.require_verified(out, [rec("f1"), rec("f2")], now_ids=["f2"])
+
+
 class BadInput(unittest.TestCase):
     def test_rejected(self):
         cases = [

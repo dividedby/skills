@@ -18,6 +18,11 @@ What it decides
 - The run is `complete` only when every selected domain completed; any
   unavailable or timed-out domain makes it `partial`.
 - Duplicates (see `merge_duplicates`) across domains become one finding.
+- Independent verification (see `require_verified`): the combined output is
+  refused when a Blocker or High finding (severity after the merge), or a
+  finding the plan's "Now" column rests on, has no verify record. The record
+  comes from the verify stage, keyed by finding id; a module's own
+  `verification` field never counts.
 
 Merge rule (stages/4-verify.md, "Merge duplicates"): two findings from
 different domains are duplicates when they cite the same evidence, meaning the
@@ -64,6 +69,14 @@ SEVERITIES: tuple[str, ...] = ("blocker", "high", "med", "low")
 
 Finding = dict[str, Any]
 
+# Verify-stage outcomes. Only a finding that survived re-checking is verified:
+# "dropped" on a finding still in the output is a contradiction and is refused.
+VERIFY_CONFIRMED = "confirmed"
+VERIFY_CORRECTED = "corrected"
+VERIFY_DROPPED = "dropped"
+VERIFY_OUTCOMES: tuple[str, ...] = (VERIFY_CONFIRMED, VERIFY_CORRECTED, VERIFY_DROPPED)
+_MUST_VERIFY_SEVERITIES = ("blocker", "high")
+
 
 @dataclass(frozen=True)
 class DomainResult:
@@ -100,6 +113,19 @@ class Aggregate:
     findings: list[Finding]
     coverage: list[CoverageRow]
     merges: list[Merge] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class VerifyRecord:
+    """The verify stage's re-check of one finding.
+
+    `source` is what was re-read or re-run (a `file:line`, a command); it must
+    be non-empty or the record does not count.
+    """
+
+    finding_id: str
+    source: str
+    outcome: str
 
 
 def _evidence(finding: Finding) -> frozenset[tuple[str, str]]:
@@ -232,3 +258,52 @@ def aggregate(
 
     merged, merges = merge_duplicates(findings, owners)
     return Aggregate(COMPLETE if complete else PARTIAL, merged, coverage, merges)
+
+
+def require_verified(
+    agg: Aggregate,
+    records: Iterable[VerifyRecord],
+    now_ids: Iterable[str] = (),
+) -> None:
+    """Refuse the combined output unless the findings that matter are verified.
+
+    Required: every finding in `agg.findings` whose severity (after the merge)
+    is blocker or high, and every id in `now_ids` (the findings the plan's
+    "Now" column rests on). A required id counts as verified only with a
+    `confirmed` or `corrected` record that has a non-empty `source`. A `now_id`
+    that names no finding in the output is refused too, as is a `dropped`
+    record for any finding still in the output. Raises ValueError
+    naming every offending id; returns None when all hold.
+    """
+    verified: set[str] = set()
+    dropped: set[str] = set()
+    for record in records:
+        if record.outcome not in VERIFY_OUTCOMES:
+            raise ValueError(
+                f"unknown verify outcome {record.outcome!r} for "
+                f"{record.finding_id!r}; valid: {', '.join(VERIFY_OUTCOMES)}"
+            )
+        if record.outcome == VERIFY_DROPPED:
+            dropped.add(record.finding_id)
+        elif record.source.strip():
+            verified.add(record.finding_id)
+
+    present = {str(f.get("id")) for f in agg.findings}
+    required = {
+        str(f.get("id"))
+        for f in agg.findings
+        if f.get("severity") in _MUST_VERIFY_SEVERITIES
+    }
+    now = set(now_ids)
+    unknown = sorted(now - present)
+    unverified = sorted((required | (now & present)) - verified)
+    contradicted = sorted(dropped & present)
+    problems: list[str] = []
+    if unverified:
+        problems.append(f"no verify record: {', '.join(unverified)}")
+    if contradicted:
+        problems.append(f"dropped but still in the output: {', '.join(contradicted)}")
+    if unknown:
+        problems.append(f"Now ids not in the output: {', '.join(unknown)}")
+    if problems:
+        raise ValueError("; ".join(problems))
