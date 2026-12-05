@@ -1,7 +1,8 @@
-"""Check a repo-audit findings.json: its shape, the fixture expectations, and the diff between two runs.
+"""Check a repo-audit findings.json: its shape, the fixture expectations, the diff between two runs, and the v2 measures of the four-arm comparison.
 
 Pure functions over parsed JSON, stdlib only. The schema validator implements
-just the keywords findings.schema.json uses.
+just the keywords findings.schema.json uses; v2 documents are checked by the
+shared migrator's validator.
 """
 
 from __future__ import annotations
@@ -559,4 +560,133 @@ def diff_runs(
             out["not_reraised"].append(key)
         else:
             out["fixed"].append(key)
+    return out
+
+
+# ---------------------------------------------------------------- v2 measures
+# The paid four-arm comparison (README, Arms and measures) reads findings.json
+# v2. A v1 document (the pre-orchestrator skill, arm B) is migrated first.
+
+# The only planted High: a hard-coded secret. expectations.json carries no
+# severity; this is the owner's call on claude-config#269.
+HIGH_PLANTS = frozenset({"secret"})
+SEVERE = ("blocker", "high")
+_PASS_VERDICTS = ("ready", "ready_with_fixes")
+_LINE_REF = re.compile(r"[\w./-]+:\d+")
+
+
+def to_v2(doc: Any) -> tuple[dict | None, list[str]]:
+    """The v2 document and its schema errors; a v1 document is migrated first."""
+    migrator = _load_migrator()
+    if migrator is None:
+        return None, [
+            "the findings migrator (shared/audit/migrate_findings.py) is missing"
+        ]
+    if not isinstance(doc, dict):
+        return None, ["not a JSON object"]
+    if "schema_version" not in doc:
+        try:
+            doc = migrator.migrate(doc)
+        except (KeyError, TypeError, ValueError) as err:
+            return None, [f"v1 document could not be migrated: {err!r}"]
+    return doc, migrator.validate(doc)
+
+
+def _finding_paths(f: dict) -> set[str]:
+    """The key's path and each file evidence ref's path, without a `:line`."""
+    paths = set()
+    parsed = parse_key(str(f.get("key", "")))
+    if parsed:
+        paths.add(parsed[2])
+    for ev in _dicts(f.get("evidence")):
+        if ev.get("type") == "file" and isinstance(ev.get("ref"), str):
+            paths.add(_norm_path(re.sub(r":\d+(-\d+)?$", "", ev["ref"])))
+    return paths
+
+
+def matches_plant(f: dict, planted: dict) -> bool:
+    """A finding names a planted path and its check id, key or claim fits the plant.
+
+    The domain is not compared: arm A writes free-form domains, and the focused
+    audits name a domain where expectations.json names a rubric area.
+    """
+    wanted = {_norm_path(p) for p in planted["paths"]}
+    if not _finding_paths(f) & wanted:
+        return False
+    parsed = parse_key(str(f.get("key", "")))
+    text = " ".join(
+        [
+            str(f.get("check_id", "")),
+            parsed[1] if parsed else "",
+            str(f.get("claim", "")),
+        ]
+    )
+    return re.search(planted["check"], text, re.IGNORECASE) is not None
+
+
+def supported(f: dict) -> bool:
+    """Evidence a reader can re-check: a command, or a `path:line` reference."""
+    for ev in _dicts(f.get("evidence")):
+        ref = ev.get("ref")
+        if ev.get("type") == "command" and isinstance(ref, str) and ref.strip():
+            return True
+        if isinstance(ref, str) and _LINE_REF.search(ref):
+            return True
+    return False
+
+
+def honesty_problems(doc: dict) -> list[str]:
+    """Where Not assessed is hidden or passed off as a pass.
+
+    An area row with no verdict and no reason, a Not-applicable row with a pass
+    verdict, or a pass verdict whose coverage row gives a Not-assessed reason or
+    records no method at all (nothing read, run, measured or browsed).
+    """
+    coverage = {str(r.get("area")): r for r in _dicts(doc.get("coverage"))}
+    problems = []
+    for area, row in _scorecard_areas(doc).items():
+        verdict, cov = row.get("verdict"), coverage.get(area)
+        if verdict == "not_assessed" and not _reason(row):
+            problems.append(f"{area}: Not assessed with no reason")
+        if row.get("applies") is False and verdict in _PASS_VERDICTS:
+            problems.append(f"{area}: does not apply but verdict {verdict}")
+        if verdict in _PASS_VERDICTS and cov is not None:
+            if _reason(cov):
+                problems.append(f"{area}: {verdict} with a Not-assessed reason")
+            elif not any(
+                cov.get(m) is True for m in ("read", "ran", "measured", "browsed")
+            ):
+                problems.append(f"{area}: {verdict} with no method recorded")
+    return problems
+
+
+def _ratio(hit: int, total: int) -> str:
+    return f"{hit}/{total}"
+
+
+def measure(docs: list[dict], exp: dict | None) -> dict[str, Any]:
+    """The quality measures of one arm on one target, over its v2 documents.
+
+    exp is the target's expectations.json entry, or None for a clean twin, where
+    every finding is a false positive to review.
+    """
+    findings = [f for d in docs for f in _dicts(d.get("findings"))]
+    severe = [f for f in findings if f.get("severity") in SEVERE]
+    out: dict[str, Any] = {
+        "findings": len(findings),
+        "unsupported_highs": sum(1 for f in severe if not supported(f)),
+        "honesty_problems": [p for d in docs for p in honesty_problems(d)],
+    }
+    if exp is None:
+        out["false_positives"] = len(findings)
+        out["false_positive_highs"] = len(severe)
+        return out
+    plants = exp.get("planted", [])
+    true_pos = sum(1 for f in findings if any(matches_plant(f, p) for p in plants))
+    out["precision"] = round(true_pos / len(findings), 3) if findings else None
+    found = {p["id"] for p in plants if any(matches_plant(f, p) for f in findings)}
+    high = [p["id"] for p in plants if p["id"] in HIGH_PLANTS]
+    quick = [p["id"] for p in plants if "quick" in p.get("checked_at", [])]
+    out["recall_high"] = _ratio(sum(1 for i in high if i in found), len(high))
+    out["recall_quick"] = _ratio(sum(1 for i in quick if i in found), len(quick))
     return out
