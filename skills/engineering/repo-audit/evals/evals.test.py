@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1616,33 +1617,73 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertTrue(problems[0].startswith(f"{name}: no "), problems)
 
-    def test_the_sweep_removes_only_this_runners_stale_temp_folders(self):
+    def test_the_sweep_removes_only_folders_whose_runner_is_gone(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        max_age = 100.0
+        old = time.time() - max_age - 10
         with tempfile.TemporaryDirectory() as base:
             root = Path(base)
-            stale = root / "re-ab_cd123"
-            (stale / f"claude-{os.getuid()}").mkdir(parents=True)
+
+            def folder(name: str, pid: str | None = None, aged: bool = False):
+                path = root / name
+                (path / f"claude-{os.getuid()}").mkdir(parents=True)
+                if pid is not None:
+                    (path / run_evals.CHILD_TMP_OWNER).write_text(pid)
+                if aged:
+                    os.utime(path, (old, old))
+                return path
+
+            dead_pid = folder("re-deadpid1", str(dead.pid))
+            folder("re-livepid1", str(os.getpid()), aged=True)
+            old_bare = folder("re-oldbare1", aged=True)
+            folder("re-newbare1")
+            old_junk = folder("re-oldjunk1", "not-a-pid", aged=True)
+            folder("re-newjunk1", "not-a-pid")
             other = root / "elsewhere"
             other.mkdir()
             (root / "re-linkto99").symlink_to(other)
             (root / "re-afile123").write_text("x")
-            (root / "re-short").mkdir()
-            (root / "re-toolong123").mkdir()
-            removed = run_evals.sweep_child_tmps(root)
-            self.assertEqual(removed, [stale])
+            folder("re-short", str(dead.pid))
+            folder("re-toolong123", str(dead.pid))
+            mine = run_evals.os.getuid()
+            with mock.patch.object(run_evals.os, "getuid", return_value=mine + 1):
+                self.assertEqual(run_evals.sweep_child_tmps(max_age, root), [])
+            removed = run_evals.sweep_child_tmps(max_age, root)
+            self.assertEqual(removed, sorted([dead_pid, old_bare, old_junk]))
             self.assertEqual(
                 sorted(p.name for p in root.iterdir()),
                 [
                     "elsewhere",
                     "re-afile123",
                     "re-linkto99",
+                    "re-livepid1",
+                    "re-newbare1",
+                    "re-newjunk1",
                     "re-short",
                     "re-toolong123",
                 ],
             )
-            mine = run_evals.os.getuid()
-            (root / "re-other123").mkdir()
-            with mock.patch.object(run_evals.os, "getuid", return_value=mine + 1):
-                self.assertEqual(run_evals.sweep_child_tmps(root), [])
+
+    def test_the_sweep_lists_only_folders_actually_gone(self):
+        with tempfile.TemporaryDirectory() as base:
+            path = Path(base) / "re-stuck123"
+            path.mkdir()
+            (path / run_evals.CHILD_TMP_OWNER).write_text("999999999")
+            with (
+                mock.patch.object(run_evals, "_pid_alive", return_value=False),
+                mock.patch.object(run_evals.shutil, "rmtree"),
+            ):
+                self.assertEqual(run_evals.sweep_child_tmps(1.0, Path(base)), [])
+            self.assertTrue(path.is_dir())
+
+    def test_a_spawn_temp_folder_names_its_runner(self):
+        tmp = run_evals.child_tmp()
+        try:
+            owner = (tmp / run_evals.CHILD_TMP_OWNER).read_text().strip()
+            self.assertEqual(owner, str(os.getpid()))
+        finally:
+            shutil.rmtree(tmp)
 
     def test_main_sweeps_stale_temp_folders_before_any_spawn(self):
         order = []
@@ -1653,8 +1694,9 @@ class RunnerTests(unittest.TestCase):
                 return self.init_line(slash_commands=self.all_loaded()), ""
             return fake_canary(cmd, leak="key"), ""
 
-        def sweep():
+        def sweep(max_age_s, base=None):
             order.append("sweep")
+            self.assertGreaterEqual(max_age_s, 60 * 60)
             return []
 
         with (

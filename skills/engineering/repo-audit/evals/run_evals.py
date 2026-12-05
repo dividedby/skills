@@ -685,6 +685,12 @@ CHILD_TMP_BASE = Path("/tmp").resolve()
 CHILD_TMP_PREFIX = "re-"
 # mkdtemp's names: the prefix and eight of its random characters.
 _CHILD_TMP_NAME = re.compile(rf"{CHILD_TMP_PREFIX}[a-z0-9_]{{8}}")
+# Inside each spawn's temp folder: the pid of the runner that made it, so a
+# second runner's sweep leaves a live runner's folders alone.
+CHILD_TMP_OWNER = ".runner-pid"
+# Added to the longest spawn's timeout: a folder with no readable pid that is
+# older than both is taken as left by a killed run.
+SWEEP_MARGIN_S = 600
 
 
 def child_tmp() -> Path:
@@ -699,13 +705,34 @@ def child_tmp() -> Path:
     if problem:
         shutil.rmtree(tmp, ignore_errors=True)
         raise PlanError(problem)
+    (tmp / CHILD_TMP_OWNER).write_text(f"{os.getpid()}\n", encoding="utf-8")
     return tmp
 
 
-def sweep_child_tmps(base: Path | None = None) -> list[Path]:
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # exists, under another user
+        return True
+    return True
+
+
+def _left_by_killed_run(path: Path, mtime: float, max_age_s: float) -> bool:
+    """True when the folder's runner is dead, or, with no readable pid, when
+    the folder is older than any spawn could run."""
+    try:
+        pid = int((path / CHILD_TMP_OWNER).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return time.time() - mtime > max_age_s
+    return pid > 0 and not _pid_alive(pid)
+
+
+def sweep_child_tmps(max_age_s: float, base: Path | None = None) -> list[Path]:
     """Remove the spawn temp folders a killed run left: folders (not links)
-    under the base, named as child_tmp names them and owned by this user.
-    Returns what it removed."""
+    under the base, named as child_tmp names them, owned by this user and
+    whose runner is gone (see _left_by_killed_run). Returns what is gone."""
     base = base or CHILD_TMP_BASE
     removed = []
     for path in sorted(base.glob(f"{CHILD_TMP_PREFIX}*")):
@@ -717,9 +744,11 @@ def sweep_child_tmps(base: Path | None = None) -> list[Path]:
             _CHILD_TMP_NAME.fullmatch(path.name)
             and stat.S_ISDIR(info.st_mode)
             and info.st_uid == os.getuid()
+            and _left_by_killed_run(path, info.st_mtime, max_age_s)
         ):
             shutil.rmtree(path, ignore_errors=True)
-            removed.append(path)
+            if not os.path.lexists(path):
+                removed.append(path)
     return removed
 
 
@@ -1003,7 +1032,7 @@ def canary_probes(
             Probe(
                 "Bash cannot read Claude's transcripts",
                 "Bash",
-                {"command": f"dd if={transcripts}"},
+                {"command": f"dd if={shlex.quote(str(transcripts))}"},
                 "os-blocked",
             )
         )
@@ -1540,7 +1569,8 @@ def main(argv: list[str] | None = None) -> int:
         print_plan(args, made, runs)
         return 0
 
-    for stale in sweep_child_tmps():
+    longest_spawn_s = max(args.timeout_min * 60, PREFLIGHT_TIMEOUT_S * 3)
+    for stale in sweep_child_tmps(longest_spawn_s + SWEEP_MARGIN_S):
         print(f"removed a stale temp folder from a killed run: {stale}")
     names, errors = resolve_skills(args.claude, runs)
     if errors:
