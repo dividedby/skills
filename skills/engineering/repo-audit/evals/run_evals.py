@@ -891,14 +891,24 @@ def _project_entries() -> set[str]:
 
 
 def new_project_folders(before: set[str], cwd: Path) -> list[str]:
-    """Folders under ~/.claude/projects made since before for cwd. Long names
-    may be cut short, so a match on the first 100 characters counts."""
+    """Folders under ~/.claude/projects made since before for cwd. Claude
+    Code (2.1.309) uses the slug whole up to 200 characters and cuts a longer
+    one to 200 characters plus "-<hash>"."""
     slugs = project_slugs(cwd)
     return sorted(
         name
         for name in _project_entries() - before
-        if any(name[:100] == slug[:100] for slug in slugs)
+        if any(_slug_names(slug, name) for slug in slugs)
     )
+
+
+SLUG_MAX = 200
+
+
+def _slug_names(slug: str, name: str) -> bool:
+    if len(slug) <= SLUG_MAX:
+        return name == slug
+    return name.startswith(slug[:SLUG_MAX] + "-")
 
 
 def tidy_project_folders(before: set[str], cwd: Path) -> list[Path]:
@@ -906,10 +916,20 @@ def tidy_project_folders(before: set[str], cwd: Path) -> list[Path]:
     holds no file (Claude Code leaves an empty one, with an empty memory/
     folder, per cwd). Folders are removed bottom-up with rmdir, which never
     removes a folder with anything left in it. Returns the folders that hold
-    a file: kept, for the caller to report."""
+    a file, or that is not a real folder (a link): kept, for the caller to
+    report."""
     kept = []
     for name in new_project_folders(before, cwd):
         top = claude_projects() / name
+        # Only a real folder: os.walk would follow a link at top into its
+        # target and rmdir there. Below top, os.walk does not follow links.
+        try:
+            info = os.lstat(top)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            kept.append(top)
+            continue
         has_file = any(
             names or any((Path(root) / d).is_symlink() for d in dirs)
             for root, dirs, names in os.walk(top)

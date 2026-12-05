@@ -2385,6 +2385,31 @@ class RunnerTests(unittest.TestCase):
                     if left:
                         self.assertIn("holds files", problems[0])
 
+    def test_a_symlinked_project_folder_is_reported_and_its_target_untouched(self):
+        with tempfile.TemporaryDirectory() as home:
+            projects = Path(home) / ".claude" / "projects"
+            projects.mkdir(parents=True)
+            victim = Path(home) / "victim"
+            (victim / "a" / "b").mkdir(parents=True)
+            cwd = Path(home) / "cwd"
+            slug = min(run_evals.project_slugs(cwd))
+            (projects / slug).symlink_to(victim)
+            with mock.patch.object(Path, "home", return_value=Path(home)):
+                kept = run_evals.tidy_project_folders(set(), cwd)
+            self.assertEqual(kept, [projects / slug])
+            self.assertTrue((victim / "a" / "b").is_dir())
+            self.assertTrue((projects / slug).is_symlink())
+
+    def test_a_project_folder_matches_claude_codes_slug_rule(self):
+        short = "-a-b"
+        long = "-x" * 150  # 300 characters: cut to 200 plus "-<hash>"
+        match = run_evals._slug_names
+        self.assertTrue(match(short, short))
+        self.assertFalse(match(short, short + "-c"))
+        self.assertTrue(match(long, long[:200] + "-k3j2"))
+        self.assertFalse(match(long, long[:199] + "y-k3j2"))
+        self.assertFalse(match(long, long[:150]))
+
     def test_a_preflight_leaves_no_empty_project_folder(self):
         with tempfile.TemporaryDirectory() as home:
             projects = Path(home) / ".claude" / "projects"
