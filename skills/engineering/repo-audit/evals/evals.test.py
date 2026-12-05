@@ -791,41 +791,422 @@ class DiffTests(unittest.TestCase):
         self.assertIsNone(fc.parse_key("security:only"))
 
 
-class RunnerTests(unittest.TestCase):
-    def test_default_skill_name_matches_the_plugin_and_skill(self):
-        plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text())
-        frontmatter = (SKILL_DIR / "SKILL.md").read_text().split("---")[1]
-        match = re.search(r"^name:\s*(\S+)", frontmatter, re.MULTILINE)
-        assert match is not None
-        self.assertEqual(run_evals.DEFAULT_SKILL, f"/{plugin['name']}:{match.group(1)}")
+TWINS = list(fixtures.CLEAN_TWINS)
 
-    def test_run_cannot_use_publish_send_or_edit_tools(self):
-        for tool in run_evals.ALLOWED_TOOLS:
-            self.assertNotRegex(tool.lower(), r"artifact|publish|send|edit")
-        cmd = run_evals.build_command(
-            "claude", "/p:s", "quick", Path("/plug"), Path("/art"), 10
-        )
-        self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "Artifact")
-        self.assertNotIn("Artifact", cmd[cmd.index("--allowedTools") + 1])
 
-    def test_command_carries_the_flags_and_budget(self):
-        cmd = run_evals.build_command(
-            "claude", "/p:s", "quick", Path("/plug"), Path("/art"), 10
+def old_ref_available() -> bool:
+    out = run_evals._git_out(
+        REPO_ROOT, "rev-parse", "--verify", "-q", f"{run_evals.OLD_REF}^{{commit}}"
+    )
+    return bool(out.strip())
+
+
+class CleanTwinTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        root = Path(cls.tmp.name)
+        cls.first = fixtures.generate(root / "first", TWINS)
+        cls.second = fixtures.generate(root / "second", TWINS)
+
+    def test_twins_are_deterministic_and_built_only_when_named(self):
+        for name in TWINS:
+            with self.subTest(name):
+                self.assertEqual(head(self.first[name]), head(self.second[name]))
+                self.assertNotIn(name, fixtures.FIXTURES)
+        self.assertEqual(
+            set(fixtures.CLEAN_TWINS.values()), {"workspace", "static-site"}
         )
-        self.assertEqual(cmd[:2], ["claude", "-p"])
-        self.assertTrue(cmd[2].startswith("/p:s quick"))
-        self.assertIn("/art/findings.json", cmd[2])
-        for flag, value in [
-            ("--max-budget-usd", "10"),
-            ("--plugin-dir", "/plug"),
-            ("--permission-mode", "dontAsk"),
-            ("--add-dir", "/art"),
-            ("--output-format", "json"),
+
+    def test_twins_have_no_answer_key_entry(self):
+        for name in TWINS:
+            self.assertNotIn(name, EXPECTATIONS["fixtures"])
+
+    def test_every_planted_defect_of_the_original_is_fixed(self):
+        for twin, original in fixtures.CLEAN_TWINS.items():
+            repo = self.first[twin]
+            names = tracked(repo)
+            texts = {n: (repo / n).read_text() for n in names}
+            for planted in EXPECTATIONS["fixtures"][original]["planted"]:
+                with self.subTest(twin=twin, planted=planted["id"]):
+                    self.assert_fixed(repo, names, texts, planted)
+
+    def assert_fixed(self, repo, names, texts, planted) -> None:
+        paths = planted["paths"]
+        everything = "\n".join(texts.values())
+        pid = planted["id"]
+        if pid == "secret":
+            self.assertIsNone(SECRET_RE.search(everything))
+        elif pid == "stale-constant":
+            self.assertNotRegex(everything, r"VALID_UNTIL|20\d\d-\d\d-\d\d")
+        elif pid == "duplicate-file":
+            present = [p for p in paths if p in names]
+            self.assertLessEqual(len(present), 1, present)
+        elif pid == "doc-command-missing":
+            for command in ("pnpm run report", "npm run build", "make report"):
+                self.assertNotIn(command, texts["README.md"])
+        elif pid == "viewport-overflow":
+            self.assertNotRegex(texts["styles.css"], r"(?<!max-)width:\s*\d+px")
+        elif pid == "low-contrast":
+            self.assertNotIn("#b5b5b5", texts["styles.css"])
+        elif pid == "repeated-fact":
+            self.assertEqual(texts["index.html"].count("$28.00"), 1)
+        elif pid == "internal-label":
+            shown = texts["js/order.js"].split("textContent")[1]
+            for key in ("pickup_window", "allergen_flag", "box_size"):
+                self.assertNotIn(f'"{key}', shown)
+        elif pid == "action-list":
+            section = texts["index.html"].split('class="before-you-order"')[1]
+            section = section.split("</section>")[0]
+            self.assertLessEqual(section.count("<li>"), 3)
+            self.assertNotIn("call", section.lower())
+        elif pid == "measured-layout-test":
+            self.assertNotIn("measureText", texts[paths[0]])
+        else:
+            self.fail(f"no fixed-check for plant {pid}")
+
+
+def sample_v2() -> dict:
+    doc, errors = fc.to_v2(SAMPLE)
+    assert doc is not None and not errors, errors
+    return doc
+
+
+def v2(findings: list[dict], **extra) -> dict:
+    doc = sample_v2()
+    doc["findings"] = findings
+    doc.update(extra)
+    return doc
+
+
+def finding(key: str, severity: str = "med", evidence=None, claim: str = "") -> dict:
+    base = sample_v2()["findings"][0]
+    area, check, _path = key.split(":", 2)
+    base.update(
+        key=key,
+        domain=area,
+        check_id=check,
+        severity=severity,
+        claim=claim,
+        evidence=evidence if evidence is not None else [],
+    )
+    return base
+
+
+class MeasureTests(unittest.TestCase):
+    EXP = EXPECTATIONS["fixtures"]["single-script"]
+
+    def test_a_v1_document_is_migrated_and_checked_against_v2(self):
+        doc, errors = fc.to_v2(SAMPLE)
+        self.assertEqual(errors, [])
+        assert doc is not None
+        self.assertEqual(doc["schema_version"], 2)
+        broken = dict(doc, schema_version=3)
+        self.assertTrue(fc.to_v2(broken)[1])
+        self.assertTrue(fc.to_v2([])[1])
+        self.assertTrue(fc.to_v2({"findings": [{"key": "x"}]})[1])
+
+    def test_the_sample_scores_full_recall_and_precision_on_its_fixture(self):
+        got = fc.measure([sample_v2()], self.EXP)
+        self.assertEqual(
+            (got["precision"], got["recall_high"], got["recall_quick"]),
+            (1.0, "1/1", "4/4"),
+        )
+        self.assertEqual((got["unsupported_highs"], got["honesty_problems"]), (0, []))
+
+    def test_a_plant_matches_on_path_and_check_whatever_the_domain(self):
+        secret = self.EXP["planted"][0]
+        for label, f, want in [
+            ("focused domain", finding("security:secrets:config.ini"), True),
+            (
+                "free-form domain, claim",
+                finding("creds:c1:config.ini", claim="Hard-coded token"),
+                True,
+            ),
+            (
+                "evidence path",
+                finding(
+                    "x:token:.", evidence=[{"type": "file", "ref": "config.ini:3"}]
+                ),
+                True,
+            ),
+            ("other path", finding("security:secrets:tool.py"), False),
+            ("other check", finding("security:license:config.ini"), False),
         ]:
-            self.assertEqual(cmd[cmd.index(flag) + 1], value)
-        self.assertIn("--no-session-persistence", cmd)
+            with self.subTest(label):
+                self.assertEqual(fc.matches_plant(f, secret), want)
 
-    def test_dry_run_generates_prints_and_never_spawns_claude(self):
+    def test_precision_and_recall_count_findings_and_plants(self):
+        docs = [
+            v2(
+                [
+                    finding(
+                        "security:secrets:config.ini",
+                        "high",
+                        [{"type": "command", "ref": "git grep -n token"}],
+                    )
+                ]
+            ),
+            v2([finding("arch:naming:tool.py"), finding("hygiene:license:README.md")]),
+        ]
+        got = fc.measure(docs, self.EXP)
+        self.assertEqual(got["findings"], 3)
+        self.assertEqual(got["precision"], 0.333)
+        self.assertEqual(got["recall_high"], "1/1")
+        self.assertEqual(got["recall_quick"], "1/4")
+        self.assertIsNone(fc.measure([v2([])], self.EXP)["precision"])
+
+    def test_a_high_needs_a_command_or_a_path_and_line(self):
+        for label, evidence, want in [
+            ("command", [{"type": "command", "ref": "grep -n token config.ini"}], True),
+            ("file and line", [{"type": "file", "ref": "config.ini:3"}], True),
+            ("text with a line", [{"type": "text", "ref": "see config.ini:3"}], True),
+            ("file only", [{"type": "file", "ref": "config.ini"}], False),
+            ("prose", [{"type": "text", "ref": "a token is committed"}], False),
+            ("empty command", [{"type": "command", "ref": " "}], False),
+            ("none", [], False),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(fc.supported({"evidence": evidence}), want)
+        doc = v2(
+            [
+                finding("security:a:x", "blocker"),
+                finding("security:b:x", "high", [{"type": "file", "ref": "x:1"}]),
+                finding("security:c:x", "med"),
+            ]
+        )
+        self.assertEqual(fc.measure([doc], None)["unsupported_highs"], 1)
+
+    def test_not_assessed_is_never_passed_off_as_a_pass(self):
+        def doc(row: dict, cov: dict) -> dict:
+            base = {
+                "area": "security",
+                "applies": True,
+                "verdict": "ready",
+                "not_assessed_reason": None,
+                "top_finding": None,
+            }
+            methods = {
+                "area": "security",
+                "read": True,
+                "ran": False,
+                "measured": False,
+                "browsed": False,
+                "not_assessed_reason": None,
+                "skipped_methods": [],
+            }
+            return v2(
+                [],
+                scorecard={
+                    "overall": "ready",
+                    "blockers": [],
+                    "areas": [dict(base, **row)],
+                    "packages": [],
+                },
+                coverage=[dict(methods, **cov)],
+            )
+
+        for label, row, cov, want in [
+            ("read and passed", {}, {}, None),
+            (
+                "not assessed with a reason",
+                {"verdict": "not_assessed", "not_assessed_reason": "Depth: quick"},
+                {"not_assessed_reason": "Depth: quick"},
+                None,
+            ),
+            ("not assessed, no reason", {"verdict": "not_assessed"}, {}, "no reason"),
+            (
+                "pass with a not-assessed reason",
+                {},
+                {"not_assessed_reason": "Needs a browser"},
+                "Not-assessed reason",
+            ),
+            ("pass with no method", {}, {"read": False}, "no method"),
+            (
+                "not applicable but a pass",
+                {"applies": False, "not_assessed_reason": "no UI"},
+                {},
+                "does not apply",
+            ),
+        ]:
+            with self.subTest(label):
+                problems = fc.honesty_problems(doc(row, cov))
+                if want is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(want, problems[0])
+
+    def test_every_finding_on_a_clean_twin_is_a_false_positive(self):
+        doc = v2([finding("security:a:x", "high"), finding("ux:b:y")])
+        got = fc.measure([doc], None)
+        self.assertEqual((got["false_positives"], got["false_positive_highs"]), (2, 1))
+        self.assertNotIn("precision", got)
+
+
+class RunnerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.out = Path(cls.tmp.name)
+        arms = "A,B,C,D" if old_ref_available() else "A,C,D"
+        cls.args = run_evals.parse_args(
+            ["--dry-run", "--arms", arms, "--fixtures", "single-script,workspace-clean"]
+        )
+        cls.made, cls.runs = run_evals.prepare(cls.args, cls.out)
+        cls.audits = run_evals.focused_audits(cls.out / "plugins" / "current")
+
+    def by(self, arm: str, target: str = "single-script") -> list:
+        return [r for r in self.runs if r.arm == arm and r.target == target]
+
+    def command(self, run) -> list[str]:
+        slash = run_evals.default_slash(run.skill) if run.skill else None
+        return run_evals.build_command("claude", run_evals.DEFAULT_MODEL, run, slash)
+
+    def test_runs_go_target_by_target_with_every_arm_in_order(self):
+        targets = [r.target for r in self.runs]
+        self.assertEqual(
+            targets, sorted(targets, key=["single-script", "workspace-clean"].index)
+        )
+        for target in ("single-script", "workspace-clean"):
+            arms = [r.arm for r in self.runs if r.target == target]
+            self.assertEqual(arms, sorted(arms))
+            self.assertEqual(sorted(set(arms)), self.args.arms)
+
+    def test_arm_c_runs_each_registered_focused_audit_on_its_own_with_a_lower_cap(self):
+        plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text())
+        registered = sorted(
+            Path(p).name
+            for p in plugin["skills"]
+            if Path(p).name.endswith("-audit") and Path(p).name != "repo-audit"
+        )
+        runs = self.by("C")
+        self.assertEqual(sorted(r.skill for r in runs), registered)
+        self.assertEqual(len({r.artifacts for r in runs}), len(runs))
+        for run in runs:
+            with self.subTest(run.skill):
+                self.assertEqual(run.cap, 3)
+                usage = (
+                    (REPO_ROOT / "skills" / "engineering" / str(run.skill) / "SKILL.md")
+                    .read_text()
+                    .split("\n## Usage", 1)[1]
+                )
+                line = re.search(rf"`/{run.skill}\b[^`]*`", usage)
+                assert line is not None
+                takes = "--depth" in line.group(0)
+                self.assertEqual(run.skill_args, "--depth quick" if takes else "")
+        self.assertIn(("arch-audit", False), self.audits)
+        self.assertIn(("hygiene-audit", True), self.audits)
+
+    def test_each_arms_prompt_and_command(self):
+        heads = {
+            "B": "/dividedby-skills:repo-audit quick\n",
+            "D": "/dividedby-skills:repo-audit --all --depth quick\n",
+        }
+        for run in [r for r in self.runs if r.target == "single-script"]:
+            arm = run.arm
+            with self.subTest(run.label):
+                cmd = self.command(run)
+                prompt = cmd[2]
+                if arm == "A":
+                    self.assertTrue(
+                        prompt.startswith("Audit this repository read-only")
+                    )
+                else:
+                    want = heads.get(arm) or (
+                        f"/dividedby-skills:{run.skill} {run.skill_args}".rstrip()
+                        + "\n"
+                    )
+                    self.assertTrue(prompt.startswith(want), prompt[:80])
+                self.assertIn(str(run.artifacts / "findings.json"), prompt)
+                self.assertNotIn("Stage", prompt)
+                for flag, value in [
+                    ("--model", "claude-opus-5-5"),
+                    ("--max-budget-usd", f"{run_evals.ARM_CAP_USD[arm]:g}"),
+                    ("--permission-mode", "dontAsk"),
+                    ("--add-dir", str(run.artifacts)),
+                    ("--output-format", "json"),
+                ]:
+                    self.assertEqual(cmd[cmd.index(flag) + 1], value)
+                self.assertIn("--no-session-persistence", cmd)
+                disallowed = cmd[cmd.index("--disallowedTools") + 1].split(",")
+                self.assertIn("Artifact", disallowed)
+                for tool in cmd[cmd.index("--allowedTools") + 1].split(","):
+                    self.assertNotRegex(
+                        tool.lower(), r"artifact|publish|send|edit|skill"
+                    )
+                if arm == "A":
+                    self.assertNotIn("--plugin-dir", cmd)
+                    self.assertIn("Skill", disallowed)
+                    self.assertIn(
+                        str(run.artifacts / "findings.v2.schema.json"), prompt
+                    )
+                else:
+                    plugin = "old" if arm == "B" else "current"
+                    self.assertEqual(
+                        cmd[cmd.index("--plugin-dir") + 1],
+                        str(self.out / "plugins" / plugin),
+                    )
+
+    def test_arm_a_gets_the_v2_schema_in_its_output_folder(self):
+        run = self.by("A")[0]
+        run_evals.prepare_artifacts(run)
+        self.assertEqual(
+            (run.artifacts / "findings.v2.schema.json").read_bytes(),
+            run_evals.SCHEMA_V2.read_bytes(),
+        )
+
+    def test_no_answer_key_is_reachable_from_any_run(self):
+        for run in self.runs:
+            run_evals.prepare_artifacts(run)
+            dirs = run_evals.reachable_dirs(run, self.made[run.target])
+            with self.subTest(run.target + " " + run.label):
+                self.assertEqual(run_evals.answer_keys_in(dirs), [])
+                for d in dirs:
+                    self.assertNotIn(
+                        HERE.resolve(), [d.resolve(), *d.resolve().parents]
+                    )
+        plugins = self.out / "plugins"
+        self.assertEqual(list(plugins.rglob("expectations.json")), [])
+        self.assertFalse(
+            (
+                plugins / "current" / "skills" / "engineering" / "repo-audit" / "evals"
+            ).exists()
+        )
+        self.assertTrue(
+            (
+                plugins
+                / "current"
+                / "skills"
+                / "engineering"
+                / "repo-audit"
+                / "SKILL.md"
+            ).is_file()
+        )
+
+    def test_the_answer_key_check_finds_a_copy_under_any_name_and_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hidden = Path(tmp) / "deep" / "notes.txt"
+            hidden.parent.mkdir()
+            hidden.write_bytes((HERE / "expectations.json").read_bytes())
+            self.assertEqual(run_evals.answer_keys_in([Path(tmp)]), [hidden])
+            self.assertTrue(run_evals.answer_keys_in([SKILL_DIR / "stages"]) == [])
+        self.assertIn(
+            HERE / "expectations.json",
+            run_evals.answer_keys_in([REPO_ROOT / "docs" / "adr", SKILL_DIR]),
+        )
+
+    @unittest.skipUnless(old_ref_available(), f"tag {run_evals.OLD_REF} not fetched")
+    def test_arm_b_runs_the_tagged_skill(self):
+        rel = "skills/engineering/repo-audit/SKILL.md"
+        tagged = run_evals._git_out(REPO_ROOT, "show", f"{run_evals.OLD_REF}:{rel}")
+        self.assertTrue(tagged)
+        self.assertEqual((self.out / "plugins" / "old" / rel).read_text(), tagged)
+        self.assertNotEqual(tagged, (REPO_ROOT / rel).read_text())
+
+    def test_dry_run_prints_every_run_in_order_and_never_spawns_claude(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
@@ -834,33 +1215,169 @@ class RunnerTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             code = run_evals.main(
-                ["--dry-run", "--out", tmp, "--fixtures", "single-script"]
+                [
+                    "--dry-run",
+                    "--out",
+                    tmp,
+                    "--arms",
+                    "A,C,D",
+                    "--fixtures",
+                    "single-script,static-site-clean",
+                ]
             )
             self.assertEqual(code, 0)
             self.assertTrue(
-                (Path(tmp) / "fixtures" / "single-script" / ".git").is_dir()
+                (Path(tmp) / "fixtures" / "static-site-clean" / ".git").is_dir()
             )
         text = out.getvalue()
-        self.assertIn("# single-script: cwd", text)
-        self.assertIn("--max-budget-usd 10", text)
-        self.assertEqual(text.count("claude -p"), 1)
+        n = 2 * (2 + len(self.audits))
+        self.assertEqual(text.count("\nclaude -p "), n)
+        self.assertIn("# 01 single-script / A (no skill)", text)
+        self.assertIn(f"# {n:02d} static-site-clean / D (composed)", text)
+        self.assertIn("total $100", text)
+        self.assertIn("preflight", text)
 
-    def test_dry_run_says_the_preflight_would_run_and_which_names_it_tries(self):
+    def test_unknown_arm_or_fixture_is_an_error(self):
+        for argv in (["--fixtures", "nope"], ["--arms", "E"]):
+            with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(run_evals.main(["--dry-run", *argv]), 2)
+
+    def test_the_total_cap_counts_actual_spend_plus_the_next_runs_cap(self):
+        self.assertTrue(run_evals.cap_allows(90, 10, 100))
+        self.assertFalse(run_evals.cap_allows(90.01, 10, 100))
+        self.assertTrue(run_evals.cap_allows(97, 3, 100))
+        ok = run_evals.Cost(2.5, 1, 1, "ok")
+        lost = run_evals.Cost(0, 0, 0, "no result JSON")
+        self.assertEqual(
+            (run_evals.spent(ok, 10), run_evals.spent(lost, 10)), (2.5, 10)
+        )
+
+    @staticmethod
+    def init_line(**fields) -> str:
+        event = {"type": "system", "subtype": "init", "slash_commands": [], **fields}
+        return json.dumps({"type": "hook", "subtype": "x"}) + "\n" + json.dumps(event)
+
+    def all_loaded(self) -> list[str]:
+        return [f"dividedby-skills:{n}" for n, _ in self.audits] + [
+            "dividedby-skills:repo-audit"
+        ]
+
+    def test_main_stops_before_a_run_whose_cap_could_cross_the_total(self):
+        started = []
+
+        def spawn(cmd, cwd, timeout, until_init=False):
+            if until_init:
+                return self.init_line(slash_commands=self.all_loaded()), ""
+            started.append(cmd[2].split("\n")[0])
+            return json.dumps({"total_cost_usd": 9.5}), ""
+
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(
-                run_evals, "run_claude", side_effect=AssertionError("spawned claude")
-            ),
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
-            run_evals.main(["--dry-run", "--out", tmp, "--fixtures", "single-script"])
-        text = out.getvalue()
-        self.assertIn("preflight", text)
-        self.assertIn("/dividedby-skills:repo-audit, /repo-audit", text)
+            code = run_evals.main(
+                [
+                    "--out",
+                    tmp,
+                    "--arms",
+                    "A,D",
+                    "--fixtures",
+                    "single-script,docs-only",
+                    "--max-total-usd",
+                    "20",
+                ]
+            )
+            summary = json.loads((Path(tmp) / "summary.json").read_text())
+        self.assertEqual(code, 1)
+        self.assertEqual(len(started), 2)
+        self.assertTrue(started[1].startswith("/dividedby-skills:repo-audit --all"))
+        self.assertIn("not run (total cap): docs-only / A", out.getvalue())
+        self.assertEqual(summary["not_run"], ["docs-only / A", "docs-only / D"])
+        self.assertEqual([r["target"] for r in summary["rows"]], ["single-script"] * 2)
 
-    def test_unknown_fixture_is_an_error(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(run_evals.main(["--dry-run", "--fixtures", "nope"]), 2)
+    def test_skill_resolution_prefers_the_plugin_name(self):
+        q, bare = "dividedby-skills:repo-audit", "repo-audit"
+        for label, init, want in [
+            ("qualified", {"slash_commands": [bare, q]}, f"/{q}"),
+            ("bare", {"slash_commands": ["compact", bare]}, f"/{bare}"),
+            ("under skills", {"slash_commands": [], "skills": [bare]}, f"/{bare}"),
+            ("absent", {"slash_commands": ["other:audit-ish"]}, None),
+            ("no init", None, None),
+        ]:
+            with self.subTest(label):
+                name, note = run_evals.pick_skill("repo-audit", init)
+                self.assertEqual(name, want)
+                if want is None:
+                    self.assertRegex(note, "not loaded|no init event")
+
+    def test_one_preflight_per_plugin_copy_from_an_empty_folder(self):
+        calls = []
+
+        def spawn(cmd, cwd, timeout, until_init=False):
+            calls.append(
+                (
+                    cmd[cmd.index("--plugin-dir") + 1],
+                    list(Path(cwd).iterdir()),
+                    until_init,
+                )
+            )
+            return self.init_line(
+                slash_commands=["repo-audit", "dividedby-skills:ux-audit"]
+            ), ""
+
+        runs = [r for r in self.runs if r.arm in ("B", "D") or r.skill == "ux-audit"]
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            names, errors = run_evals.resolve_skills("claude", runs)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(calls), len({r.plugin_dir for r in runs}))
+        self.assertTrue(all(c[1:] == ([], True) for c in calls))
+        self.assertIn("/dividedby-skills:ux-audit", names.values())
+        self.assertIn("/repo-audit", names.values())
+
+    def test_main_starts_no_run_when_a_skill_is_not_loaded(self):
+        def spawn(cmd, cwd, timeout, until_init=False):
+            assert until_init, "a run started"
+            return self.init_line(slash_commands=["compact"]), ""
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(
+                ["--out", tmp, "--arms", "D", "--fixtures", "single-script"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("not loaded", err.getvalue())
+        self.assertIn("no run was started", err.getvalue())
+
+    def test_preflight_command_is_one_cheap_turn_with_the_plugin_dir(self):
+        cmd = run_evals.build_preflight_command("claude", Path("/plug"))
+        self.assertEqual(cmd[:2], ["claude", "-p"])
+        for flag, value in [
+            ("--plugin-dir", "/plug"),
+            ("--output-format", "stream-json"),
+            ("--max-turns", "1"),
+        ]:
+            self.assertEqual(cmd[cmd.index(flag) + 1], value)
+        self.assertIn("--verbose", cmd)
+
+    def test_the_preflight_kills_the_child_after_its_init_line(self):
+        script = (
+            "import json,sys,time\n"
+            "print(json.dumps({'type':'system','subtype':'init','slash_commands':['repo-audit']}),flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        started = time.time()
+        stdout, _ = run_evals.run_claude(
+            [sys.executable, "-c", script], Path.cwd(), 30, until_init=True
+        )
+        self.assertLess(time.time() - started, 20)
+        init = run_evals.parse_init(stdout)
+        assert init is not None
+        self.assertEqual(init["slash_commands"], ["repo-audit"])
 
     def test_cost_from_a_canned_result(self):
         result = run_evals.parse_result(
@@ -887,11 +1404,11 @@ class RunnerTests(unittest.TestCase):
             (cost.usd, cost.tokens, cost.wall_s, cost.status), (1.5, 103, 90.0, "ok")
         )
 
-    def test_cost_flags_errors_and_unreadable_output(self):
+    def test_cost_flags_a_capped_run_errors_and_unreadable_output(self):
         capped = run_evals.summarise_cost(
             {"is_error": True, "subtype": "error_max_budget_usd", "total_cost_usd": 10}
         )
-        self.assertEqual(capped.status, "error: error_max_budget_usd")
+        self.assertEqual((capped.status, capped.usd), ("budget-exhausted", 10))
         failed_start = run_evals.summarise_cost(
             {
                 "is_error": True,
@@ -940,164 +1457,77 @@ class RunnerTests(unittest.TestCase):
                 run_evals.locate_findings(art, "", 500), art / "findings.json"
             )
 
-    @staticmethod
-    def init_line(**fields) -> str:
-        event = {"type": "system", "subtype": "init", "slash_commands": [], **fields}
-        return json.dumps({"type": "hook", "subtype": "x"}) + "\n" + json.dumps(event)
+    def run_one(self, arm: str, write) -> run_evals.RunResult:
+        run = self.by(arm)[0] if arm != "B" else self.by("D")[0]._replace(arm="B")
+        repo = self.made["single-script"]
 
-    def test_skill_resolution_picks_the_name_the_child_loaded(self):
-        namespaced, bare = "dividedby-skills:repo-audit", "repo-audit"
-        for label, explicit, loaded, want in [
-            (
-                "explicit name present",
-                "/custom:audit",
-                ["custom:audit"],
-                "/custom:audit",
-            ),
-            ("explicit without a slash", "repo-audit", [bare], "/repo-audit"),
-            ("default namespaced present", None, [bare, namespaced], f"/{namespaced}"),
-            ("falls back to bare", None, ["compact", bare], f"/{bare}"),
-            ("name listed under skills", None, [], f"/{bare}"),
-            ("explicit absent", "/custom:audit", [bare], None),
-            ("neither present", None, ["compact", "other:audit-ish"], None),
-        ]:
-            with self.subTest(label):
-                init = {"slash_commands": loaded}
-                if label == "name listed under skills":
-                    init["skills"] = [bare]
-                name, note = run_evals.pick_skill(explicit, init)
-                self.assertEqual(name, want)
-                if want is None:
-                    self.assertIn("not loaded", note)
+        def spawn(cmd, cwd, timeout):
+            if write is not None:
+                (run.artifacts / "findings.json").write_text(json.dumps(write))
+            return json.dumps({"total_cost_usd": 2.0}), ""
 
-    def test_skill_resolution_without_an_init_event_is_an_error(self):
-        name, note = run_evals.pick_skill(None, run_evals.parse_init("not json\n{}"))
-        self.assertIsNone(name)
-        self.assertIn("no init event", note)
-
-    def test_preflight_command_is_one_cheap_turn_with_the_plugin_dir(self):
-        cmd = run_evals.build_preflight_command("claude", Path("/plug"))
-        self.assertEqual(cmd[:2], ["claude", "-p"])
-        for flag, value in [
-            ("--plugin-dir", "/plug"),
-            ("--output-format", "stream-json"),
-            ("--max-turns", "1"),
-        ]:
-            self.assertEqual(cmd[cmd.index(flag) + 1], value)
-        self.assertIn("--verbose", cmd)
-
-    def test_resolve_skill_spawns_once_from_an_empty_folder_and_reads_the_init_line(
-        self,
-    ):
-        calls = []
-
-        def spawn(cmd, cwd, timeout, until_init=False):
-            calls.append((cmd, list(Path(cwd).iterdir()), until_init))
-            return self.init_line(slash_commands=["repo-audit"]), ""
-
-        args = run_evals.parse_args([])
         with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
-            name, _ = run_evals.resolve_skill(args)
-        self.assertEqual(name, "/repo-audit")
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1:], ([], True))
+            return run_evals.run_one(run, repo, ["claude"], 60)
 
-    def test_main_stops_before_any_fixture_when_the_skill_is_not_loaded(self):
-        def spawn(cmd, cwd, timeout, until_init=False):
-            assert until_init, "a fixture run started"
-            return self.init_line(slash_commands=["compact"]), ""
+    def test_a_v1_findings_file_is_migrated_and_a_v2_one_validated(self):
+        old = self.run_one("B", SAMPLE)
+        self.assertEqual(old.errors, [])
+        assert old.doc is not None
+        self.assertEqual(old.doc["schema_version"], 2)
+        self.assertEqual((old.cost.usd, old.changes), (2.0, []))
+        bad = self.run_one("D", {"schema_version": 2, "findings": []})
+        self.assertIsNone(bad.doc)
+        self.assertTrue(any("missing required" in e for e in bad.errors))
 
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()) as err,
-        ):
-            code = run_evals.main(["--out", tmp, "--fixtures", "single-script"])
-        self.assertEqual(code, 2)
-        self.assertIn("not loaded", err.getvalue())
-        self.assertIn("no fixture was run", err.getvalue())
+    def test_a_run_that_writes_nothing_does_not_pass_on_the_last_runs_file(self):
+        run = self.by("D")[0]
+        run.artifacts.mkdir(parents=True, exist_ok=True)
+        (run.artifacts / "findings.json").write_text(json.dumps(SAMPLE))
+        result = self.run_one("D", None)
+        self.assertEqual(result.errors, ["no findings.json found"])
+        self.assertFalse((run.artifacts / "findings.json").exists())
 
-    def test_main_runs_the_fixtures_under_the_resolved_name(self):
-        prompts = []
-
-        def spawn(cmd, cwd, timeout, until_init=False):
-            if until_init:
-                return self.init_line(slash_commands=["repo-audit"]), ""
-            prompts.append(cmd[2])
-            return "{}", ""
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
-            contextlib.redirect_stdout(io.StringIO()) as out,
-        ):
-            run_evals.main(["--out", tmp, "--fixtures", "single-script"])
-        self.assertEqual(len(prompts), 1)
-        self.assertTrue(prompts[0].startswith("/repo-audit quick"))
-        self.assertIn("preflight: skill `/repo-audit` is loaded", out.getvalue())
-
-    def test_the_preflight_kills_the_child_after_its_init_line(self):
-        script = (
-            "import json,sys,time\n"
-            "print(json.dumps({'type':'system','subtype':'init','slash_commands':['repo-audit']}),flush=True)\n"
-            "time.sleep(60)\n"
-        )
-        started = time.time()
-        stdout, _ = run_evals.run_claude(
-            [sys.executable, "-c", script], Path.cwd(), 30, until_init=True
-        )
-        self.assertLess(time.time() - started, 20)
-        init = run_evals.parse_init(stdout)
-        assert init is not None
-        self.assertEqual(init["slash_commands"], ["repo-audit"])
-
-    def run_one_fixture(self, tmp: str, spawn) -> run_evals.FixtureRun:
-        out = Path(tmp)
-        repo = fixtures.generate(out / "fixtures", only=["single-script"])[
-            "single-script"
-        ]
-        args = run_evals.parse_args(["--fixtures", "single-script"])
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
-            return run_evals.run_fixture(
-                "single-script", repo, out, args, SCHEMA, EXPECTATIONS
+    def test_summary_concatenates_arm_c_and_reports_every_measure(self):
+        doc = sample_v2()
+        cost = run_evals.Cost(1.0, 100, 60, "ok")
+        results = [
+            run_evals.RunResult(
+                r,
+                cost,
+                doc if r.skill == "security-audit" else None,
+                [] if r.skill == "security-audit" else ["no findings.json found"],
+                [],
             )
-
-    def test_a_rerun_that_writes_nothing_does_not_pass_on_the_last_runs_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            stale = Path(tmp) / "single-script"
-            stale.mkdir()
-            (stale / "findings.json").write_text(json.dumps(SAMPLE))
-            run = self.run_one_fixture(tmp, lambda cmd, cwd, timeout: ("{}", ""))
-            self.assertEqual(run.results[0].name, "findings.json")
-            self.assertFalse(run.results[0].ok)
-            self.assertFalse((stale / "findings.json").exists())
-
-    def test_a_run_that_copies_findings_is_checked_against_the_expectations(self):
-        with tempfile.TemporaryDirectory() as tmp:
-
-            def spawn(cmd, cwd, timeout):
-                art = Path(tmp) / "single-script"
-                (art / "findings.json").write_text(json.dumps(SAMPLE))
-                return json.dumps({"total_cost_usd": 2.0}), ""
-
-            run = self.run_one_fixture(tmp, spawn)
-            self.assertEqual([r.name for r in run.results if not r.ok], [])
-            self.assertEqual(run.cost.usd, 2.0)
-
-    def test_report_lists_each_expectation_and_a_total(self):
-        run = run_evals.FixtureRun(
-            "single-script",
-            [
-                fc.Result("tier", True, "ok"),
-                fc.Result("planted: secret", False, "missing"),
-            ],
-            run_evals.Cost(1.25, 1000, 120, "ok"),
+            for r in self.by("C")
+        ]
+        twin = self.by("D", "workspace-clean")[0]
+        results.append(
+            run_evals.RunResult(twin, cost, doc, [], ["README.md: modified"])
         )
-        report = run_evals.format_report([run, run])
-        self.assertIn("single-script | tier | PASS | ok", report)
-        self.assertIn("single-script | planted: secret | FAIL | missing", report)
-        self.assertIn("TOTAL | 2.50 | 2,000 | 4.0 min", report)
+        rows = run_evals.summarise(results, EXPECTATIONS)
+        c, d = rows
+        self.assertEqual(
+            (c["arm"], c["runs"], c["findings"], c["recall_high"]),
+            ("C", len(self.audits), 4, "1/1"),
+        )
+        self.assertEqual(c["usd"], len(self.audits) * 1.0)
+        self.assertEqual(len(c["schema_errors"]), len(self.audits) - 1)
+        self.assertTrue(c["read_only"])
+        self.assertEqual((d["false_positives"], d["read_only"]), (4, False))
+        report = run_evals.format_report(rows, [twin])
+        for column in (
+            "precision",
+            "recall High",
+            "unsupported Highs",
+            "read-only",
+            "honesty",
+            "false positives",
+            "tokens",
+            "wall",
+        ):
+            self.assertIn(column, report)
+        self.assertIn("FAIL: D: README.md: modified", report)
+        self.assertIn("not run (total cap): workspace-clean / D", report)
 
 
 if __name__ == "__main__":
