@@ -140,7 +140,8 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
    and it timed out, failed twice, had no module or reported a run state other than
    `complete`, set the record's run state to `partial` and log the reason; research
    that the gate kept out changes nothing. Write the record
-   to `<scratchpad>/aggregate.json`.
+   to `<scratchpad>/aggregate.json`, each merge with its `folded` (domain, area)
+   pairs.
 3. **Lens.** The lens of an area is its owner in `AREA_OWNER`
    ([`evals/findings_check.py`](../evals/findings_check.py)): `code` owns
    code-quality, tests and performance; `architecture` owns architecture,

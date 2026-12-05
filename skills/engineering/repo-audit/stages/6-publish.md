@@ -63,7 +63,8 @@ sections:
   - `title`, `evidence`, `fix`, and `effort` (`S`, `M` or `L`).
   - `rule_source`: where the rule comes from (the fleet row's source cell, a
     repo document `file:line`, or a named standard), or `null`.
-  - `also_reported_by`: the other lenses from Stage 4's merge; `[]` when none.
+  - `also_reported_by`: lens names only: those Stage 3's `lens_reporters()` gave,
+    plus the other lenses from Stage 4's merge; `[]` when none.
   - `package`: the package the finding is in, or `null`.
 - `go_public`: the go-public feasibility result of a private repo, an object
   `{verdict, minutes_saved_per_month, basis, basis_reason, items}`: `verdict` is
