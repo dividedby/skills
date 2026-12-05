@@ -1,83 +1,185 @@
 Shared rules (Execution boundary, run log, lenses, depth and budgets, failure conditions) are in [`SKILL.md`](../SKILL.md).
 
-## Stage 3 — Lenses (parallel)
+## Stage 3 — Domain workers (parallel)
 
-Before launching, curl each instance. Restart any that is down as a new
-background task on the same port and data directory, and log it as
-`process restarted` in the run log. A lens that finds an instance down reports
-it, and the methods that need it wait for the restart: the lens marks them
-"blocked: instance down" and carries on with the rest; the main session restarts
-the instance and continues that lens (SendMessage to the same agent) to run
-them. A lens never starts an instance of its own, except the architecture lens's
-outbound-calls restart of the handed-over second instance
-([`briefs.md`](../briefs.md) shared header).
+This stage dispatches one worker per selected domain that the Stage 1 plan marks
+as applying and having a module, plus the research worker when the plan's
+research row says it runs, and nothing else. It states no domain's checks:
+those are the module's `playbook.md`. An unselected domain, a domain that does not
+apply and a missing module launch nothing and keep their Not-assessed reasons from
+the plan. If no worker is left (for example `ux` alone on a repo with no UI), go to the closing step with the plan's reasons.
+
+Before launching, curl each instance Stage 2 started (there are none unless `ux`
+or `perf` is selected). Restart any that is down as a new background task on the
+same port and data directory, and log it as `process restarted` in the run log. A
+worker that finds an instance down reports it, and the methods that need it wait
+for the restart: the worker marks them "blocked: instance down" and carries on with
+the rest; the main session restarts the instance and continues that worker
+(SendMessage to the same agent) to run them. A worker starts no instance of its own
+unless its playbook says it does, and then only inside the [Execution
+boundary](../SKILL.md#execution-boundary).
 
 First write `<scratchpad>/briefs/shared-header.md` once, with one copy of what
-every lens needs: the shared header's facts ([`briefs.md`](../briefs.md): the
+every worker needs: the shared header's facts ([`briefs.md`](../briefs.md): the
 pinned commit, the profile, the execute answer, the size facts, the paths of the
 baseline digest and the fleet-standards results), the read-only rule, the
-[Execution boundary](../SKILL.md#execution-boundary) and the Severity section of
-[`rubric.md`](../rubric.md), verbatim. Then launch the applicable lens agents (at
-most four at `standard`) in one message as background agents, so they run concurrently
-and the harness notifies the main session as each returns. Each prompt
-tells the lens to read that file first, then its own section of
-[`briefs.md`](../briefs.md) by path and heading (not line ranges, which drift),
-and adds only the parts specific to the lens: its areas and their applicability
-facts, the relevant captures, the probe output paths, the running instances'
-addresses (the primary for every lens, the second for the architecture lens,
-with its data directory, PID and background task id), the path of its raw output, the type entries
-and the tier's reading rule, the path of the `rules.md` rows for the areas it
-owns, and the adaptations (dropped bullets, types bullets, the user's focus).
-The product lens is also told to read [`rubric.md`](../rubric.md) CI cost
-severity by path. The [lens table](../SKILL.md#lenses-depth-and-budgets) sets the lens's
-agent type, model and tools (launch with that agent type and model). Each writes
-its report (and the design lens, when it has a High or Blocker finding, its
-mockup spec) to a named scratchpad path and returns a short summary. A CLI,
-native, infra or library repo has no instance: the hand-over gives the scratch
-build path and the wrapper command to run it (or "none: static only"), and a
-method that needs an instance takes its reason from [`probe.md`](../probe.md#10-skipped-dimensions)
-Skipped dimensions or the type's entry. The design lens is one agent: its copy table, brand inventory and
-walkthrough logs go in its report file, and its walkthrough screenshots come from
-its own session on the primary instance.
+[Execution boundary](../SKILL.md#execution-boundary), the Severity section of
+[`rubric.md`](../rubric.md) verbatim, and the parsed selection (depth, scope). A
+worker is told the Stage 1 execute answer and never asks the user: an orchestrated
+run cannot ask, so a module that asks once when run alone takes the answer given
+here. The per-lens sections of `briefs.md` are not used; the playbook replaces
+them.
 
-With a previous run, each lens also gets that run's findings in the areas it
+Then launch the workers as background agents, at most four at a time and in the
+plan's order, so they run concurrently and the harness notifies the main session as
+each returns; the rest queue and start as a slot frees. A queued worker is never
+dropped. A worker
+is a `general-purpose` agent on `sonnet` (`ux` on `opus`, the model the design lens
+had in [ADR 0049]) with Read, Grep, Glob, Bash and Write, and the web tools only
+when its playbook reads external sources. Each prompt tells the worker to read
+`shared-header.md` first, then its module's `playbook.md` by path
+(`${CLAUDE_SKILL_DIR}/../<module>/playbook.md`), and to use that module's own
+`shared/` folder as its findings contract; it does not read another module's
+folder. The prompt adds only what is specific to the worker:
+
+- the domain, its areas and their applicability facts, the type entries and the
+  tier's reading rule, and the path of the `rules.md` rows for the areas it owns;
+- the relevant captures (the baseline digest; for `ux` and `perf` the screenshots,
+  the probe output paths and the running instances' addresses with their data
+  directories, PIDs and background task ids);
+- the path it writes to, `<scratchpad>/workers/<domain>/`: `findings.json` (the
+  findings schema version 2 of its own bundle) and a short `report.md`;
+- for `research` on a repo that is not public, the list of terms its query guard
+  refuses (the repo's name, its owner and the values in `private-literals.txt`),
+  passed by path and read by value field only;
+- the output of `tests` when `hygiene` is selected too: launch `tests` first and
+  `hygiene` when it returns, or pass its gate table's path. With no `tests` run,
+  `hygiene`'s gate rows are Not assessed ("Needs test-audit gate results");
+- the evidence of `research` for `data` and `security`: when the plan runs
+  research, launch it first and hold `data` and `security` in the queue until it
+  returns, is stopped or fails; other workers start meanwhile. Its prompt adds:
+  redirect the output of `python3 checks.py run --input <request.json>` (it prints
+  JSON to stdout) to `<scratchpad>/workers/research/result.json`. Then give `data`
+  that path for its `external-facts` list and `security` for its `tech-stack` list.
+  With no such file, or no research run, they check without it and their coverage
+  lines say so.
+
+Workers that take heavy measurements or instances (cost class `heavy`) take the
+host's heavy-work lease where it has one; with none, launch one heavy worker at a
+time after the others, so no two start instances or measurements together. The
+workers' test runs keep the worker caps in each playbook.
+
+With a previous run, each worker also gets that run's findings in the areas it
 owns (key, area, title, evidence path). Its report ends with a "Previous keys"
 line: each such key it re-raised, with its new finding, and each it did not
 re-check, with why (sampled out, not read). A key it names there is never
 `fixed`.
 
-Each lens has a wall-time and token ceiling: 1.5 times its row in the [budget
-table](../SKILL.md#lenses-depth-and-budgets) for the run's depth and tier. Log each lens's
-wall time and tokens against its row.
+A worker has a wall-time and token ceiling only where its module states a budget:
+1.5 times that budget ([Budgets](../SKILL.md#lenses-depth-and-budgets)). Log each
+worker's wall time and tokens, and its budget where it has one.
 
-- **Over its ceiling:** stop the lens. Use what it wrote so far and mark it
-  partial; if it wrote nothing, mark it failed. No retry.
+- **Over its ceiling:** stop the worker. Use what it wrote so far and mark it
+  partial (outcome `timeout`, with the checks it had not reported); if it wrote
+  nothing, mark it failed. No retry.
 - **Errors, hits a usage or rate limit, or returns without a report file:** if
   it wrote nothing, relaunch it once with the same brief. A second failure marks
-  the areas it owns "Not assessed (lens failed: reason)".
+  the areas it owns "Not assessed (module unavailable)"; the failure reason goes
+  in the run log and the worker's `report.md`, and the run is `partial`.
 - **Failed after writing something:** keep the partial output, marked partial,
   with the reason. No retry.
-- **Thin report:** a report that has no result and no skip reason for a method
-  of its areas, or no rules-block entry for a `rules.md` row of its areas, is
-  marked partial, reason "thin: <method or row>".
-- **Not progressive:** the checkpoints are each lens-return notification and any
+- **Thin report:** a report that has no result and no skip reason for a check in
+  its playbook's catalog, or no rules-block entry for a `rules.md` row of its
+  areas, is marked partial, reason "thin: <check or row>".
+- **Not progressive:** the checkpoints are each worker-return notification and any
   other wake-up during Stage 3. At each, the main session records every running
-  lens's report file size (`wc -c`, 0 when absent) in the run log's Checkpoints
-  table with its own `TZ=America/Chicago date +%H:%M`, and a returning lens's
-  final size. A lens is not progressive when, at every checkpoint inside its
+  worker's report file size (`wc -c`, 0 when absent) in the run log's Checkpoints
+  table with its own `TZ=America/Chicago date +%H:%M`, and a returning worker's
+  final size. A worker is not progressive when, at every checkpoint inside its
   run, its file was no larger than its start-time line (`head -n 1 <file> |
-wc -c`); the Agents row status says `done (not progressive)`. A lens with no checkpoint
+wc -c`); the Agents row status says `done (not progressive)`. A worker with no checkpoint
   inside its run is not judged, and the Checkpoints table says "not judged" for
-  it. The lens's own finding times are supporting evidence only.
+  it. The worker's own finding times are supporting evidence only.
 - **Resume, same session only.** The rule is in [The run log](../SKILL.md#the-run-log).
 
-Each lens that runs the repo's code checks the repo after each such command (the
+Each worker that runs the repo's code checks the repo after each such command (the
 shared header in [`briefs.md`](../briefs.md)). The main session runs the check at
-each agent return, and copies the lens's checks into the proof as
-`after gate: <lens>: <command>` rows.
+each agent return, and copies the worker's checks into the proof as
+`after gate: <domain>: <command>` rows.
 
 Log each agent as [The run log](../SKILL.md#the-run-log) directs.
 
-**Done when:** every launched lens has returned, been stopped or been marked
-failed, each one's report file exists, or its areas are marked "Not
-assessed", and both instances are stopped (Stage 2, Lifetime).
+**Convert, combine and map for the page.** The workers' output is keyed by
+domain; the page, Stage 4 and `render.py` are keyed by rubric area and lens. Do the
+steps in this order, and log each fallback as a Guesses row:
+
+1. **Area.** Give each worker finding its rubric area: the area its playbook names
+   for the finding's `check_id`, else the domain's only area, else the first area
+   the roster lists for the domain. Rewrite the key's area segment to it
+   (`<area>:<check_id>:<path>`, so keys match earlier runs') and set `domain` to the
+   selector name (the `tests` module writes `test`), which `aggregate()` requires.
+2. **Combine.** Call [`aggregate.py`](../aggregate.py)'s `aggregate(selected,
+results, owners)` in a short Python call that reads a scratchpad JSON file.
+   `selected` is the launched domains among the parser's eight plus the selected
+   ones whose module is missing: exactly the ones the run owes a result for. A selected
+   domain that does not apply (`ux` on a repo with no UI, under `--all`) is left
+   out of both `selected` and `results`: it is not unavailable, so it adds no row
+   and does not make the run `partial`; its areas are reported Not applicable with
+   the fact that decided it, in the scorecard and coverage rows below. `results` has one entry per domain in `selected` (`domain`, an `outcome` of `complete`, `timeout`
+   or `unavailable`, its findings and, for a timeout, the checks it did not
+   report); a missing module or a worker that failed twice is `unavailable`.
+   `owners` is each area's owning domain from the roster. It gives the run state,
+   the coverage rows and the merged findings: an unavailable domain is one
+   Not-assessed row ("module unavailable") and the run is `partial`; a timeout
+   keeps what it reported; findings from different domains that cite the same
+   evidence become one, kept in the domain that owns the area. The rest of the
+   merge is Stage 4's. An unselected domain is not in the input. `research` is never in `selected`,
+   `results` or `owners`: it is not in `selector_parser.DOMAINS`, so `aggregate()`
+   raises on it, and it writes no finding. It reaches the page only as step 3's
+   `market` entry, its report and the Research section. When the plan ran research
+   and it timed out, failed twice, had no module or reported a run state other than
+   `complete`, set the record's run state to `partial` and log the reason; research
+   that the gate kept out changes nothing. Write the record
+   to `<scratchpad>/aggregate.json`.
+3. **Lens.** The lens of an area is its owner in `AREA_OWNER`
+   ([`evals/findings_check.py`](../evals/findings_check.py)): `code` owns
+   code-quality, tests and performance; `architecture` owns architecture,
+   tech-stack, security, privacy, data-integrity and external-facts; `design` owns
+   accessibility, content-branding and usability; `product` owns
+   feature-completeness, repo-hygiene, ops-release and agent-readiness; the research
+   module is `market`. So `hygiene` and `infra` map to `product`, `security` and
+   `data` to `architecture`, `ux` to `design`, `perf` and `tests` to `code`, and
+   `arch` to both `code` and `architecture`.
+   - `lens_coverage`: one `{lens, read, chosen_by}` entry per lens that owns an area
+     of a domain that ran (complete or partial), plus `market` when research ran, copied from the `lens_coverage` entry in its `findings.json`.
+     Take each contributing worker's own entry for that lens, or build one from its
+     coverage line, and join several with `; ` each prefixed by its domain. A domain
+     that did not run adds no entry. Its areas, and any area whose domain ran
+     without rating it, are `not_assessed` with the plan's reason ("Not selected",
+     "module unavailable", "timeout", or the playbook's own); where Stage 6 writes
+     "Depth: quick run, `<lens>` lens not launched", read "domain" for "lens". This
+     keeps `render.py`'s quick-depth check satisfied: an area of a lens with no entry
+     never carries a verdict.
+   - `also_reported_by`: the aggregate holds domain names. Replace each by lens
+     names: for a merge, the lens of each folded finding's area (its converted area
+     from step 1, by the merge record's ids), without the kept finding's own lens
+     and without duplicates; any other domain name by the lens of its first-listed
+     area; `[]` when none remain.
+4. **Page findings.** Stage 6's `findings.json` is the shape in
+   [`evals/findings.schema.json`](../evals/findings.schema.json). Convert each kept
+   finding with the migrator's downgrade rule (`downgrade_finding` in
+   `migrate_findings.py`, from `shared/migrate_findings.py` beside this skill or
+   `shared/audit/migrate_findings.py` in a checkout; when neither loads, apply the
+   rule by hand): set `domain` to the rubric area first, then `area` is that area,
+   `title` the claim, `evidence` the refs, `rule_source` the source, `also_reported_by`
+   the lens names from step 3, and `id` is `<area>-<n>`. The v2-only fields
+   (lifecycle, confidence, proof, verification, limitations) stay in the
+   scratchpad record for Stage 4 and the diff. The scorecard and coverage rows of an
+   area are the worker's own rows where it rated the area, else the Not-assessed
+   rows above; `overall` follows [`rubric.md`](../rubric.md).
+
+**Done when:** every launched worker has returned, been stopped or been marked
+failed, each one's report file exists, or its areas are marked "Not assessed", the
+aggregate record is written, and both instances are stopped (Stage 2, Lifetime).
+
+[ADR 0049]: https://github.com/dividedby/skills/blob/main/docs/adr/0049-repo-audit-lens-roster-depth-levels-and-budgets.md
