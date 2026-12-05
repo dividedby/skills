@@ -39,6 +39,13 @@ the keeper and the folded findings is kept. No finding is dropped unless a
 `Merge` records it. Which findings share "the same root cause" beyond
 identical evidence (a fix that resolves both, at different lines) is a
 judgement the verify stage makes; this module does not guess at it.
+
+Lens names for the page (see `lens_reporters`): the aggregate's
+`also_reported_by` holds domain names, but findings v2 and the page accept only
+lens names. A folded finding's domain becomes the lens of the area it reported;
+any other domain name the lens of that domain's first-listed area; a name that
+is already a lens stays. The kept finding's own lens and repeats are dropped,
+and a name that maps to no lens is refused rather than passed through.
 """
 
 from __future__ import annotations
@@ -63,6 +70,10 @@ OUTCOMES: tuple[str, ...] = (OUTCOME_COMPLETE, OUTCOME_TIMEOUT, OUTCOME_UNAVAILA
 
 REASON_UNAVAILABLE = "module unavailable"
 REASON_TIMEOUT = "timeout"
+
+# Mirrors $defs/lens in shared/audit/findings.v2.schema.json; aggregate.test.py
+# fails if they drift.
+LENSES: tuple[str, ...] = ("code", "architecture", "product", "design", "market")
 
 # Highest first.
 SEVERITIES: tuple[str, ...] = ("blocker", "high", "med", "low")
@@ -105,6 +116,9 @@ class Merge:
     kept: str  # id of the kept finding
     merged: tuple[str, ...]  # ids folded into it
     domains: tuple[str, ...]  # the kept finding's also_reported_by after this merge
+    folded: tuple[
+        tuple[str, str], ...
+    ] = ()  # (domain, area) of each merged id, in order
 
 
 @dataclass(frozen=True)
@@ -202,6 +216,10 @@ def merge_duplicates(
                 kept=str(kept.get("id")),
                 merged=tuple(str(findings[i].get("id")) for i in absorbed),
                 domains=tuple(reporters),
+                folded=tuple(
+                    (str(findings[i].get("domain")), _area(findings[i]))
+                    for i in absorbed
+                ),
             )
         )
     return [f for i, f in out.items() if i not in folded], merges
@@ -258,6 +276,53 @@ def aggregate(
 
     merged, merges = merge_duplicates(findings, owners)
     return Aggregate(COMPLETE if complete else PARTIAL, merged, coverage, merges)
+
+
+def lens_reporters(
+    agg: Aggregate, owners: Mapping[str, str], area_lens: Mapping[str, str]
+) -> list[Finding]:
+    """Return copies of `agg.findings` with `also_reported_by` in lens names.
+
+    `owners` is the roster's area -> domain map in roster order (the one given
+    to `aggregate`); `area_lens` is area -> lens (`AREA_OWNER` in
+    `evals/findings_check.py`). Raises ValueError naming the finding and the
+    name when a kept finding's area or a reporter maps to no lens.
+    """
+    first_area: dict[str, str] = {}
+    for area, domain in owners.items():
+        first_area.setdefault(domain, area)
+    folded_by_kept = {m.kept: dict(m.folded) for m in agg.merges}
+
+    def lens_of(fid: Any, area: str, what: str) -> str:
+        lens = area_lens.get(area)
+        if lens not in LENSES:
+            raise ValueError(f"finding {fid!r}: {what} area {area!r} has no lens")
+        return str(lens)
+
+    out: list[Finding] = []
+    for finding in agg.findings:
+        fid = finding.get("id")
+        own = lens_of(fid, _area(finding), "its")
+        folded = folded_by_kept.get(str(fid), {})
+        lenses: list[str] = []
+        for name in finding.get("also_reported_by", []):
+            if name in folded:
+                lens = lens_of(fid, folded[name], f"folded {name!r}")
+            elif name in first_area:
+                lens = lens_of(fid, first_area[name], f"reporter {name!r}")
+            elif name in LENSES and name not in DOMAINS:
+                lens = name
+            else:
+                raise ValueError(
+                    f"finding {fid!r}: reporter {name!r} is neither a lens nor a "
+                    "domain that owns an area"
+                )
+            if lens != own and lens not in lenses:
+                lenses.append(lens)
+        page = copy.deepcopy(finding)
+        page["also_reported_by"] = lenses
+        out.append(page)
+    return out
 
 
 def require_verified(

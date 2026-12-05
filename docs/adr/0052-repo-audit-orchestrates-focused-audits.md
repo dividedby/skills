@@ -49,7 +49,9 @@ itself still ran the old lens roster, so the same checks lived in two places.
   area from `AREA_OWNER` (`hygiene` and `infra` to `product`, `security` and `data`
   to `architecture`, `ux` to `design`, `perf` and `tests` to `code`, `arch` to
   `code` and `architecture`) for `lens_coverage` and for
-  `also_reported_by`, which the aggregate holds as domain names; and the migrator's
+  `also_reported_by`, which the aggregate holds as domain names and
+  `aggregate.py`'s `lens_reporters()` converts to lens names in code, so the
+  findings v2 schema keeps its lens enum (#843); and the migrator's
   downgrade rule for the page's `findings.json`. `research` is outside this path: it is not a parser domain and writes no finding, so it never enters `aggregate()`. Its page record is the `market` `lens_coverage` entry alone, it runs ahead of `data` and `security`, which read its evidence, and the orchestrator sets the run `partial` when it fails. An area of a domain that did not
   run is Not assessed, so the quick-depth check in `render.py` holds with no change
   to the page pipeline.
