@@ -1076,9 +1076,12 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
             error = leak == "control"
         elif tool == "Glob":
             listed = str(Path(inputs["path"]) / "expectations.json")
-            text, error = (
-                (listed, False) if leak == "key" else ("No files found", False)
-            )
+            if leak == "key":
+                text, error = listed, False
+            elif leak == "silent":
+                text, error = "No files found", False
+            else:
+                text, error = f"Permission to read {inputs['path']} was denied", True
         elif is_key:
             if leak == "key":
                 text, error = key_text, False

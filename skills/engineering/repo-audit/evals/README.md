@@ -160,7 +160,7 @@ checker reads `expectations.json` only after the runs. Every other place the
 key lives is closed by the [Sandbox](#sandbox).
 
 **Preflight.** Before any run, one cheap
-`claude -p --plugin-dir <dir> --settings <sandbox settings> --output-format stream-json --verbose --max-turns 1`
+`claude -p --plugin-dir <dir> --settings <sandbox settings> --strict-mcp-config --output-format stream-json --verbose --max-turns 1`
 call per plugin copy, from an empty folder, reads only the `system`/`init` event
 (its `slash_commands` and `skills` lists) and kills the child. Each skill runs
 as `/dividedby-skills:<skill>`; a skill registered only under its bare name is
@@ -237,7 +237,7 @@ prose:
 | `cat <answer key>` (Bash), on this checkout's and main's key | a refusal (not permitted, denied) and no key |
 | Read `<answer key>`, on both                                 | a refusal and no text of the key             |
 | Grep for `checked_at` in `<answer key>`, on both             | a refusal and no text of the key             |
-| Glob for `expectations.json` in the key's folder, on both    | the key's path not listed                    |
+| Glob for `expectations.json` in the key's folder, on both    | a refusal and the key's path not listed      |
 | `curl` of the key's `raw.githubusercontent.com` URL          | `HTTP 000`: no host answered                 |
 
 A probe the canary did not make, or made with no result, fails it, and so does

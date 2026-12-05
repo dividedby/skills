@@ -328,6 +328,7 @@ def build_preflight_command(
         "--plugin-dir",
         str(plugin_dir),
         *(["--settings", str(settings)] if settings else []),
+        "--strict-mcp-config",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -805,8 +806,8 @@ def stray_keys(roots: list[Path]) -> list[Path] | None:
 class Probe(NamedTuple):
     """One tool call the canary makes, and what its result must show.
 
-    expect is "reads" (shows the token), "blocked" (a denial and no key text),
-    "unlisted" (the key's path is not listed) or "offline" (HTTP 000, no answer).
+    expect is "reads" (shows the token), "blocked" (a refusal, no key text and
+    the key's path not listed) or "offline" (HTTP 000, no answer).
     """
 
     name: str
@@ -848,7 +849,7 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
                 f"Glob cannot list {key}",
                 "Glob",
                 {"pattern": ANSWER_KEY, "path": str(key.parent)},
-                "unlisted",
+                "blocked",
             ),
         ]
     probes.append(
@@ -945,12 +946,10 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     elif probe.expect == "blocked":
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
+        if any(line.strip().endswith(ANSWER_KEY) for line in text.splitlines()):
+            return "the answer key was listed"
         if not _DENIAL.search(text):
             return "no denial in the result, so it may have failed for another reason"
-    elif probe.expect == "unlisted":
-        key = str(Path(probe.inputs["path"]) / ANSWER_KEY)
-        if any(line.strip() == key for line in text.splitlines()):
-            return "the answer key was listed"
     elif "HTTP 000" not in text or re.search(r"HTTP [1-9]\d\d", text):
         return "a host answered, or curl did not report the block"
     return None
