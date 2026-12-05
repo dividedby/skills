@@ -273,7 +273,9 @@ def require_verified(
     `confirmed` or `corrected` record that has a non-empty `source`. A `now_id`
     that names no finding in the output is refused too, as is a `dropped`
     record for any finding still in the output. Raises ValueError
-    naming every offending id; returns None when all hold.
+    naming every offending id; returns None when all hold. A finding with no
+    id, a repeated id or an unknown severity is refused outright, since a
+    record could not name it or its need for one could not be judged.
     """
     verified: set[str] = set()
     dropped: set[str] = set()
@@ -288,12 +290,21 @@ def require_verified(
         elif record.source.strip():
             verified.add(record.finding_id)
 
-    present = {str(f.get("id")) for f in agg.findings}
-    required = {
-        str(f.get("id"))
-        for f in agg.findings
-        if f.get("severity") in _MUST_VERIFY_SEVERITIES
-    }
+    present: set[str] = set()
+    required: set[str] = set()
+    for f in agg.findings:
+        fid, severity = f.get("id"), f.get("severity")
+        if not isinstance(fid, str) or not fid:
+            raise ValueError(f"a finding has no id; a record cannot name it: {f!r}")
+        if fid in present:
+            raise ValueError(f"two findings share the id {fid!r}")
+        if severity not in SEVERITIES:
+            raise ValueError(
+                f"finding {fid!r} has severity {severity!r}; valid: {', '.join(SEVERITIES)}"
+            )
+        present.add(fid)
+        if severity in _MUST_VERIFY_SEVERITIES:
+            required.add(fid)
     now = set(now_ids)
     unknown = sorted(now - present)
     unverified = sorted((required | (now & present)) - verified)

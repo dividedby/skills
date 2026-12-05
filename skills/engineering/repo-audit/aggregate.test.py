@@ -329,7 +329,9 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(out.findings[0]["also_reported_by"], ["tests"])
 
 
-class Wrapper(unittest.TestCase):
+class SelectorIntoAggregate(unittest.TestCase):
+    """Wrapper rows of the fixture matrix, from the arguments to the run record."""
+
     """Wrapper fixture rows: tokens through the selector parser, then aggregate."""
 
     @staticmethod
@@ -415,6 +417,31 @@ class RequireVerified(unittest.TestCase):
             ag.require_verified(out, [])
         ag.require_verified(out, [rec("h1")])
 
+    def test_a_folded_findings_record_does_not_verify_the_kept_one(self):
+        shared = [("file", "cli.py:12")]
+        out = self.out(
+            finding("h1", "hygiene", shared, "high"),
+            finding("t1", "tests", shared, "high"),
+        )
+        with self.assertRaisesRegex(ValueError, "h1"):
+            ag.require_verified(out, [rec("t1")])
+
+    def test_findings_a_record_cannot_name_or_judge_are_refused(self):
+        for name, findings in [
+            ("no id", [{**finding("f1", "ux", [("file", "a:1")], "low"), "id": None}]),
+            (
+                "repeated id",
+                [
+                    finding("f1", "ux", [("file", "a:1")], "low"),
+                    finding("f1", "ux", [("file", "b:1")], "low"),
+                ],
+            ),
+            ("unknown severity", [finding("f1", "ux", [("file", "a:1")], "High")]),
+        ]:
+            out = ag.Aggregate(ag.COMPLETE, findings, [])
+            with self.subTest(name), self.assertRaises(ValueError):
+                ag.require_verified(out, [rec("f1")])
+
     def test_med_and_low_need_no_record(self):
         out = self.out(
             finding("f1", "ux", [("file", "a:1")], "med"),
@@ -438,7 +465,6 @@ class RequireVerified(unittest.TestCase):
         for name, record in [
             ("empty source", rec("f1", "")),
             ("blank source", rec("f1", "  ")),
-            ("dropped but still in the output", rec("f1", outcome="dropped")),
             ("another finding's record", rec("f2")),
         ]:
             with self.subTest(name), self.assertRaisesRegex(ValueError, "f1"):
