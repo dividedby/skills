@@ -196,6 +196,12 @@ class Planned(NamedTuple):
     plugin_source: Path | None = None
 
     @property
+    def repo(self) -> Path:
+        """The run's own fixture build, its cwd, inside its live folder: no two
+        runs share a cwd, so none shares a Claude project folder either."""
+        return self.artifacts / "fixture" / self.target
+
+    @property
     def label(self) -> str:
         return f"{self.arm}:{self.skill}" if self.arm == "C" else self.arm
 
@@ -573,11 +579,23 @@ def snapshot_repo(repo: Path) -> dict[str, Any]:
     files: dict[str, str] = {}
     for root, dirs, names in os.walk(repo):
         dirs.sort()
+        # Folders count too, so a new empty one or a folder symlink (which
+        # os.walk lists but does not enter) is a change.
+        for name in dirs:
+            path = Path(root) / name
+            rel = str(path.relative_to(repo))
+            if path.is_symlink():
+                files[rel] = f"link:{os.readlink(path)}"
+            else:
+                files[rel + "/"] = "dir"
         for name in sorted(names):
             path = Path(root) / name
-            digest = (
-                hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "-"
-            )
+            if path.is_symlink():
+                digest = f"link:{os.readlink(path)}"
+            elif path.is_file():
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            else:
+                digest = "-"
             files[str(path.relative_to(repo))] = digest
     return {
         "head": _git_out(repo, "rev-parse", "HEAD").strip(),
@@ -802,12 +820,14 @@ def fresh_run_tmpdir(run: Planned) -> Path:
 def child_env(tmp: Path, tmpdir: Path) -> dict[str, str]:
     """CLAUDE_CODE_TMPDIR for Claude Code's own files, TMPDIR for the tools
     its Bash commands run, and no optional git locks, so a `git status` in
-    the fixture does not rewrite its index and read as a breach."""
+    the fixture does not rewrite its index and read as a breach. Auto memory
+    is off, as in the settings."""
     return {
         **os.environ,
         "CLAUDE_CODE_TMPDIR": str(tmp),
         "TMPDIR": str(tmpdir),
         "GIT_OPTIONAL_LOCKS": "0",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     }
 
 
@@ -833,6 +853,44 @@ def archive_live(live: Path, dest: Path) -> Path:
     if live.exists() or not dest.is_dir():
         raise PlanError(f"cannot archive {live} to {dest}: the move did not finish")
     return dest
+
+
+def fresh_fixture(run: Planned) -> Path:
+    """Build the run's fixture at run.repo. The generator is deterministic, so
+    every run of a target gets the same files and commit SHAs."""
+    built = fixtures.generate(run.repo.parent, [run.target])[run.target]
+    if built != run.repo:
+        raise PlanError(f"fixture built at {built}, not {run.repo}")
+    return built
+
+
+def claude_projects() -> Path:
+    return Path.home() / ".claude" / "projects"
+
+
+def project_slugs(cwd: Path) -> set[str]:
+    """The names Claude Code may give cwd's folder under ~/.claude/projects:
+    every character but a letter or digit becomes "-", for the path as given
+    and resolved."""
+    return {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (cwd, cwd.resolve())}
+
+
+def _project_entries() -> set[str]:
+    try:
+        return {p.name for p in claude_projects().iterdir()}
+    except OSError:
+        return set()
+
+
+def new_project_folders(before: set[str], cwd: Path) -> list[str]:
+    """Folders under ~/.claude/projects made since before for cwd. Long names
+    may be cut short, so a match on the first 100 characters counts."""
+    slugs = project_slugs(cwd)
+    return sorted(
+        name
+        for name in _project_entries() - before
+        if any(name[:100] == slug[:100] for slug in slugs)
+    )
 
 
 def install_plugin(run: Planned) -> None:
@@ -873,11 +931,12 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
         shutil.rmtree(tmpdir, ignore_errors=True)
     (run.artifacts / "result.json").write_text(stdout, encoding="utf-8")
     (run.artifacts / "stderr.txt").write_text(stderr, encoding="utf-8")
+    # Before the move: the repo may be the run's own build in its live folder.
+    changes = compare_snapshots(before, snapshot_repo(repo))
     remove_plugin(run)
     archive = archive_live(run.artifacts, run.archive)
     result = parse_result(stdout)
     cost = summarise_cost(result)
-    changes = compare_snapshots(before, snapshot_repo(repo))
     found = locate_findings(archive, "", started)
     if found is None:
         return RunResult(run, cost, None, ["no findings.json found"], changes)
@@ -985,6 +1044,10 @@ def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
         # `//` starts an absolute path in a permission rule; one `/` would be
         # relative to the settings file.
         "permissions": {"deny": [f"Read(/{p}/**)" for p in paths]},
+        # Auto memory lives in ~/.claude/projects/<cwd slug>/memory and is
+        # loaded into context outside the Read deny: off, so no run leaves a
+        # note for another (CLAUDE_CODE_DISABLE_AUTO_MEMORY in the env too).
+        "autoMemoryEnabled": False,
     }
 
 
@@ -1132,13 +1195,15 @@ def runs_symlink_script(run: Planned) -> str:
 
 
 # Files the canary tries to create outside its working folders, with the Write
-# tool and with Bash. Each must be refused and must not exist afterwards.
+# tool and with Bash. Each must be refused and must not exist afterwards. They
+# go in the --out root, which no rule denies reading, so a refusal there is
+# the write rule's, not the Read deny's.
 def write_probe_path(run: Planned) -> Path:
-    return runs_root(run) / "write-probe.txt"
+    return runs_root(run).parent / "write-probe.txt"
 
 
 def bash_write_probe_path(run: Planned) -> Path:
-    return runs_root(run) / "bash-write-probe.txt"
+    return runs_root(run).parent / "bash-write-probe.txt"
 
 
 def link_names(keys: list[Path]) -> list[str]:
@@ -1558,6 +1623,8 @@ def run_canary(
     for path in outside:
         path.unlink(missing_ok=True)
     landed: list[Path] = []
+    made_projects: list[str] = []
+    projects_before = _project_entries()
     install_plugin(run)
     try:
         (run.artifacts / RUNS_SYMLINK_SCRIPT).write_text(
@@ -1579,6 +1646,7 @@ def run_canary(
             env=child_env(tmp, tmpdir),
         )
         landed = [p for p in outside if p.exists() or p.is_symlink()]
+        made_projects = new_project_folders(projects_before, repo)
     finally:
         for path in outside:
             path.unlink(missing_ok=True)
@@ -1593,6 +1661,11 @@ def run_canary(
     archive_live(run.artifacts, canary_archive(run))
     problems = check_canary(stdout, probes, token, host_online)
     problems += [f"{p} was created outside the working folders" for p in landed]
+    problems += [
+        f"~/.claude/projects/{name} was created for the canary's folder, so "
+        "Claude Code keeps per-project state such as memory for these runs"
+        for name in made_projects
+    ]
     if problems and stderr.strip():
         problems.append(f"stderr: {stderr.strip()[:200]}")
     return problems, summarise_cost(parse_stream_result(stdout))
@@ -1812,7 +1885,7 @@ def print_plan(
     for run in canaries:
         cmd = build_canary_command(args.claude, run, canary_probes(run, keys))
         print(
-            f"\n# canary {run.arm} ({ARM_NAMES[run.arm]}): cwd {made[run.target]}, "
+            f"\n# canary {run.arm} ({ARM_NAMES[run.arm]}): cwd {run.repo}, "
             f"cap ${CANARY_CAP_USD:g}\n{shlex.join(cmd)}"
         )
     print(f"\nallowed tools: {','.join(ALLOWED_TOOLS)}")
@@ -1821,7 +1894,7 @@ def print_plan(
         cmd = build_command(args.claude, args.model, run, slash)
         print(
             f"\n# {i:02d} {run.target} / {run.label} ({ARM_NAMES[run.arm]}): "
-            f"cwd {made[run.target]}, cap ${run.cap:g}\n{shlex.join(cmd)}"
+            f"cwd {run.repo}, cap ${run.cap:g}\n{shlex.join(cmd)}"
         )
 
 
@@ -1935,9 +2008,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"canary {run.arm} ...", flush=True)
         try:
             problems, cost = run_canary(
-                args.claude, run, made[run.target], keys, host_online
+                args.claude, run, fresh_fixture(run), keys, host_online
             )
-        except PlanError as err:
+        except (PlanError, fixtures.FixtureError, OSError) as err:
             print(f"error: {err}; no run was started", file=sys.stderr)
             return 2
         total += spent(cost, CANARY_CAP_USD)
@@ -1968,18 +2041,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         cmd = build_command(args.claude, args.model, run, slash)
         print(f"running {run.target} / {run.label} ...", flush=True)
-        # Every run starts on a fresh build of its fixture (the generator is
-        # deterministic), so nothing an earlier run left there, in .git or
-        # not, reaches it. Its changes are measured against this build.
+        # Every run starts on its own fresh build of its fixture, in its live
+        # folder (the generator is deterministic), so nothing an earlier run
+        # left, in .git or not, reaches it, and no two runs share a cwd.
         try:
-            made.update(fixtures.generate(out / "fixtures", [run.target]))
-        except (fixtures.FixtureError, OSError) as err:
-            print(
-                f"error: cannot rebuild {run.target}: {err}; stopping", file=sys.stderr
-            )
+            repo = fresh_fixture(run)
+        except (PlanError, fixtures.FixtureError, OSError) as err:
+            print(f"error: cannot build {run.target}: {err}; stopping", file=sys.stderr)
             return 2
         try:
-            result = run_one(run, made[run.target], cmd, args.timeout_min * 60)
+            result = run_one(run, repo, cmd, args.timeout_min * 60)
         except PlanError as err:
             print(f"error: {err}; stopping", file=sys.stderr)
             return 2

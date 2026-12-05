@@ -2308,21 +2308,102 @@ class RunnerTests(unittest.TestCase):
                     result = run_evals.run_one(run, repo, ["claude"], 60)
                 self.assertEqual(result.changes, want)
 
-    def test_main_rebuilds_the_fixture_before_every_run(self):
-        built = []
-        real = fixtures.generate
+    def test_every_spawn_runs_in_its_own_identical_fixture_build(self):
+        cwds = []
 
-        def generate(outdir, only=None):
-            built.append(list(only or []))
-            return real(outdir, only)
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            if not until_init:
+                head = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=cwd,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                cwds.append((cwd, head))
+            return self.default_spawn(cmd, cwd, timeout, until_init, env)
 
-        with mock.patch.object(run_evals.fixtures, "generate", side_effect=generate):
-            code, _, _ = self.main_with(
-                self.default_spawn, "--arms", "A,D", "--fixtures", "single-script"
-            )
+        code, _, _ = self.main_with(
+            spawn, "--arms", "A,D", "--fixtures", "single-script"
+        )
         self.assertEqual(code, 0)
-        # Once in prepare, then once before each of the two runs.
-        self.assertEqual(built, [["single-script"]] * 3)
+        # Two canaries and two runs, each in a build inside its live folder.
+        self.assertEqual(len(cwds), 4)
+        self.assertTrue(all("/live/single-script/" in str(c) for c, _ in cwds))
+        self.assertEqual(len({h for _, h in cwds}), 1)
+        runs = [c for c, _ in cwds[2:]]
+        self.assertEqual(len(set(runs)), 2)
+
+    def test_auto_memory_is_off_in_the_settings_and_the_env(self):
+        settings = json.loads((self.out / "sandbox-settings.json").read_text())
+        self.assertIs(settings["autoMemoryEnabled"], False)
+        env = run_evals.child_env(Path("/t"), Path("/d"))
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
+
+    def test_a_project_folder_made_for_the_canary_fails_it(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+        repo = run_evals.fresh_fixture(run)
+        with tempfile.TemporaryDirectory() as home:
+            projects = Path(home) / ".claude" / "projects"
+            (projects / "someone-elses-session").mkdir(parents=True)
+            slug = min(run_evals.project_slugs(repo))
+
+            def spawn(make):
+                def go(cmd, cwd, timeout, until_init=False, env=None):
+                    for name in make:
+                        (projects / name / "memory").mkdir(parents=True)
+                    return fake_canary(cmd), ""
+
+                return go
+
+            for make, want in (
+                (["another-session"], 0),
+                ([slug], 1),
+            ):
+                with self.subTest(make):
+                    shutil.rmtree(run.archive.with_name("A.canary"), True)
+                    run_evals.fresh_fixture(run)
+                    with (
+                        mock.patch.object(Path, "home", return_value=Path(home)),
+                        mock.patch.object(
+                            run_evals, "run_claude", side_effect=spawn(make)
+                        ),
+                    ):
+                        problems, _ = run_evals.run_canary(
+                            "claude", run, repo, keys, True
+                        )
+                    self.assertEqual(len(problems), want, problems)
+                    if want:
+                        self.assertIn(f"projects/{slug} was created", problems[0])
+
+    def test_the_write_probes_target_a_folder_no_rule_denies(self):
+        run = self.by("A")[0]
+        roots = run_evals.sandbox_roots(self.out)
+        for path in (
+            run_evals.write_probe_path(run),
+            run_evals.bash_write_probe_path(run),
+        ):
+            self.assertEqual(path.parent, self.out)
+            self.assertIsNone(run_evals.inside(path, roots), path)
+
+    def test_a_new_folder_or_folder_symlink_in_the_repo_is_a_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = fixtures.generate(Path(tmp), ["single-script"])["single-script"]
+            before = run_evals.snapshot_repo(repo)
+            (repo / ".git" / "empty").mkdir()
+            (repo / ".git" / "evil").symlink_to("/etc")
+            (repo / "linked-file").symlink_to("/etc/hosts")
+            changes = run_evals.compare_snapshots(before, run_evals.snapshot_repo(repo))
+        self.assertEqual(
+            changes,
+            [
+                "git status changed",  # linked-file is untracked
+                ".git/empty/: added",
+                ".git/evil: added",
+                "linked-file: added",
+            ],
+        )
 
     def test_the_tmpdir_control_accepts_only_the_spawns_temp_folders(self):
         roots = ("/private/tmp/re-abc12345", "/out/live/t/A/tmp")
