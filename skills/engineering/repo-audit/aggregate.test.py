@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import sys
 import unittest
 from collections.abc import Sequence
@@ -64,6 +65,12 @@ class StatusValues(unittest.TestCase):
         self.assertIn(ag.NOT_ASSESSED, status.CHECK_STATUSES)
         self.assertIn(ag.COMPLETE, status.RUN_STATES)
         self.assertIn(ag.PARTIAL, status.RUN_STATES)
+
+    def test_lenses_match_the_v2_schema(self):
+        schema = json.loads(
+            (REPO / "shared" / "audit" / "findings.v2.schema.json").read_text()
+        )
+        self.assertEqual(ag.LENSES, tuple(schema["$defs"]["lens"]["enum"]))
 
     def test_uses_the_selector_parsers_domains(self):
         self.assertIs(ag.DOMAINS, sp.DOMAINS)
@@ -185,7 +192,10 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(kept["id"], "h1")  # first in selection order, no owner given
         self.assertEqual(kept["also_reported_by"], ["tests"])
         self.assertEqual(kept["severity"], "high")  # highest survives
-        self.assertEqual(out.merges, [ag.Merge("h1", ("t1",), ("tests",))])
+        self.assertEqual(
+            out.merges,
+            [ag.Merge("h1", ("t1",), ("tests",), (("tests", "code-quality"),))],
+        )
 
     def test_owner_of_the_area_is_kept(self):
         a = finding("h1", "hygiene", self.SHARED, "high")
@@ -246,7 +256,10 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(
             (other["severity"], other["also_reported_by"]), ("blocker", [])
         )
-        self.assertEqual(out.merges, [ag.Merge("h1", ("t1",), ("tests",))])
+        self.assertEqual(
+            out.merges,
+            [ag.Merge("h1", ("t1",), ("tests",), (("tests", "code-quality"),))],
+        )
 
     def test_each_other_domain_folds_at_most_one_finding(self):
         h1 = finding("h1", "hygiene", self.SHARED, "med")
@@ -261,7 +274,10 @@ class Dedupe(unittest.TestCase):
             (kept["severity"], kept["also_reported_by"]), ("high", ["tests"])
         )
         self.assertEqual(other, t2)
-        self.assertEqual(out.merges, [ag.Merge("h1", ("t1",), ("tests",))])
+        self.assertEqual(
+            out.merges,
+            [ag.Merge("h1", ("t1",), ("tests",), (("tests", "code-quality"),))],
+        )
 
     def test_no_finding_is_lost_without_a_merge_record(self):
         s = self.SHARED
@@ -327,6 +343,158 @@ class Dedupe(unittest.TestCase):
         )
         self.assertEqual(out.run_state, "partial")
         self.assertEqual(out.findings[0]["also_reported_by"], ["tests"])
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and isinstance(spec.loader, SourceFileLoader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The roster's area -> domain owners, in roster order.
+ROSTER_OWNERS = {
+    "code-quality": "arch",
+    "architecture": "arch",
+    "tests": "tests",
+    "security": "security",
+    "repo-hygiene": "hygiene",
+    "ops-release": "infra",
+    "usability": "ux",
+    "performance": "perf",
+}
+
+
+class LensReporters(unittest.TestCase):
+    """`also_reported_by` leaves the aggregate as domain names and reaches the
+    page as the lens names findings v2 accepts (#843)."""
+
+    SHARED = (("file", "cli.py:12"),)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.check = _load("_agg_findings_check", HERE / "evals" / "findings_check.py")
+        cls.mf = _load(
+            "_agg_migrate", REPO / "shared" / "audit" / "migrate_findings.py"
+        )
+        sample = json.loads((HERE / "evals" / "sample-findings.json").read_text())
+        cls.v2 = cls.mf.migrate(sample)
+
+    def v2_finding(self, fid: str, domain: str, area: str, also=()) -> dict:
+        f = copy.deepcopy(self.v2["findings"][0])
+        f.update(
+            id=fid,
+            key=f"{area}:{fid}:src/app.py",
+            domain=domain,
+            check_id=fid,
+            severity="med",
+            evidence=[{"type": "file", "ref": "cli.py:12"}],
+            also_reported_by=list(also),
+        )
+        return f
+
+    def combine(self, *findings: dict) -> ag.Aggregate:
+        domains = tuple(dict.fromkeys(f["domain"] for f in findings))
+        return ag.aggregate(
+            domains,
+            [done(d, *(f for f in findings if f["domain"] == d)) for d in domains],
+            ROSTER_OWNERS,
+        )
+
+    def lenses(self, agg: ag.Aggregate) -> list[list[str]]:
+        out = ag.lens_reporters(agg, ROSTER_OWNERS, self.check.AREA_OWNER)
+        return [f["also_reported_by"] for f in out]
+
+    def test_aggregate_through_the_page_step_validates_as_v2(self):
+        agg = self.combine(
+            self.v2_finding("t1", "tests", "tests"),
+            self.v2_finding("h1", "hygiene", "repo-hygiene", also=["security"]),
+            self.v2_finding("u1", "ux", "usability"),
+        )
+        self.assertEqual(
+            agg.findings[0]["also_reported_by"][:2], ["hygiene", "security"]
+        )
+        doc = copy.deepcopy(self.v2)
+        doc["findings"] = agg.findings
+        self.assertTrue(self.mf.validate(doc), "domain names must fail v2")
+
+        doc["findings"] = ag.lens_reporters(agg, ROSTER_OWNERS, self.check.AREA_OWNER)
+        self.assertEqual(self.mf.validate(doc), [])
+        self.assertEqual(
+            doc["findings"][0]["also_reported_by"],
+            ["product", "architecture", "design"],
+        )
+        page = self.mf.downgrade(doc)
+        self.assertEqual(
+            page["findings"][0]["also_reported_by"],
+            ["product", "architecture", "design"],
+        )
+
+    def test_mapping(self):
+        cases = {
+            # folded finding: the lens of its own area, not of its domain's first area
+            "folded by its area": (
+                [
+                    self.v2_finding("h1", "hygiene", "repo-hygiene"),
+                    self.v2_finding("a1", "arch", "architecture"),
+                ],
+                [["architecture"]],
+            ),
+            "kept finding's own lens is left out": (
+                [
+                    self.v2_finding("t1", "tests", "tests"),
+                    self.v2_finding("p1", "perf", "performance"),
+                ],
+                [[]],
+            ),
+            "carried name by its domain's first-listed area": (
+                [self.v2_finding("t1", "tests", "tests", also=["arch", "infra"])],
+                [["product"]],  # arch -> code-quality -> code, the kept lens
+            ),
+            "duplicates collapse in first-seen order": (
+                [
+                    self.v2_finding("t1", "tests", "tests", also=["ux"]),
+                    self.v2_finding("h1", "hygiene", "repo-hygiene", also=["infra"]),
+                    self.v2_finding("u1", "ux", "usability"),
+                ],
+                [["design", "product"]],
+            ),
+            "a lens name already there is kept": (
+                [self.v2_finding("t1", "tests", "tests", also=["market"])],
+                [["market"]],
+            ),
+            "no reporters": ([self.v2_finding("t1", "tests", "tests")], [[]]),
+        }
+        for name, (findings, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.lenses(self.combine(*findings)), expected)
+
+    def test_does_not_mutate_the_aggregate(self):
+        agg = self.combine(
+            self.v2_finding("t1", "tests", "tests"),
+            self.v2_finding("h1", "hygiene", "repo-hygiene"),
+        )
+        before = copy.deepcopy(agg)
+        self.lenses(agg)
+        self.assertEqual(agg, before)
+
+    def test_unmappable_name_is_refused(self):
+        cases = {
+            "unknown reporter": self.combine(
+                self.v2_finding("t1", "tests", "tests", also=["nope"])
+            ),
+            "domain with no area": self.combine(
+                self.v2_finding("t1", "tests", "tests", also=["data"])
+            ),
+            "area with no lens": self.combine(
+                self.v2_finding("t1", "tests", "nowhere")
+            ),
+        }
+        for name, agg in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.lenses(agg)
 
 
 class SelectorIntoAggregate(unittest.TestCase):

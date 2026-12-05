@@ -161,11 +161,17 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
      selected domain, so an unlaunched domain's areas read "Not selected". This
      keeps `render.py`'s quick-depth check satisfied: an area of a lens with no entry
      never carries a verdict.
-   - `also_reported_by`: the aggregate holds domain names. Replace each by lens
-     names: for a merge, the lens of each folded finding's area (its converted area
-     from step 1, by the merge record's ids), without the kept finding's own lens
-     and without duplicates; any other domain name by the lens of its first-listed
-     area; `[]` when none remain.
+   - `also_reported_by`: the aggregate holds domain names; findings v2 and the page
+     take lens names. In step 2's Python call, also call
+     [`aggregate.py`](../aggregate.py)'s `lens_reporters(agg, owners, AREA_OWNER)`
+     with the same `owners` and `AREA_OWNER` loaded from
+     [`evals/findings_check.py`](../evals/findings_check.py); its findings, not the
+     aggregate's, feed step 4, and `aggregate.json` keeps the domain names. It maps
+     a folded finding's domain to the lens of the area that finding reported (the
+     merge record's `folded` pairs), any other domain to the lens of its
+     first-listed area, and keeps a lens name as it is; it drops the kept finding's
+     own lens and repeats, and raises on a name or area with no lens. Log the error
+     and stop the run there.
 4. **Page findings.** Stage 6's `findings.json` is the shape in
    [`evals/findings.schema.json`](../evals/findings.schema.json). Convert each kept
    finding with the migrator's downgrade rule (`downgrade_finding` in
