@@ -729,14 +729,23 @@ class DiffTests(unittest.TestCase):
             fc.diff_runs(SAMPLE, cur, changed=["tool.orig.py", "ui/form.py"]), expected
         )
 
-    def test_a_v1_previous_run_still_diffs_when_the_migrator_is_not_found(self):
+    def test_a_v1_previous_run_still_diffs_when_no_migrator_loads(self):
         cur, expected = self.sample_diff_case()
-        with mock.patch.object(fc, "_migrator_candidates", return_value=[]):
-            self.assertEqual(fc.diff_input_errors(SAMPLE), [])
-            self.assertEqual(
-                fc.diff_runs(SAMPLE, cur, changed=["tool.orig.py", "ui/form.py"]),
-                expected,
-            )
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "migrate_findings.py"
+            broken.write_text("def migrate(:\n")
+            for label, candidates in [("not found", []), ("does not load", [broken])]:
+                patch = mock.patch.object(
+                    fc, "_migrator_candidates", return_value=candidates
+                )
+                with self.subTest(label), patch:
+                    self.assertEqual(fc.diff_input_errors(SAMPLE), [])
+                    self.assertEqual(
+                        fc.diff_runs(
+                            SAMPLE, cur, changed=["tool.orig.py", "ui/form.py"]
+                        ),
+                        expected,
+                    )
 
     def test_a_key_keeps_the_area_it_was_filed_under_in_a_v1_previous_run(self):
         key = "code-quality:null-body:a.py"

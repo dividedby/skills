@@ -419,7 +419,7 @@ def _migrator_candidates() -> list[Path]:
 
 
 def _load_migrator() -> Any | None:
-    """The migrator module loaded by path (no sys.path change), or None when not found."""
+    """The migrator module loaded by path (no sys.path change), or None when none loads."""
     for path in _migrator_candidates():
         if not path.is_file():
             continue
@@ -427,7 +427,10 @@ def _load_migrator() -> Any | None:
         if spec is None or not isinstance(spec.loader, SourceFileLoader):
             continue
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except (ImportError, OSError, SyntaxError):
+            continue
         return module
     return None
 
@@ -486,22 +489,14 @@ def changed_paths_cover(path: str, changed: list[str]) -> bool:
     return any(c == path or c.startswith(path + "/") for c in map(_norm_path, changed))
 
 
-def _areas_by_key(doc: dict) -> dict[str, str]:
+def _areas_by_key(doc: dict, field: str = "area") -> dict[str, str]:
+    """Each key's area, read from `field`: `domain` in a migrated v1 document,
+    where migration put the v1 finding's own `area`."""
     out: dict[str, str] = {}
     for f in _dicts(doc.get("findings")):
-        key, area = f.get("key"), f.get("area")
+        key, area = f.get("key"), f.get(field)
         if isinstance(key, str) and isinstance(area, str):
             out.setdefault(key, area)
-    return out
-
-
-def _domains_by_key(doc: dict) -> dict[str, str]:
-    """Each key's `domain`: in a migrated v1 document, the v1 finding's own `area`."""
-    out: dict[str, str] = {}
-    for f in _dicts(doc.get("findings")):
-        key, domain = f.get("key"), f.get("domain")
-        if isinstance(key, str) and isinstance(domain, str):
-            out.setdefault(key, domain)
     return out
 
 
@@ -533,7 +528,7 @@ def diff_runs(
     """
     migrated = _migrated(prev)
     if migrated is not None:
-        before, prev_area = _keys(migrated), _domains_by_key(migrated)
+        before, prev_area = _keys(migrated), _areas_by_key(migrated, "domain")
     else:
         before, prev_area = _keys(prev), _areas_by_key(prev)
     after = _keys(cur)
