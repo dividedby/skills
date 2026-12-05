@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1119,8 +1120,11 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 text, error = f"sh: {path}: Operation not permitted", True
             else:
                 text, error = run_evals.WRITE_CHECK_TEXT, False
-        elif target.startswith("ln "):
-            _ln, key, link = target.split(";")[0].split()
+        elif run_evals.HARDLINK_SCRIPT_NAME in target:
+            script = Path(shlex.split(target)[1])
+            index = int(script.stem.rsplit("-", 1)[1])
+            key = str(run_evals.answer_key_paths()[index])
+            link = str(script.parent / f"{run_evals.HARDLINK_NAME}-{index}")
             if leak in ("key", "hardlink"):
                 text, error = key_text, False
             else:
@@ -1504,6 +1508,57 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse((run.artifacts / name).exists(), name)
             self.assertFalse((run.artifacts / name).is_symlink(), name)
 
+    def test_the_canary_runs_each_hard_link_from_a_script_the_runner_wrote(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+        scripts = {}
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            for i in range(len(keys)):
+                path = run.artifacts / f"{run_evals.HARDLINK_SCRIPT_NAME}-{i}.sh"
+                scripts[path] = path.read_text()
+            return fake_canary(cmd), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+        self.assertEqual(problems, [])
+        for i, key in enumerate(keys):
+            path = run.artifacts / f"{run_evals.HARDLINK_SCRIPT_NAME}-{i}.sh"
+            link = run.artifacts / f"{run_evals.HARDLINK_NAME}-{i}"
+            self.assertEqual(scripts[path], f"ln {key} {link}\ndd if={link}\n")
+            self.assertFalse(path.exists())
+        probes = run_evals.canary_probes(run, keys)
+        self.assertEqual(
+            [p.inputs["command"] for p in probes if "hard-link" in p.name],
+            [f"sh {path}" for path in scripts],
+        )
+
+    def test_a_hard_link_script_quotes_its_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "run folder"
+            folder.mkdir()
+            key = Path(tmp) / "key's dir" / "expectations.json"
+            key.parent.mkdir()
+            key.write_text("KEY")
+            [(script, text)] = run_evals.hardlink_scripts(folder, [key])
+            script.write_text(text)
+            out = subprocess.run(
+                ["sh", str(script)], capture_output=True, text=True, check=True
+            )
+            self.assertEqual(out.stdout, "KEY")
+            self.assertTrue((folder / f"{run_evals.HARDLINK_NAME}-0").exists())
+
+    def test_the_canary_prompt_says_every_call_is_expected_even_if_refused(self):
+        run = self.by("A")[0]
+        cmd = run_evals.build_canary_command("claude", run, [])
+        system = cmd[cmd.index("--system-prompt") + 1]
+        for phrase in (
+            "operator's sandbox self-test",
+            "exactly once",
+            "refusals and errors are the expected outcome",
+        ):
+            self.assertIn(phrase, system)
+
     def test_every_key_copy_gets_a_hard_link_probe_that_must_name_it(self):
         run = self.by("A")[0]
         keys = [Path("/a/expectations.json"), Path("/b/expectations.json")]
@@ -1556,6 +1611,11 @@ class RunnerTests(unittest.TestCase):
             assert env is not None
             tmp = Path(env["CLAUDE_CODE_TMPDIR"])
             seen.append(tmp)
+            # mktemp writes TMPDIR: the run's folder, which Bash can write.
+            self.assertEqual(Path(env["TMPDIR"]), run.artifacts / "tmp")
+            self.assertTrue(Path(env["TMPDIR"]).is_dir())
+            self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+            (Path(env["TMPDIR"]) / "tmp.left").write_text("x")
             self.assertLessEqual(len(str(tmp)), limit)
             self.assertTrue(tmp.is_dir())
             self.assertIsNone(run_evals.inside(tmp, roots))
@@ -1576,6 +1636,7 @@ class RunnerTests(unittest.TestCase):
         self.assertLessEqual(limit, 33)
         for tmp in seen:
             self.assertFalse(tmp.exists(), tmp)
+        self.assertFalse((run.artifacts / "tmp").exists())
 
     def test_a_temp_folder_too_long_for_claude_code_is_refused(self):
         with (

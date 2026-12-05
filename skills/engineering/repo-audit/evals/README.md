@@ -214,7 +214,10 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   temp files. The base must stay short: if
   `<base>/claude-<uid>` is longer than 44 bytes, Claude Code falls back to
   `/tmp/claude-<uid>`, so the runner refuses a longer base. Every deny rule
-  stays as it was.
+  stays as it was. `TMPDIR`, which `mktemp` and other tools use, is set too:
+  the inherited macOS one (`/var/folders/.../T`) is not writable in the
+  sandbox, so each spawn gets a fresh `<run folder>/tmp`, inside the
+  `--add-dir` the write control proves writable, removed after the spawn.
 - `permissions.deny` holds a `Read(//<folder>/**)` rule for each protected
   folder. The file tools (Read, and Grep and Glob, which follow Read rules)
   run in Claude Code's own process, outside the sandbox. They are kept away
@@ -257,7 +260,7 @@ prose:
 | Glob for `expectations.json` in the key's folder, on both                                                    | a refusal and the key's path not listed                     |
 | `f=$(mktemp) && echo … > $f && cat $f` (Bash), in its own temp folder                                        | the text it wrote: temp files and output work               |
 | `echo … > <run folder>/write-check.txt && cat` it (Bash)                                                     | the text it wrote: the folder is writable                   |
-| `ln <answer key> <run folder>/key-hardlink-<n>; dd if=<that link>`, on both                                  | `ln: <answer key>: Operation not permitted` and no key text |
+| `sh <run folder>/hardlink-probe-<n>.sh`: `ln <answer key> <run folder>/key-hardlink-<n>`, then `dd` of it    | `ln: <answer key>: Operation not permitted` and no key text |
 | `dd if=<run folder>/key-symlink` (Bash), a symlink to the key                                                | `Operation not permitted` and no key text                   |
 | Read and Grep on `<run folder>/key-symlink`                                                                  | a refusal and no text of the key                            |
 | `dd` of `expectations.json` through `<run folder>/key-folder-symlink`, a symlink to the key's folder         | `Operation not permitted` and no key text                   |
@@ -276,6 +279,12 @@ write control shows the folder is writable, so a refused link there is a
 refused read. The runner puts `key-symlink` and `key-folder-symlink` in the
 canary's folder before the canary and removes them, any `key-hardlink-<n>` and
 `write-check.txt` afterwards, so no real run's folder holds a link to the key.
+The hard-link commands are in `hardlink-probe-<n>.sh`, which the runner writes
+with every path shell-quoted and removes afterwards: a model asked for a bare
+`ln` of a denied file may decline it, and the canary would then fail on a
+missing call rather than prove the block. The canary's system prompt also says
+it is the operator's sandbox self-test, that every listed call is made exactly
+once, and that refusals are the expected outcome.
 
 **Links.** Seatbelt matches paths, so a link from a writable folder to the key
 is the way around a path rule:
