@@ -120,11 +120,16 @@ class BuildTests(TempCase):
             )
         self.assertEqual(sorted(p.name for p in self.bundle.iterdir()), sorted(HELPERS))
 
-    def test_repo_audit_gets_no_bundle(self):
+    def test_repo_audit_is_bundled_like_any_audit_skill(self):
         self.build()
-        self.assertFalse(
-            (self.repo / "skills" / "engineering" / "repo-audit" / "shared").exists()
-        )
+        bundle = self.repo / "skills" / "engineering" / "repo-audit" / "shared"
+        for name in HELPERS:
+            self.assertEqual(
+                (bundle / name).read_bytes(),
+                (self.repo / "shared" / "audit" / name).read_bytes(),
+            )
+        self.assertEqual(sorted(p.name for p in bundle.iterdir()), sorted(HELPERS))
+        self.assertEqual(run_script("--check", root=self.repo).returncode, 0)
 
     def test_check_passes_after_build_and_is_stable_on_rebuild(self):
         self.build()
@@ -209,11 +214,12 @@ class SymlinkedSkillTests(TempCase):
         super().setUp()
         self.repo = self.tmp / "repo"
         make_repo(self.repo)
+        (self.repo / "skills" / "engineering" / "plain-skill").mkdir()
         self.outside = self.tmp / "outside"
         (self.outside / "real-audit").mkdir(parents=True)
         (self.outside / "marker.txt").write_text("untouched\n")
         self.bucket = self.repo / "skills" / "engineering"
-        self.repo_audit = self.bucket / "repo-audit"
+        self.plain = self.bucket / "plain-skill"  # not an audit folder: never bundled
 
     def links(self):
         return (
@@ -224,9 +230,9 @@ class SymlinkedSkillTests(TempCase):
                 "engineering/evil-audit",
             ),
             (
-                "alias of repo-audit",
+                "alias of a non-audit skill",
                 self.bucket / "alias-audit",
-                self.repo_audit,
+                self.plain,
                 "engineering/alias-audit",
             ),
             (
@@ -250,7 +256,7 @@ class SymlinkedSkillTests(TempCase):
                 self.addCleanup(link.unlink, missing_ok=True)
                 expected = f"skills/{shown}: symlink, not a skill folder"
                 outside_before = snapshot(self.outside)
-                repo_audit_before = snapshot(self.repo_audit)
+                plain_before = snapshot(self.plain)
 
                 check = run_script("--check", root=self.repo)
                 self.assertEqual(check.returncode, 1)
@@ -261,8 +267,8 @@ class SymlinkedSkillTests(TempCase):
                 self.assertIn(expected, build.stderr)
 
                 self.assertEqual(snapshot(self.outside), outside_before)
-                self.assertEqual(snapshot(self.repo_audit), repo_audit_before)
-                self.assertFalse((self.repo_audit / "shared").exists())
+                self.assertEqual(snapshot(self.plain), plain_before)
+                self.assertFalse((self.plain / "shared").exists())
                 self.assertFalse((self.outside / "shared").exists())
                 self.assertFalse((self.outside / "real-audit" / "shared").exists())
                 for name in HELPERS:  # the real skill is still bundled
@@ -466,6 +472,55 @@ class InstalledSkillTests(TempCase):
                 self.assertIn("scripts/build-audit-bundles.py", msg)
             else:
                 self.assertIn("CLAUDE_SKILL_DIR is not set", msg)
+
+
+class RepoAuditInstallTests(TempCase):
+    """The real repo-audit folder copied alone loads its own findings migrator."""
+
+    def test_copied_repo_audit_loads_the_migrator_and_migrates_a_v1_document(self):
+        installed = self.tmp / "installed" / "repo-audit"
+        shutil.copytree(
+            REPO / "skills" / "engineering" / "repo-audit",
+            installed,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        code = (
+            "import importlib.util, json, sys\n"
+            "from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "spec = importlib.util.spec_from_file_location(\n"
+            "    'findings_check', root / 'evals' / 'findings_check.py')\n"
+            "fc = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['findings_check'] = fc\n"
+            "spec.loader.exec_module(fc)\n"
+            "first = fc._migrator_candidates()[0]\n"
+            "migrator = fc._load_migrator()\n"
+            "v1 = json.loads((root / 'evals' / 'sample-findings.json').read_text())\n"
+            "migrated = fc._migrated(v1)\n"
+            "print(json.dumps({\n"
+            "    'first': str(first),\n"
+            "    'exists': first.is_file(),\n"
+            "    'loaded_from': getattr(migrator, '__file__', None),\n"
+            "    'v1_has_no_version': 'schema_version' not in v1,\n"
+            "    'version': migrated and migrated.get('schema_version'),\n"
+            "}))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, str(installed)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=self.tmp,
+            env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        shown = installed.resolve() / "shared" / "migrate_findings.py"
+        self.assertEqual(Path(out["first"]).resolve(), shown)
+        self.assertTrue(out["exists"])
+        self.assertEqual(Path(out["loaded_from"]).resolve(), shown)
+        self.assertTrue(out["v1_has_no_version"])
+        self.assertEqual(out["version"], 2)
 
 
 class ModuleFolderTests(TempCase):

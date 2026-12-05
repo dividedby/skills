@@ -6,9 +6,9 @@ copied byte for byte to <skill>/shared/; a skill reads them through
 ${CLAUDE_SKILL_DIR}/shared/<file>. The bundles are committed and the gate runs
 `--check` to fail on drift.
 
-Targets: every skills/*/*-audit/ folder except repo-audit (excluded until it
-becomes the orchestrator). Bundled: every file under shared/audit/ except
-*.test.py and caches (__pycache__, *.pyc).
+Targets: every skills/*/*-audit/ folder, repo-audit (the orchestrator, which
+loads migrate_findings.py from its own shared/) included. Bundled: every file
+under shared/audit/ except *.test.py and caches (__pycache__, *.pyc).
 
 Usage:
     python3 scripts/build-audit-bundles.py          write the bundles
@@ -28,7 +28,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
-EXCLUDED_SKILLS = frozenset({"repo-audit"})
 BUNDLE_DIR = "shared"
 
 
@@ -71,7 +70,7 @@ def discover(root: Path) -> tuple[list[Path], list[str]]:
     """Real skills/*/*-audit folders to bundle, plus symlinked ones as errors.
 
     A symlinked bucket or skill folder is never entered: writing through it
-    could land outside the repo or in an excluded skill.
+    could land outside the repo or in another skill.
     """
     targets: list[Path] = []
     problems: list[str] = []
@@ -87,7 +86,7 @@ def discover(root: Path) -> tuple[list[Path], list[str]]:
         if not bucket.is_dir():
             continue
         for d in sorted(bucket.iterdir()):
-            if not d.name.endswith("-audit") or d.name in EXCLUDED_SKILLS:
+            if not d.name.endswith("-audit"):
                 continue
             shown = d.relative_to(root).as_posix()
             if d.is_symlink():

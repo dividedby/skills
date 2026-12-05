@@ -102,7 +102,18 @@ sections:
 - `diff`: only when the prompt gives a previous run's page link; otherwise
   leave it out. Use the `findings.json` Stage 1 read. When it cannot be read or
   fails the diff-input check (not the full schema), add a Guesses row, set
-  `diff` to `null` and say so on the page. Otherwise
+  `diff` to `null` and say so on the page. A v1 (1.x, no `schema_version`)
+  previous file passes that check and goes through the migrator first
+  (`migrate` in `migrate_findings.py`, loaded from `shared/migrate_findings.py`
+  beside this skill, else `shared/audit/migrate_findings.py` in a checkout;
+  `diff_runs` does this itself and reports nothing when it falls back). When the
+  migrator is missing or cannot convert the file, the diff matches on `key` and
+  `area` as it does without one. Detect it before calling `diff_runs`: the
+  previous file has no `schema_version`, and `_load_migrator()` in
+  [`findings_check.py`](../evals/findings_check.py) returns `None` (migrator
+  missing) or `_migrated(<previous file>)` returns `None` (it cannot convert
+  it). Then add a Guesses row saying the diff is on keys and areas and say so in
+  `method_note`. Otherwise
   `{previous_url, new, fixed, still_open, not_rechecked, not_reraised}`, each a
   list of `key`s, by the rules
   in `diff_runs` in [`evals/findings_check.py`](../evals/findings_check.py): `new`
@@ -265,7 +276,19 @@ by id (numeric part as a number); a fleet fail has no finding row.
   holds both readings and which the evidence favours.
 - **Plan** (`plan`). Items link to a finding id on the page, `fs-<row id>` or
   `research`; an item resting on market output links `research`. Every Blocker
-  is in Now.
+  is in Now. Before `render.py` runs, call `require_verified` again
+  ([Stage 4, step 9](./4-verify.md)), over `<scratchpad>/verify-records.json`,
+  with the aggregate ids of the findings
+  the Now items link (a `research` or `fs-` link is left out). A plan link is a
+  page id (`<area>-<n>`), which the aggregate record does not keep; map it by
+  `key`: the page finding's `key` is the `key` of the aggregate finding it was
+  converted from (Stage 3, steps 1 and 4; a Stage 4 key reuse is written to
+  both). A `key` is not unique, so it can match several aggregate findings:
+  pass every aggregate id under a Now item's `key` as `now_ids`, and each needs
+  its own verify record; a verified sibling never covers an unverified one. A
+  page finding with no aggregate finding under its `key` is refused like an
+  unverified one. A refusal stops
+  the run before the page is built, and is logged and reported as Stage 4 says.
 - **Screens, mockups, research** (`screens`, `mockups`, `research`). With no
   capture (no UI, every capture dropped for privacy, or a `quick` run) leave
   `screens` out and write "No captures: reason" in `method_note`. Mockups exist
