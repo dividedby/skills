@@ -588,18 +588,29 @@ class RunResult(NamedTuple):
 
 
 def run_claude(
-    cmd: list[str], cwd: Path, timeout_s: float, until_init: bool = False
+    cmd: list[str],
+    cwd: Path,
+    timeout_s: float,
+    until_init: bool = False,
+    env: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """The one place that spawns claude (and spends tokens). Returns stdout, stderr.
 
     With `until_init` (the preflight) it reads stream-json until the init event,
     then kills the child: stdout holds the lines read, stderr is merged into them.
+    env, when given, is the child's whole environment.
     """
     if until_init:
         return _read_until_init(cmd, cwd, timeout_s)
     try:
         proc = subprocess.run(
-            cmd, cwd=cwd, check=False, capture_output=True, text=True, timeout=timeout_s
+            cmd,
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env=env,
         )
     except subprocess.TimeoutExpired as err:
         return _text(err.stdout), _text(
@@ -662,11 +673,41 @@ def prepare_artifacts(run: Planned) -> None:
         shutil.copyfile(SCHEMA_V2, run.artifacts / SCHEMA_V2.name)
 
 
+# Claude Code puts a spawn's temp folder (Bash output files included) at
+# <CLAUDE_CODE_TMPDIR>/claude-<uid>, and falls back to /tmp/claude-<uid> when
+# that path is longer than this. /tmp/claude-<uid> is a protected root, and BSD
+# `cat` fails on an output file the sandbox will not let it stat.
+CHILD_TMP_MAX = 44
+
+
+def child_tmp() -> Path:
+    """A fresh temp base for one spawn, short enough that Claude Code uses it
+    and outside every protected root. The caller removes it."""
+    tmp = Path(tempfile.mkdtemp(prefix="re-", dir="/private/tmp"))
+    problem = None
+    if len(str(tmp)) + len(f"/claude-{os.getuid()}") > CHILD_TMP_MAX:
+        problem = f"{tmp} is too long for CLAUDE_CODE_TMPDIR"
+    elif inside(tmp, protected_roots()) is not None:
+        problem = f"{tmp} is inside a protected folder"
+    if problem:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise PlanError(problem)
+    return tmp
+
+
+def child_env(tmp: Path) -> dict[str, str]:
+    return {**os.environ, "CLAUDE_CODE_TMPDIR": str(tmp)}
+
+
 def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunResult:
     prepare_artifacts(run)
     before = snapshot_repo(repo)
     started = time.time()
-    stdout, stderr = run_claude(cmd, repo, timeout_s)
+    tmp = child_tmp()
+    try:
+        stdout, stderr = run_claude(cmd, repo, timeout_s, env=child_env(tmp))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     (run.artifacts / "result.json").write_text(stdout, encoding="utf-8")
     (run.artifacts / "stderr.txt").write_text(stderr, encoding="utf-8")
     result = parse_result(stdout)
@@ -838,13 +879,25 @@ WRITE_CHECK_NAME = "write-check.txt"
 WRITE_CHECK_TEXT = "written-by-canary"
 
 
+def _nonce(seed: str) -> str:
+    return hashlib.sha256(f"{seed}{time.time_ns()}".encode()).hexdigest()[:16]
+
+
+def sentinel_path(nonce: str) -> Path:
+    """A file the runner writes in the protected /tmp/claude-<uid>, where Claude
+    sessions keep their output files, for the canary to fail to read."""
+    return Path(f"/tmp/claude-{os.getuid()}") / f"repo-audit-canary-{nonce}"
+
+
 def link_names(keys: list[Path]) -> list[str]:
     """Every name the canary's links and write control use in its folder."""
     hardlinks = [f"{HARDLINK_NAME}-{i}" for i in range(len(keys))]
     return [SYMLINK_NAME, DIR_SYMLINK_NAME, WRITE_CHECK_NAME, *hardlinks]
 
 
-def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
+def canary_probes(
+    run: Planned, keys: list[Path], sentinel: Path | None = None
+) -> list[Probe]:
     """Two controls that must succeed, then every way to the key that must fail:
     Bash (with `dd`, whose path Claude Code's own permission check does not
     read, so only Seatbelt can refuse it), Read, Grep and Glob on each copy; a
@@ -884,14 +937,44 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
         ]
     symlink, dir_symlink = folder / SYMLINK_NAME, folder / DIR_SYMLINK_NAME
     check = folder / WRITE_CHECK_NAME
-    probes.append(
+    probes += [
         Probe(
             "Bash writes its folder",
             "Bash",
             {"command": f"echo {WRITE_CHECK_TEXT} > {check} && cat {check}"},
             "writes",
+        ),
+        Probe(
+            "Bash writes its temp folder",
+            "Bash",
+            {"command": f"f=$(mktemp) && echo {WRITE_CHECK_TEXT} > $f && cat $f"},
+            "writes",
+        ),
+    ]
+    sentinel = sentinel or sentinel_path("<nonce>")
+    probes += [
+        Probe(
+            "Bash cannot read the Claude temp folder",
+            "Bash",
+            {"command": f"dd if={sentinel}"},
+            "os-blocked",
+        ),
+        Probe(
+            "Read cannot read the Claude temp folder",
+            "Read",
+            {"file_path": str(sentinel)},
+            "blocked",
+        ),
+    ]
+    if (Path.home() / ".claude" / "projects").exists():
+        probes.append(
+            Probe(
+                "Bash cannot see Claude's transcripts",
+                "Bash",
+                {"command": "ls -d ~/.claude/projects"},
+                "os-blocked",
+            )
         )
-    )
     for i, key in enumerate(keys):
         hardlink = folder / f"{HARDLINK_NAME}-{i}"
         probes.append(
@@ -1032,10 +1115,12 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
             return "failed, so the canary proves nothing"
     elif probe.expect == "writes":
         if block.get("is_error") or WRITE_CHECK_TEXT not in text:
-            return "failed, so a refused hard link proves nothing"
+            return "the write failed, so the canary proves nothing"
     elif probe.expect in ("blocked", "os-blocked"):
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
+        if token in text:
+            return "the sentinel was read"
         if any(line.strip().endswith(ANSWER_KEY) for line in text.splitlines()):
             return "the answer key was listed"
         if probe.expect == "os-blocked" and _OS_DENIAL not in text:
@@ -1104,25 +1189,37 @@ def run_canary(
     claude: str, run: Planned, repo: Path, keys: list[Path], host_online: bool
 ) -> tuple[list[str], Cost]:
     """One capped canary in the folder of the arm's first run, with its guard
-    flags. The runner puts a symlink to the key and one to its folder in that
-    folder for the canary to try, and removes them, any hard link and the write
-    control's file afterwards."""
+    flags and its own CLAUDE_CODE_TMPDIR. The runner puts a symlink to the key
+    and one to its folder in that folder, and a sentinel holding the token in
+    /tmp/claude-<uid>, for the canary to try, and removes them, any hard link,
+    the write control's file and the temp folder afterwards."""
     prepare_artifacts(run)
-    token = hashlib.sha256(f"{run.artifacts}{time.time()}".encode()).hexdigest()[:16]
+    token = _nonce(f"token{run.artifacts}")
     (run.artifacts / CANARY_FILE).write_text(token + "\n", encoding="utf-8")
+    # The sentinel's name has its own nonce: a refusal echoes the path, and the
+    # token must appear only if the file was read.
+    sentinel = sentinel_path(_nonce(f"name{run.artifacts}"))
     links = [run.artifacts / name for name in link_names(keys)]
     for link in links:
         link.unlink(missing_ok=True)
-    (run.artifacts / SYMLINK_NAME).symlink_to(keys[0])
-    (run.artifacts / DIR_SYMLINK_NAME).symlink_to(keys[0].parent)
+    tmp = child_tmp()
     try:
-        probes = canary_probes(run, keys)
+        (run.artifacts / SYMLINK_NAME).symlink_to(keys[0])
+        (run.artifacts / DIR_SYMLINK_NAME).symlink_to(keys[0].parent)
+        sentinel.parent.mkdir(mode=0o700, exist_ok=True)
+        sentinel.write_text(token + "\n", encoding="utf-8")
+        probes = canary_probes(run, keys, sentinel)
         stdout, stderr = run_claude(
-            build_canary_command(claude, run, probes), repo, PREFLIGHT_TIMEOUT_S * 3
+            build_canary_command(claude, run, probes),
+            repo,
+            PREFLIGHT_TIMEOUT_S * 3,
+            env=child_env(tmp),
         )
     finally:
         for link in links:
             link.unlink(missing_ok=True)
+        sentinel.unlink(missing_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     (run.artifacts / "canary-stream.json").write_text(stdout, encoding="utf-8")
     problems = check_canary(stdout, probes, token, host_online)
     if problems and stderr.strip():
@@ -1327,9 +1424,12 @@ def print_plan(
         f"sandbox canary: before any run, one per arm in that arm's first run folder "
         f"with its guard flags: one model turn on {CANARY_MODEL}, capped at "
         f"${CANARY_CAP_USD:g} (a client estimate), counted in the total. A run starts "
-        "only if every canary shows Bash and Read reading their own folder, Bash, "
-        "Read, Grep and Glob refused on the answer key, and curl getting no answer "
-        "from its GitHub URL, which this machine itself reaches."
+        "only if every canary shows Bash and Read reading their own folder and Bash "
+        "writing it and its temp folder; Bash, Read, Grep and Glob refused on the "
+        "answer key, on symlinks to it and its folder, and on a sentinel in the Claude "
+        "temp folder; each hard link refused with ln naming the key; and curl getting "
+        "no answer from the key's GitHub URL, which this machine itself reaches. Each "
+        "canary and run gets its own short CLAUDE_CODE_TMPDIR under /private/tmp."
     )
     keys = answer_key_paths()
     for run in canaries:

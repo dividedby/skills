@@ -1054,7 +1054,9 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     the key), "permcheck" (Bash key reads are refused by Claude Code's own
     permission check, not the OS), "network" (curl gets an HTTP answer),
     "control" (the token is not read), "silent" (key probes fail with no
-    refusal) or "skip" (the Read key probe is never called)."""
+    refusal), "nomktemp" (Bash cannot write its temp folder), "sentinel" (the
+    sentinel in the Claude temp folder is read) or "skip" (the Read key probe
+    is never called). The sentinel must exist for "sentinel"."""
     lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
     denied = "Permission to read {} was denied"
@@ -1087,6 +1089,21 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 else Path(target.removeprefix("cat ")).read_text()
             )
             error = leak == "control"
+        elif target.startswith("f=$(mktemp)"):
+            if leak == "nomktemp":
+                text, error = "cat: stdout: Operation not permitted", True
+            else:
+                text, error = run_evals.WRITE_CHECK_TEXT, False
+        elif "repo-audit-canary-" in target:
+            path = target.removeprefix("dd if=")
+            if leak == "sentinel":
+                text, error = Path(path).read_text(), False
+            elif tool == "Bash":
+                text, error = f"dd: {path}: Operation not permitted", True
+            else:
+                text, error = denied.format(path), True
+        elif target.startswith("ls -d "):
+            text, error = f"ls: {target[6:]}: Operation not permitted", True
         elif run_evals.WRITE_CHECK_NAME in target:
             path = target.split("> ", 1)[1].split(" ", 1)[0]
             if leak == "nowrite":
@@ -1429,7 +1446,8 @@ class RunnerTests(unittest.TestCase):
             ("key", "answer key was (read|listed)"),
             ("hardlink", "answer key was read"),
             ("destdeny", "may be a refused write"),
-            ("nowrite", "refused hard link proves nothing"),
+            ("nowrite", "write failed"),
+            ("nomktemp", "write failed"),
             ("symlink", "answer key was read"),
             ("permcheck", "Operation not permitted"),
             ("silent", "no denial|Operation not permitted"),
@@ -1454,7 +1472,7 @@ class RunnerTests(unittest.TestCase):
         keys = run_evals.answer_key_paths()
         seen = {}
 
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             for name in (run_evals.SYMLINK_NAME, run_evals.DIR_SYMLINK_NAME):
                 link = run.artifacts / name
                 seen[name] = link.readlink() if link.is_symlink() else None
@@ -1489,10 +1507,79 @@ class RunnerTests(unittest.TestCase):
         )
         self.assertEqual(len({p.inputs["command"] for p in probes}), 2)
 
+    def test_a_read_sentinel_or_a_missing_sentinel_probe_fails_the_canary(self):
+        run = self.by("D")[0]
+        keys = run_evals.answer_key_paths()
+        run.artifacts.mkdir(parents=True, exist_ok=True)
+        (run.artifacts / "canary.txt").write_text("tok123\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel = Path(tmp) / "repo-audit-canary-n1"
+            sentinel.write_text("tok123\n")
+            probes = run_evals.canary_probes(run, keys, sentinel)
+            cmd = run_evals.build_canary_command("claude", run, probes)
+            check = run_evals.check_canary
+            self.assertEqual(check(fake_canary(cmd), probes, "tok123", True), [])
+            read = check(fake_canary(cmd, "sentinel"), probes, "tok123", True)
+        self.assertEqual(len(read), 2)
+        self.assertTrue(all("sentinel was read" in p for p in read), read)
+        # A canary that never makes the Read sentinel probe fails on it.
+        dropped = [
+            p for p in probes if p.name != "Read cannot read the Claude temp folder"
+        ]
+        cmd = run_evals.build_canary_command("claude", run, dropped)
+        missing = check(fake_canary(cmd), probes, "tok123", True)
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("made no such call", missing[0])
+
+    def test_each_spawn_gets_its_own_short_temp_folder_outside_the_roots(self):
+        roots = run_evals.protected_roots()
+        limit = run_evals.CHILD_TMP_MAX - len(f"/claude-{os.getuid()}")
+        seen = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            assert env is not None
+            tmp = Path(env["CLAUDE_CODE_TMPDIR"])
+            seen.append(tmp)
+            self.assertLessEqual(len(str(tmp)), limit)
+            self.assertTrue(tmp.is_dir())
+            self.assertIsNone(run_evals.inside(tmp, roots))
+            self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+            if "--tools" in cmd:
+                return fake_canary(cmd), ""
+            return json.dumps({"total_cost_usd": 1.0}), ""
+
+        run = self.by("A")[0]
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            problems, _ = run_evals.run_canary(
+                "claude", run, Path.cwd(), run_evals.answer_key_paths(), True
+            )
+            run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+            run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(set(seen)), 3)
+        self.assertLessEqual(limit, 33)
+        for tmp in seen:
+            self.assertFalse(tmp.exists(), tmp)
+
+    def test_a_temp_folder_too_long_for_claude_code_is_refused(self):
+        with (
+            mock.patch.object(run_evals, "CHILD_TMP_MAX", 10),
+            self.assertRaises(run_evals.PlanError),
+        ):
+            run_evals.child_tmp()
+
+    def test_the_claude_temp_folder_stays_blocked(self):
+        settings = run_evals.sandbox_settings(run_evals.protected_roots())
+        deny = settings["sandbox"]["filesystem"]["denyRead"]
+        uid = os.getuid()
+        for path in (f"/tmp/claude-{uid}", f"/private/tmp/claude-{uid}"):
+            self.assertIn(path, deny)
+            self.assertIn(f"Read(/{path}/**)", settings["permissions"]["deny"])
+
     def test_main_starts_no_run_when_a_canary_fails(self):
         audits = []
 
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             if until_init:
                 return self.init_line(slash_commands=self.all_loaded()), ""
             if "--tools" in cmd:
@@ -1516,7 +1603,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("answer key was read", err.getvalue())
 
     def test_main_spends_nothing_when_the_network_probe_could_prove_nothing(self):
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             assert until_init, "a paid call started"
             return self.init_line(slash_commands=self.all_loaded()), ""
 
@@ -1614,7 +1701,7 @@ class RunnerTests(unittest.TestCase):
     def test_main_stops_before_a_run_whose_cap_could_cross_the_total(self):
         started = []
 
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             if until_init:
                 return self.init_line(slash_commands=self.all_loaded()), ""
             if "--tools" in cmd:
@@ -1667,7 +1754,7 @@ class RunnerTests(unittest.TestCase):
     def test_one_preflight_per_plugin_copy_from_an_empty_folder(self):
         calls = []
 
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             calls.append(
                 (
                     cmd[cmd.index("--plugin-dir") + 1],
@@ -1696,7 +1783,7 @@ class RunnerTests(unittest.TestCase):
         )
 
     def test_main_starts_no_run_when_a_skill_is_not_loaded(self):
-        def spawn(cmd, cwd, timeout, until_init=False):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
             assert until_init, "a run started"
             return self.init_line(slash_commands=["compact"]), ""
 
@@ -1821,7 +1908,7 @@ class RunnerTests(unittest.TestCase):
         run = self.by(arm)[0] if arm != "B" else self.by("D")[0]._replace(arm="B")
         repo = self.made["single-script"]
 
-        def spawn(cmd, cwd, timeout):
+        def spawn(cmd, cwd, timeout, env=None):
             if write is not None:
                 (run.artifacts / "findings.json").write_text(json.dumps(write))
             return json.dumps({"total_cost_usd": 2.0}), ""
