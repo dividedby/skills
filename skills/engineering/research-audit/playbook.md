@@ -193,14 +193,15 @@ ceiling is 1.5 times the budget, in tokens and in wall time. Within the ceiling 
 row is `pass`, and an overrun is recorded in the budget statement; past it the run
 stops at the ceiling, the row is `not-assessed`, the run is `budget-exhausted`, the
 statement says the measure and by how much, and the evidence gathered is kept.
-Two limits of ADR 0049 carry over and are the orchestrator's to apply, not
-`checks.py`'s, which does not model depth or agent slots. At `quick` depth the market
-lens is not launched, so the module does not run and is Not assessed with that
-reason. At `standard` at most four lens agents launch; the core lenses are `code`,
-`architecture`, `product` and, with a UI, `design`, and the market lens runs only
-when a slot is free, otherwise it is skipped with the reason "standard four-agent
-cap". The cap is hard: no prompt overrides it. The module owns no area, so no
-verdict is lost.
+Depth and concurrency are the orchestrator's to apply, not `checks.py`'s, which
+does not model depth or worker slots; ADR 0052 sets both, amending ADR 0049. An
+explicit `--research` runs the module at any depth, `quick` included. ADR 0049's
+`quick` rule now covers only research brought in by `--all`: `--all` adds the
+module only at `standard`, on a public repo that passes the market test, and at
+`quick` that research does not run and is Not assessed with that reason. At most
+four workers run at a time and the rest queue, so a larger selection takes longer;
+none is dropped, and a selected module is never skipped for the limit. When the
+module does not run it owns no area, so no verdict is lost.
 
 ## Evidence
 

@@ -4,6 +4,8 @@
 
 > **Amended 2026-11-24** — [dividedby/skills#705](https://github.com/dividedby/skills/issues/705): the rules-harvest helper's threshold is about 60 KB of harvest sources, not 1,000 lines. The Decision below states the amended rule.
 
+> **Amended by [ADR 0052](./0052-repo-audit-orchestrates-focused-audits.md)** — the lens roster gives way to domain modules; the four-agent cap becomes a queue of at most four workers that drops nothing; an explicit `--research` runs at any depth, so the `quick` rule below covers only research brought in by `--all`; per-lens budget rows are retired.
+
 ## Context
 
 ADR 0042 fixed four lenses, Design and Market the only optional ones, and named

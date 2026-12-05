@@ -16,6 +16,8 @@
 
 > **Amended by [ADR 0051](./0051-focused-audits-share-a-contract-and-playbooks.md)** — the audit splits into domain audits and an orchestrator that share one findings contract and playbooks, with shared files bundled into each module and no user-invoked skill called by another; the read-only rule is unchanged.
 
+> **Amended by [ADR 0052](./0052-repo-audit-orchestrates-focused-audits.md)** — `repo-audit` becomes the orchestrator over the focused audits: it parses a domain selector, dispatches one worker per selected domain and keeps no domain checklist; the read-only rule is unchanged.
+
 ## Context
 
 `/repo-audit` (3.1.0) ran a leverage hunt: up to five lens seats on the Workflow
