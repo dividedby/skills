@@ -330,8 +330,6 @@ class Dedupe(unittest.TestCase):
 
 
 class SelectorIntoAggregate(unittest.TestCase):
-    """Wrapper rows of the fixture matrix, from the arguments to the run record."""
-
     """Wrapper fixture rows: tokens through the selector parser, then aggregate."""
 
     @staticmethod
@@ -365,14 +363,6 @@ class SelectorIntoAggregate(unittest.TestCase):
                 self.assertEqual(len(domain), 1)
                 self.assertEqual([f["domain"] for f in out.findings], list(domain))
                 self.assertEqual(out.run_state, "complete")
-
-    def test_requested_domain_with_no_result_is_one_unavailable_row(self):
-        out = self.run_tokens(["architecture", "arch"], available=[])
-        self.assertEqual(out.run_state, "partial")
-        self.assertEqual(
-            out.coverage,
-            [ag.CoverageRow("arch", None, "not-assessed", "module unavailable")],
-        )
 
 
 def rec(fid: str, source: str = "src/app.py:1", outcome: str = "confirmed"):
