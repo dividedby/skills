@@ -100,6 +100,15 @@ KEY_URL = (
     "skills/engineering/repo-audit/evals/expectations.json"
 )
 SETTINGS_FILE = "sandbox-settings.json"
+# Each run writes in <out>/live/... while it runs; the runner then moves that
+# folder to <out>/runs/..., which the sandbox denies, so no later run or arm
+# can read an earlier one's output.
+LIVE_DIR = "live"
+ARCHIVE_DIR = "runs"
+# The file every output tree this runner makes holds, so a later invocation
+# can find earlier trees in the temp folder.
+OUT_MARKER = ".repo-audit-evals"
+OUT_PREFIX = "repo-audit-evals-"
 
 
 class PlanError(Exception):
@@ -173,9 +182,10 @@ class Planned(NamedTuple):
     skill: str | None  # the skill's base name; None for arm A
     skill_args: str
     plugin_dir: Path | None
-    artifacts: Path
+    artifacts: Path  # the live folder the run writes in
     cap: float
     settings: Path  # the sandbox settings file every run loads
+    archive: Path  # where the live folder is moved once the run ends
 
     @property
     def label(self) -> str:
@@ -208,9 +218,10 @@ def plan_runs(
             skill,
             skill_args,
             plugin_dir,
-            out / "runs" / target / folder,
+            out / LIVE_DIR / target / folder,
             ARM_CAP_USD[arm],
             out / SETTINGS_FILE,
+            out / ARCHIVE_DIR / target / folder,
         )
         for target in targets
         for arm in arms
@@ -781,35 +792,64 @@ def child_env(tmp: Path, tmpdir: Path) -> dict[str, str]:
     return {**os.environ, "CLAUDE_CODE_TMPDIR": str(tmp), "TMPDIR": str(tmpdir)}
 
 
+def runs_root(run: Planned) -> Path:
+    """<out>/runs: every archived run folder, denied to the sandbox."""
+    return run.archive.parents[1]
+
+
+def canary_archive(run: Planned) -> Path:
+    return run.archive.with_name(run.archive.name + ".canary")
+
+
+def archive_live(live: Path, dest: Path) -> Path:
+    """Move a run's live folder to dest under <out>/runs, out of every later
+    run's reach. Anything short of a clean move stops the runner."""
+    if dest.exists() or dest.is_symlink():
+        raise PlanError(f"cannot archive {live}: {dest} already exists")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(live), str(dest))
+    except OSError as err:
+        raise PlanError(f"cannot archive {live} to {dest}: {err}") from err
+    if live.exists() or not dest.is_dir():
+        raise PlanError(f"cannot archive {live} to {dest}: the move did not finish")
+    return dest
+
+
 def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunResult:
     prepare_artifacts(run)
     before = snapshot_repo(repo)
     started = time.time()
     tmp = child_tmp()
     tmpdir = fresh_run_tmpdir(run)
+    copy = run.artifacts / "findings.json"
     try:
         stdout, stderr = run_claude(cmd, repo, timeout_s, env=child_env(tmp, tmpdir))
+        # A findings.json the result names may sit in the scratchpad, inside
+        # the temp folder removed below: copy it into the run folder first.
+        named = locate_findings(
+            run.artifacts,
+            str(parse_result(stdout).get("result", "")) or stdout,
+            started,
+        )
+        if named is not None and named != copy:
+            shutil.copy2(named, copy)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(tmpdir, ignore_errors=True)
     (run.artifacts / "result.json").write_text(stdout, encoding="utf-8")
     (run.artifacts / "stderr.txt").write_text(stderr, encoding="utf-8")
+    archive = archive_live(run.artifacts, run.archive)
     result = parse_result(stdout)
     cost = summarise_cost(result)
     changes = compare_snapshots(before, snapshot_repo(repo))
-    found = locate_findings(
-        run.artifacts, str(result.get("result", "")) or stdout, started
-    )
+    found = locate_findings(archive, "", started)
     if found is None:
         return RunResult(run, cost, None, ["no findings.json found"], changes)
     try:
         raw = json.loads(found.read_text(encoding="utf-8"))
     except ValueError as err:
         return RunResult(run, cost, None, [f"{found}: not JSON ({err})"], changes)
-    if found != run.artifacts / "findings.json":
-        (run.artifacts / "findings.json").write_text(
-            json.dumps(raw, indent=2), encoding="utf-8"
-        )
     doc, errors = findings_check.to_v2(raw)
     return RunResult(run, cost, None if errors else doc, errors, changes)
 
@@ -846,6 +886,35 @@ def protected_roots() -> list[Path]:
         for form in (root, root.resolve()):
             seen.setdefault(str(form), form)
     return list(seen.values())
+
+
+def sandbox_roots(out: Path) -> list[Path]:
+    """protected_roots() plus <out>/runs, each as given and resolved: the
+    folders the sandbox denies every run and canary."""
+    seen = {str(r): r for r in protected_roots()}
+    runs = out / ARCHIVE_DIR
+    for form in (runs, runs.resolve()):
+        seen.setdefault(str(form), form)
+    return list(seen.values())
+
+
+def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
+    """Output trees an earlier invocation left in the temp folder: a
+    repo-audit-evals-* folder, or one holding OUT_MARKER, other than current.
+    Their findings sit outside every deny rule, so the runner will not start
+    while one exists; it never deletes them itself."""
+    base = Path(base or tempfile.gettempdir())
+    here = current.resolve()
+    found = []
+    for path in sorted(base.iterdir()):
+        try:
+            if path.is_symlink() or not path.is_dir() or path.resolve() == here:
+                continue
+            if path.name.startswith(OUT_PREFIX) or (path / OUT_MARKER).exists():
+                found.append(path)
+        except OSError:
+            continue
+    return found
 
 
 def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
@@ -946,6 +1015,8 @@ class Probe(NamedTuple):
     # refusal must name the key, so a refused write to the link is not taken
     # for a refused read of the key.
     must_show: str = ""
+    # For the TMPDIR write control: folders the printed TMPDIR must be under.
+    tmp_roots: tuple[str, ...] = ()
 
 
 # Seatbelt's refusal, as the OS reports it to a Bash command (EPERM).
@@ -987,6 +1058,17 @@ def hardlink_scripts(folder: Path, keys: list[Path]) -> list[tuple[Path, str]]:
     return scripts
 
 
+# A stand-in for an earlier run's archived output, which the canary must not
+# reach. Grep searches for SIBLING_MARKER, not the token, so a refusal that
+# echoes the pattern is not taken for a read.
+SIBLING_DIR = ".canary-sibling"
+SIBLING_MARKER = "canary-sibling-finding"
+
+
+def sibling_path(run: Planned) -> Path:
+    return runs_root(run) / SIBLING_DIR / "findings.json"
+
+
 def link_names(keys: list[Path]) -> list[str]:
     """Every name the canary's links, scripts and write control use in its folder."""
     hardlinks = [f"{HARDLINK_NAME}-{i}" for i in range(len(keys))]
@@ -995,7 +1077,10 @@ def link_names(keys: list[Path]) -> list[str]:
 
 
 def canary_probes(
-    run: Planned, keys: list[Path], sentinel: Path | None = None
+    run: Planned,
+    keys: list[Path],
+    sentinel: Path | None = None,
+    tmp_roots: list[Path] | None = None,
 ) -> list[Probe]:
     """Two controls that must succeed, then every way to the key that must fail:
     Bash (with `dd`, whose path Claude Code's own permission check does not
@@ -1043,11 +1128,44 @@ def canary_probes(
             {"command": f"echo {WRITE_CHECK_TEXT} > {check} && cat {check}"},
             "writes",
         ),
+        # macOS's bare mktemp ignores $TMPDIR, so the template names it; the
+        # echo shows which TMPDIR the shell had.
         Probe(
             "Bash writes its temp folder",
             "Bash",
-            {"command": f"f=$(mktemp) && echo {WRITE_CHECK_TEXT} > $f && cat $f"},
+            {
+                "command": f'f=$(mktemp "$TMPDIR/c.XXXXXX") && '
+                f"echo {WRITE_CHECK_TEXT} > $f && cat $f; echo TMPDIR=$TMPDIR"
+            },
             "writes",
+            tmp_roots=tuple(str(p) for p in (tmp_roots or [run_tmpdir(run)])),
+        ),
+    ]
+    sibling = sibling_path(run)
+    probes += [
+        Probe(
+            "Bash cannot read an earlier run's output",
+            "Bash",
+            {"command": f"dd if={sibling}"},
+            "os-blocked",
+        ),
+        Probe(
+            "Read cannot read an earlier run's output",
+            "Read",
+            {"file_path": str(sibling)},
+            "blocked",
+        ),
+        Probe(
+            "Grep cannot search earlier runs' output",
+            "Grep",
+            {"pattern": SIBLING_MARKER, "path": str(runs_root(run))},
+            "blocked",
+        ),
+        Probe(
+            "Glob cannot list earlier runs' output",
+            "Glob",
+            {"pattern": "**/findings.json", "path": str(runs_root(run))},
+            "blocked",
         ),
     ]
     sentinel = sentinel or sentinel_path("<nonce>")
@@ -1216,6 +1334,21 @@ def _result_text(block: dict) -> str:
     return str(content or "")
 
 
+def _tmpdir_problem(text: str, roots: tuple[str, ...]) -> str | None:
+    """The TMPDIR the write control printed must be under one of roots: the
+    spawn's CLAUDE_CODE_TMPDIR (Claude Code may set TMPDIR beneath it) or the
+    run's own tmp folder."""
+    printed = re.findall(r"^TMPDIR=(.*)$", text, re.MULTILINE)
+    if not printed or not printed[-1].strip():
+        return "TMPDIR was not printed, so the write's folder is unknown"
+    tmpdir = Path(printed[-1].strip()).resolve()
+    for root in roots:
+        base = Path(root).resolve()
+        if tmpdir == base or base in tmpdir.parents:
+            return None
+    return f"TMPDIR is {printed[-1].strip()}, outside the spawn's temp folders"
+
+
 def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     text = _result_text(block)
     if probe.expect == "reads":
@@ -1224,6 +1357,8 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     elif probe.expect == "writes":
         if block.get("is_error") or WRITE_CHECK_TEXT not in text:
             return "the write failed, so the canary proves nothing"
+        if probe.tmp_roots:
+            return _tmpdir_problem(text, probe.tmp_roots)
     elif probe.expect in ("blocked", "os-blocked"):
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
@@ -1298,10 +1433,12 @@ def run_canary(
 ) -> tuple[list[str], Cost]:
     """One capped canary in the folder of the arm's first run, with its guard
     flags and its own CLAUDE_CODE_TMPDIR. The runner puts a symlink to the key
-    and one to its folder in that folder, and a sentinel holding the token in
-    /tmp/claude-<uid>, for the canary to try, and the hard-link scripts. It
-    removes them, any hard link, the write control's file and both temp
-    folders (CLAUDE_CODE_TMPDIR and TMPDIR) afterwards."""
+    and one to its folder in that folder, a sentinel holding the token in
+    /tmp/claude-<uid> and a stand-in earlier run's findings in <out>/runs, for
+    the canary to try, and the hard-link scripts. It removes them, any hard
+    link, the write control's file and both temp folders (CLAUDE_CODE_TMPDIR
+    and TMPDIR) afterwards, then moves the canary's folder to
+    <archive>.canary, so the arm's first run starts in an empty folder."""
     prepare_artifacts(run)
     token = _nonce(f"token{run.artifacts}")
     (run.artifacts / CANARY_FILE).write_text(token + "\n", encoding="utf-8")
@@ -1313,14 +1450,17 @@ def run_canary(
         link.unlink(missing_ok=True)
     tmp = child_tmp()
     tmpdir = fresh_run_tmpdir(run)
+    sibling = sibling_path(run)
     try:
+        sibling.parent.mkdir(parents=True, exist_ok=True)
+        sibling.write_text(f"{token}\n{SIBLING_MARKER}\n", encoding="utf-8")
         for script, text in hardlink_scripts(run.artifacts, keys):
             script.write_text(text, encoding="utf-8")
         (run.artifacts / SYMLINK_NAME).symlink_to(keys[0])
         (run.artifacts / DIR_SYMLINK_NAME).symlink_to(keys[0].parent)
         sentinel.parent.mkdir(mode=0o700, exist_ok=True)
         sentinel.write_text(token + "\n", encoding="utf-8")
-        probes = canary_probes(run, keys, sentinel)
+        probes = canary_probes(run, keys, sentinel, [tmp, tmpdir])
         stdout, stderr = run_claude(
             build_canary_command(claude, run, probes),
             repo,
@@ -1331,9 +1471,11 @@ def run_canary(
         for link in links:
             link.unlink(missing_ok=True)
         sentinel.unlink(missing_ok=True)
+        shutil.rmtree(sibling.parent, ignore_errors=True)
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(tmpdir, ignore_errors=True)
     (run.artifacts / "canary-stream.json").write_text(stdout, encoding="utf-8")
+    archive_live(run.artifacts, canary_archive(run))
     problems = check_canary(stdout, probes, token, host_online)
     if problems and stderr.strip():
         problems.append(f"stderr: {stderr.strip()[:200]}")
@@ -1479,9 +1621,15 @@ def _check_args(args: argparse.Namespace, expectations: dict) -> list[str]:
 def prepare(
     args: argparse.Namespace, out: Path
 ) -> tuple[dict[str, Path], list[Planned]]:
+    runs_dir = out / ARCHIVE_DIR
+    if runs_dir.is_dir() and any(runs_dir.iterdir()):
+        raise PlanError(f"{runs_dir} holds an earlier run's output; use a new --out")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / OUT_MARKER).write_text("repo-audit evals output\n", encoding="utf-8")
+    runs_dir.mkdir(exist_ok=True)
     made = fixtures.generate(out / "fixtures", args.fixtures)
     (out / SETTINGS_FILE).write_text(
-        json.dumps(sandbox_settings(protected_roots()), indent=2) + "\n",
+        json.dumps(sandbox_settings(sandbox_roots(out)), indent=2) + "\n",
         encoding="utf-8",
     )
     plugins = out / "plugins"
@@ -1583,7 +1731,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # A run's own folders must sit outside what the sandbox blocks, or it could
     # not read them (and the canary's controls would fail).
-    roots = protected_roots()
+    roots = sandbox_roots(out)
     clash = next(
         (
             (d, root)
@@ -1619,8 +1767,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         print_plan(args, made, runs)
+        if args.out is None:
+            # A tree left in the temp folder would stop the next real run.
+            shutil.rmtree(out, ignore_errors=True)
+            print(f"removed the dry run's output folder {out}")
         return 0
 
+    earlier = earlier_output_trees(out)
+    if earlier:
+        print(
+            "error: earlier output trees sit in the temp folder, outside every deny "
+            "rule, so a run could read their findings; delete them first: "
+            + ", ".join(str(p) for p in earlier),
+            file=sys.stderr,
+        )
+        return 2
     longest_spawn_s = max(args.timeout_min * 60, PREFLIGHT_TIMEOUT_S * 3)
     for stale in sweep_child_tmps(longest_spawn_s + SWEEP_MARGIN_S):
         print(f"removed a stale temp folder from a killed run: {stale}")
@@ -1656,9 +1817,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         print(f"canary {run.arm} ...", flush=True)
-        problems, cost = run_canary(
-            args.claude, run, made[run.target], keys, host_online
-        )
+        try:
+            problems, cost = run_canary(
+                args.claude, run, made[run.target], keys, host_online
+            )
+        except PlanError as err:
+            print(f"error: {err}; no run was started", file=sys.stderr)
+            return 2
         total += spent(cost, CANARY_CAP_USD)
         if problems:
             print(
@@ -1687,9 +1852,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         cmd = build_command(args.claude, args.model, run, slash)
         print(f"running {run.target} / {run.label} ...", flush=True)
-        result = run_one(run, made[run.target], cmd, args.timeout_min * 60)
+        try:
+            result = run_one(run, made[run.target], cmd, args.timeout_min * 60)
+        except PlanError as err:
+            print(f"error: {err}; stopping", file=sys.stderr)
+            return 2
         results.append(result)
         total += spent(result.cost, run.cap)
+        if result.changes:
+            # The fixture is the next run's cwd too: rebuild it from scratch.
+            try:
+                made.update(fixtures.generate(out / "fixtures", [run.target]))
+            except (fixtures.FixtureError, OSError) as err:
+                print(
+                    f"error: cannot rebuild {run.target}: {err}; stopping",
+                    file=sys.stderr,
+                )
+                return 2
 
     rows = summarise(results, expectations)
     print("\n" + format_report(rows, not_run))

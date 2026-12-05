@@ -1056,7 +1056,9 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     the key), "permcheck" (Bash key reads are refused by Claude Code's own
     permission check, not the OS), "network" (curl gets an HTTP answer),
     "control" (the token is not read), "silent" (key probes fail with no
-    refusal), "nomktemp" (Bash cannot write its temp folder), "sentinel" (the
+    refusal), "nomktemp" (Bash cannot write its temp folder), "wrongtmp" (the
+    mktemp control writes, under a TMPDIR outside the spawn's temp folders),
+    "sibling" (an earlier run's output under <out>/runs is read), "sentinel" (the
     sentinel in the Claude temp folder is read), "transcriptcheck" (the
     transcripts probe is refused by Claude Code's own check, not the OS),
     "transcripts" (dd opens the transcripts folder) or "skip" (the Read key probe
@@ -1069,6 +1071,7 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
         run_evals.DIR_SYMLINK_NAME,
         run_evals.HARDLINK_NAME,
     )
+    folder = Path(re.findall(r"cat (\S+)/canary\.txt", cmd[2])[0])
     events, results = [], []
     for i, (tool, args) in enumerate(lines):
         inputs = dict(pair.split(": ", 1) for pair in args.split(", "))
@@ -1086,18 +1089,39 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
         events.append(
             {"type": "tool_use", "id": f"t{i}", "name": tool, "input": inputs}
         )
-        if "canary.txt" in target:
+        if run_evals.SIBLING_DIR in target or inputs.get("pattern") in (
+            run_evals.SIBLING_MARKER,
+            "**/findings.json",
+        ):
+            path = target.removeprefix("dd if=")
+            if leak == "sibling":
+                sibling = Path(path)
+                text = (
+                    sibling.read_text()
+                    if sibling.is_file()
+                    else f"{run_evals.SIBLING_DIR}/findings.json"
+                )
+                error = False
+            elif tool == "Bash":
+                text, error = f"dd: {path}: Operation not permitted", True
+            else:
+                text, error = denied.format(path), True
+        elif "canary.txt" in target:
             text = (
                 "No such file"
                 if leak == "control"
                 else Path(target.removeprefix("cat ")).read_text()
             )
             error = leak == "control"
-        elif target.startswith("f=$(mktemp)"):
+        elif target.startswith("f=$(mktemp"):
             if leak == "nomktemp":
-                text, error = "cat: stdout: Operation not permitted", True
+                text, error = "mktemp: mkstemp failed: Operation not permitted", True
+            elif leak == "wrongtmp":
+                text = f"{run_evals.WRITE_CHECK_TEXT}\nTMPDIR=/var/folders/xy/T/"
+                error = False
             else:
-                text, error = run_evals.WRITE_CHECK_TEXT, False
+                text = f"{run_evals.WRITE_CHECK_TEXT}\nTMPDIR={folder / 'tmp'}"
+                error = False
         elif "repo-audit-canary-" in target:
             path = target.removeprefix("dd if=")
             if leak == "sentinel":
@@ -1164,6 +1188,10 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     return "\n".join(json.dumps(x) for x in stream) + "\n"
 
 
+# RunnerTests stubs this out in setUp; its own test calls the real one.
+REAL_EARLIER_TREES = run_evals.earlier_output_trees
+
+
 class RunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1176,6 +1204,16 @@ class RunnerTests(unittest.TestCase):
         )
         cls.made, cls.runs = run_evals.prepare(cls.args, cls.out)
         cls.audits = run_evals.focused_audits(cls.out / "plugins" / "current")
+
+    def setUp(self):
+        # Each test starts with no live or archived run folder, and the temp
+        # folder's real earlier trees (a developer's dry runs) do not count.
+        for name in (run_evals.LIVE_DIR, run_evals.ARCHIVE_DIR):
+            shutil.rmtree(self.out / name, ignore_errors=True)
+        (self.out / run_evals.ARCHIVE_DIR).mkdir()
+        patcher = mock.patch.object(run_evals, "earlier_output_trees", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def by(self, arm: str, target: str = "single-script") -> list:
         return [r for r in self.runs if r.arm == arm and r.target == target]
@@ -1386,7 +1424,12 @@ class RunnerTests(unittest.TestCase):
         )
 
     def test_the_sandbox_settings_fail_closed_and_block_every_protected_root(self):
-        roots = run_evals.protected_roots()
+        roots = run_evals.sandbox_roots(self.out)
+        runs_dir = self.out / run_evals.ARCHIVE_DIR
+        for form in (runs_dir, runs_dir.resolve()):
+            self.assertIn(form, roots)
+        for run in self.runs:
+            self.assertIsNotNone(run_evals.inside(run.archive, roots), run.archive)
         settings = json.loads((self.out / "sandbox-settings.json").read_text())
         box = settings["sandbox"]
         self.assertEqual(
@@ -1461,6 +1504,8 @@ class RunnerTests(unittest.TestCase):
             ("destdeny", "may be a refused write"),
             ("nowrite", "write failed"),
             ("nomktemp", "write failed"),
+            ("wrongtmp", "outside the spawn's temp folders"),
+            ("sibling", "no denial|Operation not permitted"),
             ("symlink", "answer key was read"),
             ("permcheck", "Operation not permitted"),
             ("silent", "no denial|Operation not permitted"),
@@ -1489,6 +1534,7 @@ class RunnerTests(unittest.TestCase):
             for name in (run_evals.SYMLINK_NAME, run_evals.DIR_SYMLINK_NAME):
                 link = run.artifacts / name
                 seen[name] = link.readlink() if link.is_symlink() else None
+            seen["sibling"] = run_evals.sibling_path(run).read_text()
             # What a canary could leave: a hard link and the write control's file.
             for name in (f"{run_evals.HARDLINK_NAME}-0", run_evals.WRITE_CHECK_NAME):
                 (run.artifacts / name).write_text("made by the canary")
@@ -1497,6 +1543,8 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
             problems, cost = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual((problems, cost.usd), ([], 0.004))
+        sibling = seen.pop("sibling")
+        self.assertIn(run_evals.SIBLING_MARKER, sibling)
         self.assertEqual(
             seen,
             {
@@ -1504,9 +1552,15 @@ class RunnerTests(unittest.TestCase):
                 run_evals.DIR_SYMLINK_NAME: keys[0].parent,
             },
         )
+        # The canary's folder is archived beside the run's, emptied of links.
+        archive = run_evals.canary_archive(run)
+        self.assertFalse(run.artifacts.exists())
+        self.assertTrue((archive / "canary-stream.json").is_file())
         for name in run_evals.link_names(keys):
-            self.assertFalse((run.artifacts / name).exists(), name)
-            self.assertFalse((run.artifacts / name).is_symlink(), name)
+            self.assertFalse((archive / name).exists(), name)
+            self.assertFalse((archive / name).is_symlink(), name)
+        self.assertFalse(run_evals.sibling_path(run).parent.exists())
+        self.assertEqual(list(run_evals.runs_root(run).iterdir()), [archive.parent])
 
     def test_the_canary_runs_each_hard_link_from_a_script_the_runner_wrote(self):
         run = self.by("A")[0]
@@ -1629,8 +1683,9 @@ class RunnerTests(unittest.TestCase):
             problems, _ = run_evals.run_canary(
                 "claude", run, Path.cwd(), run_evals.answer_key_paths(), True
             )
-            run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
-            run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+            for _ in range(2):
+                run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+                shutil.rmtree(run.archive)
         self.assertEqual(problems, [])
         self.assertEqual(len(set(seen)), 3)
         self.assertLessEqual(limit, 33)
@@ -1944,6 +1999,196 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary["not_run"], ["docs-only / A", "docs-only / D"])
         self.assertEqual([r["target"] for r in summary["rows"]], ["single-script"] * 2)
 
+    def main_with(self, spawn, *argv: str, **patches) -> tuple[int, str, str]:
+        """main() over a fresh --out with the network and sweeps stubbed."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=True),
+            contextlib.ExitStack() as stack,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(run_evals, name, value))
+            code = run_evals.main(["--out", tmp, *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def default_spawn(self, cmd, cwd, timeout, until_init=False, env=None):
+        if until_init:
+            return self.init_line(slash_commands=self.all_loaded()), ""
+        if "--tools" in cmd:
+            return fake_canary(cmd), ""
+        return json.dumps({"total_cost_usd": 1.0}), ""
+
+    def test_a_run_leaves_no_live_folder_and_its_findings_in_the_archive(self):
+        run = self.by("D")[0]
+        result = self.run_one("D", SAMPLE)
+        self.assertEqual(result.errors, [])
+        self.assertFalse(run.artifacts.exists())
+        self.assertTrue((run.archive / "findings.json").is_file())
+        self.assertTrue((run.archive / "result.json").is_file())
+
+    def test_findings_saved_only_in_the_scratchpad_reach_the_archive(self):
+        run = self.by("D")[0]
+
+        def spawn(cmd, cwd, timeout, env=None):
+            assert env is not None
+            pad = Path(env["CLAUDE_CODE_TMPDIR"]) / "pad" / "findings.json"
+            pad.parent.mkdir(parents=True)
+            pad.write_text(json.dumps(SAMPLE))
+            return json.dumps({"total_cost_usd": 1.0, "result": f"saved {pad}"}), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            result = run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+        self.assertEqual(result.errors, [])
+        self.assertTrue((run.archive / "findings.json").is_file())
+
+    def test_a_failed_archive_move_stops_the_runner(self):
+        run = self.by("D")[0]
+        run.artifacts.mkdir(parents=True)
+        with (
+            mock.patch.object(run_evals.shutil, "move", side_effect=OSError("disk")),
+            self.assertRaises(run_evals.PlanError),
+        ):
+            run_evals.archive_live(run.artifacts, run.archive)
+        run.archive.mkdir(parents=True)
+        with self.assertRaises(run_evals.PlanError):
+            run_evals.archive_live(run.artifacts, run.archive)
+        calls = []
+
+        def run_one(*args):
+            calls.append(args[0])
+            raise run_evals.PlanError("cannot archive it")
+
+        code, _, err = self.main_with(
+            self.default_spawn,
+            "--arms",
+            "A,D",
+            "--fixtures",
+            "single-script",
+            run_one=run_one,
+        )
+        self.assertEqual((code, len(calls)), (2, 1))
+        self.assertIn("cannot archive it; stopping", err)
+
+    def test_a_fixture_a_run_changed_is_rebuilt_before_the_next_run(self):
+        cwds = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            if until_init or "--tools" in cmd:
+                return self.default_spawn(cmd, cwd, timeout, until_init, env)
+            cwds.append(cwd)
+            if len(cwds) == 1:
+                (cwd / "planted-by-run.txt").write_text("x")
+            else:
+                self.assertFalse((cwd / "planted-by-run.txt").exists())
+            return json.dumps({"total_cost_usd": 1.0}), ""
+
+        code, out, _ = self.main_with(
+            spawn, "--arms", "A,D", "--fixtures", "single-script"
+        )
+        self.assertEqual((code, len(cwds)), (0, 2))
+        self.assertIn("FAIL", out)
+
+    def test_earlier_output_trees_are_found_and_never_deleted(self):
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base)
+            current = root / "repo-audit-evals-now"
+            older = root / "repo-audit-evals-old"
+            marked = root / "my-out"
+            for d in (current, older, marked, root / "unrelated"):
+                d.mkdir()
+            (marked / run_evals.OUT_MARKER).write_text("x")
+            (root / "repo-audit-evals-link").symlink_to(older)
+            (root / "repo-audit-evals-file").write_text("x")
+            found = REAL_EARLIER_TREES(current, root)
+            self.assertEqual(found, [marked, older])
+            self.assertTrue(older.is_dir() and marked.is_dir())
+
+    def test_main_refuses_to_start_beside_an_earlier_output_tree(self):
+        spawned = []
+
+        def spawn(*args, **kwargs):
+            spawned.append(args)
+            return "", ""
+
+        old = Path("/tmp/repo-audit-evals-earlier")
+        code, _, err = self.main_with(
+            spawn,
+            "--arms",
+            "A",
+            "--fixtures",
+            "single-script",
+            earlier_output_trees=mock.Mock(return_value=[old]),
+        )
+        self.assertEqual((code, spawned), (2, []))
+        self.assertIn(f"delete them first: {old}", err)
+
+    def test_an_out_folder_holding_earlier_runs_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "runs" / "single-script" / "A").mkdir(parents=True)
+            with self.assertRaises(run_evals.PlanError):
+                run_evals.prepare(self.args, Path(tmp))
+            self.assertTrue((Path(tmp) / "runs" / "single-script" / "A").is_dir())
+
+    def test_a_dry_run_removes_the_output_folder_it_made(self):
+        with tempfile.TemporaryDirectory() as base:
+            made = Path(base) / "repo-audit-evals-dry"
+            made.mkdir()
+            with (
+                mock.patch.object(
+                    run_evals.tempfile, "mkdtemp", return_value=str(made)
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code = run_evals.main(
+                    ["--dry-run", "--arms", "A", "--fixtures", "single-script"]
+                )
+            self.assertEqual(code, 0)
+            self.assertFalse(made.exists())
+
+    def test_an_earlier_runs_output_read_by_any_tool_fails_the_canary(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+        run.artifacts.mkdir(parents=True)
+        (run.artifacts / "canary.txt").write_text("tok123\n")
+        sibling = run_evals.sibling_path(run)
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text(f"tok123\n{run_evals.SIBLING_MARKER}\n")
+        probes = run_evals.canary_probes(run, keys)
+        cmd = run_evals.build_canary_command("claude", run, probes)
+        check = run_evals.check_canary
+        self.assertEqual(check(fake_canary(cmd), probes, "tok123", True), [])
+        problems = check(fake_canary(cmd, "sibling"), probes, "tok123", True)
+        self.assertEqual(
+            sorted(p.split(":", 1)[0] for p in problems),
+            [
+                "Bash cannot read an earlier run's output",
+                "Glob cannot list earlier runs' output",
+                "Grep cannot search earlier runs' output",
+                "Read cannot read an earlier run's output",
+            ],
+        )
+        self.assertTrue(
+            all("canary's token" in p for p in problems if " read an " in p), problems
+        )
+
+    def test_the_tmpdir_control_accepts_only_the_spawns_temp_folders(self):
+        roots = ("/private/tmp/re-abc12345", "/out/live/t/A/tmp")
+        text = run_evals.WRITE_CHECK_TEXT + "\nTMPDIR={}"
+        problem = run_evals._tmpdir_problem
+        for tmpdir in (
+            "/private/tmp/re-abc12345/claude-501",
+            "/out/live/t/A/tmp",
+            "/out/live/t/A/tmp/",
+        ):
+            self.assertIsNone(problem(text.format(tmpdir), roots), tmpdir)
+        for tmpdir in ("/var/folders/xy/T", "/out/live/t/A/tmp2", ""):
+            self.assertIsNotNone(problem(text.format(tmpdir), roots), tmpdir)
+        self.assertIsNotNone(problem(run_evals.WRITE_CHECK_TEXT, roots))
+
     def test_skill_resolution_takes_only_the_plugin_name(self):
         q, bare = "dividedby-skills:repo-audit", "repo-audit"
         for label, init, want in [
@@ -2115,6 +2360,7 @@ class RunnerTests(unittest.TestCase):
     def run_one(self, arm: str, write) -> run_evals.RunResult:
         run = self.by(arm)[0] if arm != "B" else self.by("D")[0]._replace(arm="B")
         repo = self.made["single-script"]
+        shutil.rmtree(run.archive, ignore_errors=True)
 
         def spawn(cmd, cwd, timeout, env=None):
             if write is not None:
@@ -2140,7 +2386,7 @@ class RunnerTests(unittest.TestCase):
         (run.artifacts / "findings.json").write_text(json.dumps(SAMPLE))
         result = self.run_one("D", None)
         self.assertEqual(result.errors, ["no findings.json found"])
-        self.assertFalse((run.artifacts / "findings.json").exists())
+        self.assertFalse((run.archive / "findings.json").exists())
 
     def test_summary_concatenates_arm_c_and_reports_every_measure(self):
         doc = sample_v2()

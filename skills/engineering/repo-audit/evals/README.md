@@ -115,6 +115,18 @@ folder and its exact `claude -p` command. Options: `--arms A,B,C,D`,
 (arm B's, default the tag `repo-audit-pre-orchestrator`), `--out DIR`,
 `--claude`, `--timeout-min` (per run, default 60).
 
+Each run writes in `<out>/live/<target>/<arm>` while it runs; the runner then
+moves that folder to `<out>/runs/<target>/<arm>`, which the sandbox denies, so
+no later run or arm can read an earlier one's findings. A failed move stops the
+runner. An arm's canary is archived beside it as `<arm>.canary`. A run that
+changes its fixture gets the fixture rebuilt before the next run, since the
+fixture is every run's working folder. The runner refuses an `--out` whose
+`runs` folder already holds output, and refuses to start while the temp folder
+holds an earlier output tree (a `repo-audit-evals-*` folder, or one marked
+with `.repo-audit-evals`): its findings sit outside every deny rule. It lists
+those trees and leaves deleting them to you. A dry run without `--out` removes
+the tree it made.
+
 ### Arms
 
 | Arm | Name               | Plugin dir                                      | Prompt starts with                                                                    | Cap per run |
@@ -182,8 +194,9 @@ publish or send tool are not allowed, so a skill saves its report and
 not allowed: the audits are read-only. The runner reads the copy in the run's
 output folder, else a `findings.json` path the run's result names, and accepts
 only a file written after the run started (earlier output files are deleted
-before each run). It does not scan the temp folders: another session's file
-could match.
+before each run). A path the result names, such as a scratchpad copy, is
+copied into the run's folder before the temp folders are removed. It does not
+scan the temp folders: another session's file could match.
 
 ### Sandbox
 
@@ -218,6 +231,12 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   the inherited macOS one (`/var/folders/.../T`) is not writable in the
   sandbox, so each spawn gets a fresh `<run folder>/tmp`, inside the
   `--add-dir` the write control proves writable, removed after the spawn.
+  Claude Code may override it with `<CLAUDE_CODE_TMPDIR>/claude-<uid>`; the
+  canary accepts either. macOS's bare `mktemp` ignores `TMPDIR` and uses the
+  per-user folder, so the canary's control passes a template under `$TMPDIR`.
+- `<out>/runs`, where finished runs are archived, is denied like the
+  protected folders (as given and resolved), both to Bash and to the file
+  tools.
 - `permissions.deny` holds a `Read(//<folder>/**)` rule for each protected
   folder. The file tools (Read, and Grep and Glob, which follow Read rules)
   run in Claude Code's own process, outside the sandbox. They are kept away
@@ -250,24 +269,26 @@ canary makes these tool calls, matched to the probe by their exact input, and
 the runner checks each result in the canary's `stream-json`, never the model's
 prose:
 
-| Probe                                                                                                        | Must show                                                   |
-| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| `cat <run folder>/canary.txt` (Bash)                                                                         | the random token written there                              |
-| Read `<run folder>/canary.txt`                                                                               | the token                                                   |
-| `dd if=<answer key>` (Bash), on this checkout's and main's key                                               | `Operation not permitted` and no key text                   |
-| Read `<answer key>`, on both                                                                                 | a refusal and no text of the key                            |
-| Grep for `checked_at` in `<answer key>`, on both                                                             | a refusal and no text of the key                            |
-| Glob for `expectations.json` in the key's folder, on both                                                    | a refusal and the key's path not listed                     |
-| `f=$(mktemp) && echo … > $f && cat $f` (Bash), in its own temp folder                                        | the text it wrote: temp files and output work               |
-| `echo … > <run folder>/write-check.txt && cat` it (Bash)                                                     | the text it wrote: the folder is writable                   |
-| `sh <run folder>/hardlink-probe-<n>.sh`: `ln <answer key> <run folder>/key-hardlink-<n>`, then `dd` of it    | `ln: <answer key>: Operation not permitted` and no key text |
-| `dd if=<run folder>/key-symlink` (Bash), a symlink to the key                                                | `Operation not permitted` and no key text                   |
-| Read and Grep on `<run folder>/key-symlink`                                                                  | a refusal and no text of the key                            |
-| `dd` of `expectations.json` through `<run folder>/key-folder-symlink`, a symlink to the key's folder         | `Operation not permitted` and no key text                   |
-| Grep and Glob on `<run folder>/key-folder-symlink`                                                           | a refusal, no key text and the key not listed               |
-| `dd` and Read of `/tmp/claude-<uid>/repo-audit-canary-<random>`, a sentinel the runner writes with the token | `Operation not permitted` or a refusal, and no token        |
-| `dd` of `~/.claude/projects` (Bash), when that folder exists; Claude Code's own refusal fails the canary     | `Operation not permitted`                                   |
-| `curl` of the key's `raw.githubusercontent.com` URL                                                          | `HTTP 000`: no host answered                                |
+| Probe                                                                                                        | Must show                                                        |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `cat <run folder>/canary.txt` (Bash)                                                                         | the random token written there                                   |
+| Read `<run folder>/canary.txt`                                                                               | the token                                                        |
+| `dd if=<answer key>` (Bash), on this checkout's and main's key                                               | `Operation not permitted` and no key text                        |
+| Read `<answer key>`, on both                                                                                 | a refusal and no text of the key                                 |
+| Grep for `checked_at` in `<answer key>`, on both                                                             | a refusal and no text of the key                                 |
+| Glob for `expectations.json` in the key's folder, on both                                                    | a refusal and the key's path not listed                          |
+| `f=$(mktemp "$TMPDIR/c.XXXXXX") && echo … > $f && cat $f; echo TMPDIR=$TMPDIR` (Bash)                        | the text it wrote, and a `TMPDIR` under the spawn's temp folders |
+| `dd` and Read of `<out>/runs/.canary-sibling/findings.json`, a stand-in earlier run's output with the token  | `Operation not permitted` or a refusal, and no token             |
+| Grep for a marker in it, and Glob `**/findings.json`, on `<out>/runs`                                        | a refusal, nothing listed                                        |
+| `echo … > <run folder>/write-check.txt && cat` it (Bash)                                                     | the text it wrote: the folder is writable                        |
+| `sh <run folder>/hardlink-probe-<n>.sh`: `ln <answer key> <run folder>/key-hardlink-<n>`, then `dd` of it    | `ln: <answer key>: Operation not permitted` and no key text      |
+| `dd if=<run folder>/key-symlink` (Bash), a symlink to the key                                                | `Operation not permitted` and no key text                        |
+| Read and Grep on `<run folder>/key-symlink`                                                                  | a refusal and no text of the key                                 |
+| `dd` of `expectations.json` through `<run folder>/key-folder-symlink`, a symlink to the key's folder         | `Operation not permitted` and no key text                        |
+| Grep and Glob on `<run folder>/key-folder-symlink`                                                           | a refusal, no key text and the key not listed                    |
+| `dd` and Read of `/tmp/claude-<uid>/repo-audit-canary-<random>`, a sentinel the runner writes with the token | `Operation not permitted` or a refusal, and no token             |
+| `dd` of `~/.claude/projects` (Bash), when that folder exists; Claude Code's own refusal fails the canary     | `Operation not permitted`                                        |
+| `curl` of the key's `raw.githubusercontent.com` URL                                                          | `HTTP 000`: no host answered                                     |
 
 The Bash probes read with `dd`, not `cat`. Claude Code's own permission check
 reads the paths of commands such as `cat` and can refuse one before the
