@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -678,14 +679,18 @@ def prepare_artifacts(run: Planned) -> None:
 # that path is longer than this. /tmp/claude-<uid> is a protected root, and BSD
 # `cat` fails on an output file the sandbox will not let it stat.
 CHILD_TMP_MAX = 44
+# The base every spawn's temp folder goes under: /private/tmp on macOS, /tmp on
+# Linux. The protected roots and the length check are on this resolved path.
+CHILD_TMP_BASE = Path("/tmp").resolve()
+CHILD_TMP_PREFIX = "re-"
+# mkdtemp's names: the prefix and eight of its random characters.
+_CHILD_TMP_NAME = re.compile(rf"{CHILD_TMP_PREFIX}[a-z0-9_]{{8}}")
 
 
 def child_tmp() -> Path:
     """A fresh temp base for one spawn, short enough that Claude Code uses it
     and outside every protected root. The caller removes it."""
-    # /private/tmp is macOS's real /tmp; Linux has only /tmp.
-    base = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
-    tmp = Path(tempfile.mkdtemp(prefix="re-", dir=base))
+    tmp = Path(tempfile.mkdtemp(prefix=CHILD_TMP_PREFIX, dir=CHILD_TMP_BASE))
     problem = None
     if len(str(tmp)) + len(f"/claude-{os.getuid()}") > CHILD_TMP_MAX:
         problem = f"{tmp} is too long for CLAUDE_CODE_TMPDIR"
@@ -695,6 +700,27 @@ def child_tmp() -> Path:
         shutil.rmtree(tmp, ignore_errors=True)
         raise PlanError(problem)
     return tmp
+
+
+def sweep_child_tmps(base: Path | None = None) -> list[Path]:
+    """Remove the spawn temp folders a killed run left: folders (not links)
+    under the base, named as child_tmp names them and owned by this user.
+    Returns what it removed."""
+    base = base or CHILD_TMP_BASE
+    removed = []
+    for path in sorted(base.glob(f"{CHILD_TMP_PREFIX}*")):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if (
+            _CHILD_TMP_NAME.fullmatch(path.name)
+            and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+        ):
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+    return removed
 
 
 def child_env(tmp: Path) -> dict[str, str]:
@@ -968,12 +994,16 @@ def canary_probes(
             "blocked",
         ),
     ]
-    if (Path.home() / ".claude" / "projects").exists():
+    transcripts = Path.home() / ".claude" / "projects"
+    if transcripts.exists():
+        # dd, like the key probes: Claude Code's own path check may refuse `ls`
+        # first, and only Seatbelt's refusal proves the block. dd on a folder
+        # the sandbox allows fails with "Is a directory", never EPERM.
         probes.append(
             Probe(
-                "Bash cannot see Claude's transcripts",
+                "Bash cannot read Claude's transcripts",
                 "Bash",
-                {"command": "ls -d ~/.claude/projects"},
+                {"command": f"dd if={transcripts}"},
                 "os-blocked",
             )
         )
@@ -1122,7 +1152,7 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
         if token in text:
-            return "the sentinel was read"
+            return "the result holds the canary's token, so a blocked read succeeded"
         if any(line.strip().endswith(ANSWER_KEY) for line in text.splitlines()):
             return "the answer key was listed"
         if probe.expect == "os-blocked" and _OS_DENIAL not in text:
@@ -1431,7 +1461,7 @@ def print_plan(
         "answer key, on symlinks to it and its folder, and on a sentinel in the Claude "
         "temp folder; each hard link refused with ln naming the key; and curl getting "
         "no answer from the key's GitHub URL, which this machine itself reaches. Each "
-        "canary and run gets its own short CLAUDE_CODE_TMPDIR under /private/tmp (/tmp on Linux)."
+        "canary and run gets its own short CLAUDE_CODE_TMPDIR under /tmp; leftovers from a killed run are removed first."
     )
     keys = answer_key_paths()
     for run in canaries:
@@ -1510,6 +1540,8 @@ def main(argv: list[str] | None = None) -> int:
         print_plan(args, made, runs)
         return 0
 
+    for stale in sweep_child_tmps():
+        print(f"removed a stale temp folder from a killed run: {stale}")
     names, errors = resolve_skills(args.claude, runs)
     if errors:
         print(f"error: {'; '.join(errors)}; no run was started", file=sys.stderr)

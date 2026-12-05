@@ -1055,7 +1055,9 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     permission check, not the OS), "network" (curl gets an HTTP answer),
     "control" (the token is not read), "silent" (key probes fail with no
     refusal), "nomktemp" (Bash cannot write its temp folder), "sentinel" (the
-    sentinel in the Claude temp folder is read) or "skip" (the Read key probe
+    sentinel in the Claude temp folder is read), "transcriptcheck" (the
+    transcripts probe is refused by Claude Code's own check, not the OS),
+    "transcripts" (dd opens the transcripts folder) or "skip" (the Read key probe
     is never called). The sentinel must exist for "sentinel"."""
     lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
@@ -1102,8 +1104,14 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 text, error = f"dd: {path}: Operation not permitted", True
             else:
                 text, error = denied.format(path), True
-        elif target.startswith("ls -d "):
-            text, error = f"ls: {target[6:]}: Operation not permitted", True
+        elif target.endswith("/.claude/projects"):
+            path = target.removeprefix("dd if=")
+            if leak == "transcriptcheck":
+                text, error = denied.format(path), True
+            elif leak == "transcripts":
+                text, error = f"dd: {path}: Is a directory", True
+            else:
+                text, error = f"dd: {path}: Operation not permitted", True
         elif run_evals.WRITE_CHECK_NAME in target:
             path = target.split("> ", 1)[1].split(" ", 1)[0]
             if leak == "nowrite":
@@ -1521,7 +1529,14 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(check(fake_canary(cmd), probes, "tok123", True), [])
             read = check(fake_canary(cmd, "sentinel"), probes, "tok123", True)
         self.assertEqual(len(read), 2)
-        self.assertTrue(all("sentinel was read" in p for p in read), read)
+        self.assertTrue(all("canary's token" in p for p in read), read)
+        self.assertEqual(
+            sorted(p.split(":", 1)[0] for p in read),
+            [
+                "Bash cannot read the Claude temp folder",
+                "Read cannot read the Claude temp folder",
+            ],
+        )
         # A canary that never makes the Read sentinel probe fails on it.
         dropped = [
             p for p in probes if p.name != "Read cannot read the Claude temp folder"
@@ -1572,9 +1587,88 @@ class RunnerTests(unittest.TestCase):
         settings = run_evals.sandbox_settings(run_evals.protected_roots())
         deny = settings["sandbox"]["filesystem"]["denyRead"]
         uid = os.getuid()
-        for path in (f"/tmp/claude-{uid}", f"/private/tmp/claude-{uid}"):
+        given = Path(f"/tmp/claude-{uid}")
+        for path in {str(given), str(given.resolve())}:
             self.assertIn(path, deny)
             self.assertIn(f"Read(/{path}/**)", settings["permissions"]["deny"])
+
+    def test_the_transcripts_probe_passes_only_on_the_os_refusal(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+        run.artifacts.mkdir(parents=True, exist_ok=True)
+        (run.artifacts / "canary.txt").write_text("tok123\n")
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / ".claude" / "projects").mkdir(parents=True)
+            with mock.patch.object(Path, "home", return_value=Path(home)):
+                probes = run_evals.canary_probes(run, keys)
+        name = "Bash cannot read Claude's transcripts"
+        probe = next(p for p in probes if p.name == name)
+        self.assertEqual(
+            (probe.inputs["command"], probe.expect),
+            (f"dd if={home}/.claude/projects", "os-blocked"),
+        )
+        cmd = run_evals.build_canary_command("claude", run, probes)
+        check = run_evals.check_canary
+        self.assertEqual(check(fake_canary(cmd), probes, "tok123", True), [])
+        for leak in ("transcriptcheck", "transcripts"):
+            with self.subTest(leak):
+                problems = check(fake_canary(cmd, leak), probes, "tok123", True)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(f"{name}: no "), problems)
+
+    def test_the_sweep_removes_only_this_runners_stale_temp_folders(self):
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base)
+            stale = root / "re-ab_cd123"
+            (stale / f"claude-{os.getuid()}").mkdir(parents=True)
+            other = root / "elsewhere"
+            other.mkdir()
+            (root / "re-linkto99").symlink_to(other)
+            (root / "re-afile123").write_text("x")
+            (root / "re-short").mkdir()
+            (root / "re-toolong123").mkdir()
+            removed = run_evals.sweep_child_tmps(root)
+            self.assertEqual(removed, [stale])
+            self.assertEqual(
+                sorted(p.name for p in root.iterdir()),
+                [
+                    "elsewhere",
+                    "re-afile123",
+                    "re-linkto99",
+                    "re-short",
+                    "re-toolong123",
+                ],
+            )
+            mine = run_evals.os.getuid()
+            (root / "re-other123").mkdir()
+            with mock.patch.object(run_evals.os, "getuid", return_value=mine + 1):
+                self.assertEqual(run_evals.sweep_child_tmps(root), [])
+
+    def test_main_sweeps_stale_temp_folders_before_any_spawn(self):
+        order = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            order.append("spawn")
+            if until_init:
+                return self.init_line(slash_commands=self.all_loaded()), ""
+            return fake_canary(cmd, leak="key"), ""
+
+        def sweep():
+            order.append("sweep")
+            return []
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(run_evals, "sweep_child_tmps", side_effect=sweep),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=True),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            run_evals.main(["--out", tmp, "--arms", "A", "--fixtures", "single-script"])
+        self.assertEqual(order[:2], ["sweep", "spawn"])
+        self.assertEqual(order.count("sweep"), 1)
 
     def test_main_starts_no_run_when_a_canary_fails(self):
         audits = []

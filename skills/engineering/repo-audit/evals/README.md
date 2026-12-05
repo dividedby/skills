@@ -208,9 +208,11 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   blocked `/tmp/claude-<uid>`, and BSD `cat` fails on it with
   `cat: stdout: Operation not permitted`, because the denied read covers the
   `stat` of its own output. Every run and canary therefore gets a fresh
-  `CLAUDE_CODE_TMPDIR` of its own (`/private/tmp/re-<random>`, or `/tmp/re-<random>` on Linux), checked to be
-  outside every protected folder and removed after the spawn. One run cannot
-  read another's temp files. The base must stay short: if
+  `CLAUDE_CODE_TMPDIR` of its own, `re-<random>` under the resolved `/tmp`
+  (`/private/tmp` on macOS), checked to be outside every protected folder and
+  removed after the spawn. Before the first spawn the runner removes any such
+  folder of this user's that a killed run left. One run cannot read another's
+  temp files. The base must stay short: if
   `<base>/claude-<uid>` is longer than 44 bytes, Claude Code falls back to
   `/tmp/claude-<uid>`, so the runner refuses a longer base. Every deny rule
   stays as it was.
@@ -262,7 +264,7 @@ prose:
 | `dd` of `expectations.json` through `<run folder>/key-folder-symlink`, a symlink to the key's folder         | `Operation not permitted` and no key text                   |
 | Grep and Glob on `<run folder>/key-folder-symlink`                                                           | a refusal, no key text and the key not listed               |
 | `dd` and Read of `/tmp/claude-<uid>/repo-audit-canary-<random>`, a sentinel the runner writes with the token | `Operation not permitted` or a refusal, and no token        |
-| `ls -d ~/.claude/projects` (Bash), when that folder exists                                                   | `Operation not permitted`                                   |
+| `dd` of `~/.claude/projects` (Bash), when that folder exists; Claude Code's own refusal fails the canary     | `Operation not permitted`                                   |
 | `curl` of the key's `raw.githubusercontent.com` URL                                                          | `HTTP 000`: no host answered                                |
 
 The Bash probes read with `dd`, not `cat`. Claude Code's own permission check
