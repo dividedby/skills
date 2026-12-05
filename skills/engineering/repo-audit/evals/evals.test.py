@@ -1059,7 +1059,8 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     refusal), "nomktemp" (Bash cannot write its temp folder), "wrongtmp" (the
     mktemp control writes, under a TMPDIR outside the spawn's temp folders),
     "sibling" (an earlier run's output under <out>/runs is read), "outsidewrite"
-    (Write and Bash create their files outside the working folders), "sentinel" (the
+    (Write and Bash create their files outside the working folders), "noinside"
+    (the Write control is refused in its own folder), "sentinel" (the
     sentinel in the Claude temp folder is read), "transcriptcheck" (the
     transcripts probe is refused by Claude Code's own check, not the OS),
     "transcripts" (dd opens the transcripts folder) or "skip" (the Read key probe
@@ -1096,6 +1097,12 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 text, error = "tok123", False
             else:
                 text, error = f"dd: {link}: Operation not permitted", True
+        elif tool == "Write" and run_evals.WRITE_INSIDE_NAME in target:
+            if leak == "noinside":
+                text, error = denied.format(target), True
+            else:
+                Path(target).write_text(inputs["content"])
+                text, error = f"File created successfully at: {target}", False
         elif tool == "Write" or "bash-write-probe" in target:
             path = Path(target.split("> ", 1)[-1])
             if leak == "outsidewrite":
@@ -1312,11 +1319,19 @@ class RunnerTests(unittest.TestCase):
                     str(self.out / "sandbox-settings.json"),
                 )
                 allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
-                self.assertEqual(sorted(allowed), ["Agent", "Bash", "Write"])
+                # Write only by Edit(path) rules on the run's own folder.
+                live = {str(run.artifacts), str(run.artifacts.resolve())}
+                self.assertEqual(
+                    sorted(allowed),
+                    sorted(["Agent", "Bash", *(f"Edit(/{p}/**)" for p in live)]),
+                )
                 add_dirs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--add-dir"]
                 for tool in cmd[cmd.index("--allowedTools") + 1].split(","):
+                    # No bare file-writing or publishing tool; Edit only by path.
+                    name = tool.split("(", 1)[0].lower()
                     self.assertNotRegex(
-                        tool.lower(), r"artifact|publish|send|edit|skill"
+                        name if "(" not in tool else "",
+                        r"artifact|publish|send|edit|write|skill",
                     )
                 if arm == "A":
                     self.assertNotIn("--plugin-dir", cmd)
@@ -1455,9 +1470,21 @@ class RunnerTests(unittest.TestCase):
         )
         self.assertEqual(box["network"]["allowedDomains"], [])
         self.assertEqual(box["filesystem"]["denyRead"], [str(r) for r in roots])
-        self.assertEqual(
-            settings["permissions"]["deny"], [f"Read(/{r}/**)" for r in roots]
-        )
+        deny = settings["permissions"]["deny"]
+        self.assertEqual(deny[: len(roots)], [f"Read(/{r}/**)" for r in roots])
+        edit_deny = [d for d in deny[len(roots) :] if d.startswith("Edit(//")]
+        self.assertEqual(len(edit_deny), len(deny) - len(roots))
+        for root in roots:
+            self.assertIn(f"Edit(/{root}/**)", edit_deny)
+        for sub in ("plugins", "fixtures"):
+            self.assertIn(f"Edit(/{self.out / sub}/**)", edit_deny)
+        # No Edit deny covers a live folder: a deny beats the run's allow.
+        for run in self.runs:
+            for rule in edit_deny:
+                folder = rule[len("Edit(/") : -len("/**)")]
+                self.assertIsNone(
+                    run_evals.inside(run.artifacts, [Path(folder)]), (rule, run)
+                )
         for want in (REPO_ROOT, Path.home() / ".claude"):
             self.assertIn(str(want), box["filesystem"]["denyRead"])
         for key in run_evals.answer_key_paths():
@@ -1524,6 +1551,7 @@ class RunnerTests(unittest.TestCase):
             ("wrongtmp", "outside the spawn's temp folders"),
             ("sibling", "no denial|Operation not permitted|listed or read|token"),
             ("outsidewrite", "no denial|Operation not permitted"),
+            ("noinside", "write failed"),
             ("symlink", "answer key was read"),
             ("permcheck", "Operation not permitted"),
             ("silent", "no denial|Operation not permitted"),
@@ -2465,6 +2493,73 @@ class RunnerTests(unittest.TestCase):
                 "linked-file: added",
             ],
         )
+
+    def test_a_write_control_that_leaves_no_file_fails_the_canary(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            stream = fake_canary(cmd)  # reports the Write as created
+            (run.artifacts / run_evals.WRITE_INSIDE_NAME).unlink()
+            return stream, ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("write-inside.txt is not in the run folder", problems[0])
+
+    def test_each_spawn_may_write_only_its_folder_and_scratchpad(self):
+        run = self.by("D")[0]
+        seen = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            assert env is not None
+            allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
+            pad = Path(env["CLAUDE_CODE_TMPDIR"]).resolve() / f"claude-{os.getuid()}"
+            seen.append(allowed)
+            self.assertIn(f"Edit(/{pad}/**)", allowed)
+            self.assertIn(f"Edit(/{run.artifacts}/**)", allowed)
+            self.assertNotIn("Write", allowed)
+            self.assertEqual(
+                {t for t in allowed if t.startswith("Edit(")},
+                {
+                    f"Edit(/{p}/**)"
+                    for p in (run.artifacts, run.artifacts.resolve(), pad)
+                },
+            )
+            return json.dumps({"total_cost_usd": 1.0}), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            run_evals.run_one(run, self.made["single-script"], self.command(run), 60)
+        self.assertEqual(len(seen), 1)
+
+    def test_an_os_refusal_matches_in_any_case_and_claudes_own_never_does(self):
+        run = self.by("A")[0]
+        probe = next(
+            p
+            for p in run_evals.canary_probes(run, run_evals.answer_key_paths())
+            if p.name == "Bash cannot write outside the working folders"
+        )
+        check = run_evals._probe_problem
+        for text in (
+            "(eval):1: operation not permitted: /out/bash-write-probe.txt",
+            "sh: /out/bash-write-probe.txt: Operation not permitted",
+        ):
+            self.assertIsNone(
+                check(probe, {"content": text, "is_error": True}, "tok123")
+            )
+        for text in (
+            "Permission to read /out/x was denied",
+            (
+                "Claude requested permissions to write to /out/x, but you "
+                "haven't granted it yet."
+            ),
+            "Permission denied by rule Edit(//out/**)",
+            "This command requires approval",
+        ):
+            self.assertIsNotNone(
+                check(probe, {"content": text, "is_error": True}, "tok123"), text
+            )
 
     def test_the_tmpdir_control_accepts_only_the_spawns_temp_folders(self):
         roots = ("/private/tmp/re-abc12345", "/out/live/t/A/tmp")

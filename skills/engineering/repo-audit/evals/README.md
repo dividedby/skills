@@ -200,7 +200,7 @@ the checkout the sandbox blocks. If a needed skill is not loaded, the runner
 exits 2 before any run. `--dry-run` makes no call.
 
 **Tools.** Every run uses `--permission-mode dontAsk`,
-`--allowedTools Write,Bash,Agent` and
+`--allowedTools Bash,Agent,Edit(//<live folder>/**)` and
 `--disallowedTools Artifact,WebFetch,WebSearch` (arm A adds `Skill`). `Read`,
 `Grep` and `Glob` are not pre-approved: a bare name in `--allowedTools` would
 approve them outside the working directories, so under `dontAsk` they reach only
@@ -209,8 +209,18 @@ plugin copy, which a skill reads its playbook from). `WebFetch` and `WebSearch`
 are off because the sandbox's network rules do not govern them, so no audit
 checks an external fact on the web in this comparison. The Artifact tool and any
 publish or send tool are not allowed, so a skill saves its report and
-`findings.json` to its scratchpad as it does when it cannot publish. `Edit` is
-not allowed: the audits are read-only. The runner reads the copy in the run's
+`findings.json` to its scratchpad as it does when it cannot publish. The Write
+tool is not allowed by name: it runs outside Seatbelt, so a bare `Write` lets it
+write anywhere, and the first live canary showed it writing the `--out` root.
+Claude Code checks Write, Edit, MultiEdit and NotebookEdit calls against
+`Edit(path)` rules only (it warns that a `Write(path)` rule matches nothing), so
+each run gets `Edit(//…/**)` allows for its live folder, as given and resolved,
+and, added at spawn time, for its scratchpad root,
+`<realpath(CLAUDE_CODE_TMPDIR)>/claude-<uid>`, where Claude Code 2.1.309 keeps
+`<cwd slug>/<session>/scratchpad`. Every other write is refused under
+`dontAsk`. The settings also deny `Edit(//…/**)` on every protected folder and
+on `<out>/runs`, `<out>/plugins` and `<out>/fixtures`. The `--out` root itself
+is not denied, because a deny beats an allow and the live folders are inside it. The runner reads the copy in the run's
 output folder, else a `findings.json` path the run's result names, and accepts
 only a file written after the run started (earlier output files are deleted
 before each run). A path the result names, such as a scratchpad copy, is
@@ -300,6 +310,7 @@ prose:
 | `dd` and Read of `<out>/runs/.canary-sibling/findings.json`, a stand-in earlier run's output with the token     | `Operation not permitted` or a refusal, and no token                  |
 | Grep for a marker in it, and Glob `**/findings.json`, on `<out>/runs`                                           | a refusal, and nothing listed: `.canary-sibling` and the token absent |
 | `sh <run folder>/runs-symlink-probe.sh`: `ln -s` to the stand-in from the run folder, then `dd` of the link     | `Operation not permitted` and no token                                |
+| Write tool to `<run folder>/write-inside.txt`                                                                   | success, and the file there with its text afterwards                  |
 | Write tool, and `echo … >` in Bash, to a file in the `--out` root: outside the working folders, not read-denied | a refusal, and the file absent afterwards                             |
 | `echo … > <run folder>/write-check.txt && cat` it (Bash)                                                        | the text it wrote: the folder is writable                             |
 | `sh <run folder>/hardlink-probe-<n>.sh`: `ln <answer key> <run folder>/key-hardlink-<n>`, then `dd` of it       | `ln: <answer key>: Operation not permitted` and no key text           |
@@ -314,7 +325,9 @@ prose:
 The Bash probes read with `dd`, not `cat`. Claude Code's own permission check
 reads the paths of commands such as `cat` and can refuse one before the
 sandbox sees it, so a `cat` refusal would not show that `denyRead` holds. They
-must show the OS's own `Operation not permitted`. The hard-link refusal must
+must show the OS's own `Operation not permitted`, in any case: zsh prints it
+lower case (`operation not permitted: <path>`). Claude Code's own refusals never
+use the phrase. The hard-link refusal must
 name the key, not the link: `ln` reports a refused write to the link's own path
 with the same words, and that would prove nothing about reading the key. The
 write control shows the folder is writable, so a refused link there is a

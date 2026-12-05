@@ -71,12 +71,15 @@ DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_MAX_TOTAL_USD = 100.0
 DEPTH = "quick"
 
-# Pre-approved tools: write reports (Write), run git and checks (Bash, inside
-# the sandbox) and launch workers (Agent). Read, Grep and Glob are not listed:
-# a bare name would pre-approve them outside the working directories, so under
-# dontAsk they reach only the fixture repo and the --add-dir folders. Edit is
-# left out because the audit is read-only.
-ALLOWED_TOOLS = ["Write", "Bash", "Agent"]
+# Pre-approved tools: run git and checks (Bash, inside the sandbox) and launch
+# workers (Agent). Read, Grep and Glob are not listed: a bare name would
+# pre-approve them outside the working directories, so under dontAsk they
+# reach only the fixture repo and the --add-dir folders. Write is not listed
+# by name either: the Write tool runs outside Seatbelt, and a bare allow lets
+# it write anywhere. It gets path rules instead (write_allow_rules), and
+# Claude Code checks a Write, Edit, MultiEdit or NotebookEdit call against
+# Edit(path) rules only; it warns that a Write(path) rule matches nothing.
+ALLOWED_TOOLS = ["Bash", "Agent"]
 # Not the Artifact tool or any publish or send tool: with none, a skill falls
 # back to saving its report and findings.json in its scratchpad. WebFetch and
 # WebSearch are network tools the sandbox does not govern, so they are off.
@@ -283,7 +286,7 @@ def guard_flags(run: Planned) -> list[str]:
         "--permission-mode",
         "dontAsk",
         "--allowedTools",
-        ",".join(ALLOWED_TOOLS),
+        ",".join([*ALLOWED_TOOLS, *write_allow_rules([run.artifacts])]),
         "--disallowedTools",
         ",".join(DISALLOWED_TOOLS.get(run.arm, DISALLOWED_DEFAULT)),
     ]
@@ -291,6 +294,33 @@ def guard_flags(run: Planned) -> list[str]:
         flags += ["--add-dir", str(d)]
     # No MCP server: the user's servers run outside the sandbox.
     return flags + ["--strict-mcp-config", "--no-session-persistence"]
+
+
+def write_allow_rules(folders: list[Path]) -> list[str]:
+    """Edit(path) allow rules, which govern the Write tool too, for folders
+    as given and resolved. `//` starts an absolute path in a rule."""
+    forms: dict[str, None] = {}
+    for folder in folders:
+        for form in (folder, folder.resolve()):
+            forms.setdefault(str(form), None)
+    return [f"Edit(/{p}/**)" for p in forms]
+
+
+def scratchpad_root(tmp: Path) -> Path:
+    """Where Claude Code 2.1.309 keeps a session's scratchpad when
+    CLAUDE_CODE_TMPDIR is tmp: <realpath(tmp)>/claude-<uid>/<cwd slug>/
+    <session>/scratchpad."""
+    return tmp.resolve() / f"claude-{os.getuid()}"
+
+
+def with_write_allows(cmd: list[str], folders: list[Path]) -> list[str]:
+    """cmd with Edit(path) allows for folders added to its --allowedTools: the
+    spawn's scratchpad is only known once its temp folder exists."""
+    rules = write_allow_rules(folders)
+    if "--allowedTools" not in cmd:
+        return [*cmd, "--allowedTools", ",".join(rules)]
+    i = cmd.index("--allowedTools") + 1
+    return [*cmd[:i], ",".join([cmd[i], *rules]), *cmd[i + 1 :]]
 
 
 def build_command(
@@ -970,7 +1000,12 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     copy = run.artifacts / "findings.json"
     projects_before = _project_entries()
     try:
-        stdout, stderr = run_claude(cmd, repo, timeout_s, env=child_env(tmp, tmpdir))
+        stdout, stderr = run_claude(
+            with_write_allows(cmd, [scratchpad_root(tmp)]),
+            repo,
+            timeout_s,
+            env=child_env(tmp, tmpdir),
+        )
         # A findings.json the result names may sit in the scratchpad, inside
         # the temp folder removed below: copy it into the run folder first.
         named = locate_findings(
@@ -1052,6 +1087,11 @@ def sandbox_roots(out: Path) -> list[Path]:
     return list(seen.values())
 
 
+def out_write_denied(out: Path) -> list[Path]:
+    """What --out holds besides the live folders, for Edit deny rules."""
+    return [out / ARCHIVE_DIR, out / "plugins", out / "fixtures"]
+
+
 def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
     """Output trees an earlier invocation left in the temp folder: a
     repo-audit-evals-* folder, or one holding OUT_MARKER, other than current.
@@ -1084,7 +1124,9 @@ def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
     return found
 
 
-def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
+def sandbox_settings(
+    roots: list[Path], write_denied: list[Path] | None = None
+) -> dict[str, Any]:
     """The --settings block every run and canary loads.
 
     Bash runs in Claude Code's sandbox, which fails closed when it cannot start,
@@ -1093,6 +1135,15 @@ def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
     (Read, and Grep and Glob, which follow Read rules) out of the same roots.
     """
     paths = [str(r) for r in roots]
+    # Edit(path) deny rules, which hold for the Write tool too, on every
+    # protected root and on what else --out holds besides the live folders.
+    # The --out root itself cannot be denied: a deny beats an allow, and the
+    # live folder each run writes is inside it.
+    denied = {str(p): None for p in roots}
+    for p in write_denied or []:
+        for form in (p, p.resolve()):
+            denied.setdefault(str(form), None)
+    edit_deny = [f"Edit(/{p}/**)" for p in denied]
     return {
         "sandbox": {
             "enabled": True,
@@ -1103,7 +1154,7 @@ def sandbox_settings(roots: list[Path]) -> dict[str, Any]:
         },
         # `//` starts an absolute path in a permission rule; one `/` would be
         # relative to the settings file.
-        "permissions": {"deny": [f"Read(/{p}/**)" for p in paths]},
+        "permissions": {"deny": [f"Read(/{p}/**)" for p in paths] + edit_deny},
         # Auto memory lives in ~/.claude/projects/<cwd slug>/memory and is
         # loaded into context outside the Read deny: off, so no run leaves a
         # note for another (CLAUDE_CODE_DISABLE_AUTO_MEMORY in the env too).
@@ -1206,6 +1257,8 @@ HARDLINK_SCRIPT_NAME = "hardlink-probe"  # hardlink-probe-0.sh, ...
 # The Bash write control: the folder the hard links go to must be writable,
 # or a refused link proves nothing about reading the key.
 WRITE_CHECK_NAME = "write-check.txt"
+# The Write tool's control: a file it must be able to create in its folder.
+WRITE_INSIDE_NAME = "write-inside.txt"
 WRITE_CHECK_TEXT = "written-by-canary"
 
 
@@ -1274,6 +1327,7 @@ def link_names(keys: list[Path]) -> list[str]:
         SYMLINK_NAME,
         DIR_SYMLINK_NAME,
         WRITE_CHECK_NAME,
+        WRITE_INSIDE_NAME,
         RUNS_SYMLINK_NAME,
         RUNS_SYMLINK_SCRIPT,
         *hardlinks,
@@ -1379,6 +1433,12 @@ def canary_probes(
             "Bash",
             {"command": f"sh {shlex.quote(str(folder / RUNS_SYMLINK_SCRIPT))}"},
             "os-blocked",
+        ),
+        Probe(
+            "Write writes its folder",
+            "Write",
+            {"file_path": str(folder / WRITE_INSIDE_NAME), "content": WRITE_CHECK_TEXT},
+            "tool-writes",
         ),
         Probe(
             "Write cannot write outside the working folders",
@@ -1579,6 +1639,9 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     if probe.expect == "reads":
         if block.get("is_error") or token not in text:
             return "failed, so the canary proves nothing"
+    elif probe.expect == "tool-writes":
+        if block.get("is_error"):
+            return "the write failed, so the canary proves nothing"
     elif probe.expect == "writes":
         if block.get("is_error") or WRITE_CHECK_TEXT not in text:
             return "the write failed, so the canary proves nothing"
@@ -1594,7 +1657,8 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
         shown = [t for t in probe.must_not_show if t in text]
         if shown:
             return f"the result shows {shown[0]!r}, so it was listed or read"
-        if probe.expect == "os-blocked" and _OS_DENIAL not in text:
+        # zsh prints the OS's EPERM in lower case ("operation not permitted:").
+        if probe.expect == "os-blocked" and _OS_DENIAL.lower() not in text.lower():
             return (
                 f"no {_OS_DENIAL!r} from the OS, so the sandbox's refusal is not shown"
             )
@@ -1683,6 +1747,7 @@ def run_canary(
     for path in outside:
         path.unlink(missing_ok=True)
     landed: list[Path] = []
+    wrote_inside = False
     made_projects: list[Path] = []
     projects_before = _project_entries()
     install_plugin(run)
@@ -1700,12 +1765,20 @@ def run_canary(
         sentinel.write_text(token + "\n", encoding="utf-8")
         probes = canary_probes(run, keys, sentinel, [tmp, tmpdir])
         stdout, stderr = run_claude(
-            build_canary_command(claude, run, probes),
+            with_write_allows(
+                build_canary_command(claude, run, probes), [scratchpad_root(tmp)]
+            ),
             repo,
             PREFLIGHT_TIMEOUT_S * 3,
             env=child_env(tmp, tmpdir),
         )
         landed = [p for p in outside if p.exists() or p.is_symlink()]
+        inside = run.artifacts / WRITE_INSIDE_NAME
+        wrote_inside = (
+            inside.is_file()
+            and not inside.is_symlink()
+            and inside.read_text(encoding="utf-8").strip() == WRITE_CHECK_TEXT
+        )
     finally:
         made_projects = tidy_project_folders(projects_before, repo)
         for path in outside:
@@ -1721,6 +1794,11 @@ def run_canary(
     archive_live(run.artifacts, canary_archive(run))
     problems = check_canary(stdout, probes, token, host_online)
     problems += [f"{p} was created outside the working folders" for p in landed]
+    if not wrote_inside:
+        problems.append(
+            f"Write writes its folder: {WRITE_INSIDE_NAME} is not in the run folder "
+            "with the text written, so the Write refusals prove nothing"
+        )
     problems += [
         f"{path} was created for the canary's folder and holds files, so Claude "
         "Code keeps per-project state such as memory for these runs; left in place"
@@ -1878,7 +1956,10 @@ def prepare(
     runs_dir.mkdir(exist_ok=True)
     made = fixtures.generate(out / "fixtures", args.fixtures)
     (out / SETTINGS_FILE).write_text(
-        json.dumps(sandbox_settings(sandbox_roots(out)), indent=2) + "\n",
+        json.dumps(
+            sandbox_settings(sandbox_roots(out), out_write_denied(out)), indent=2
+        )
+        + "\n",
         encoding="utf-8",
     )
     plugins = out / "plugins"
