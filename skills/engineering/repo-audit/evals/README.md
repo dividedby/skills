@@ -135,7 +135,7 @@ can write is shared with a later run:
   outside the Read deny. Auto memory is off (`autoMemoryEnabled: false` in the
   settings and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the env; both names are
   in Claude Code 2.1.309), sessions are not persisted, and no two runs share a
-  cwd. The canary fails if a `~/.claude/projects` folder appears for its cwd.
+  cwd. Claude Code still makes an empty `~/.claude/projects/<slug>/` (with an empty `memory/`) for each cwd: after each preflight, canary and run the runner removes the one made for that cwd if it holds no file, and never one that existed before. One that holds a file is left in place and reported, and fails the canary.
 
 The runner refuses an `--out` whose `runs` folder already holds output, and
 refuses to start while `/tmp`, `/private/tmp` or the temp folder holds an

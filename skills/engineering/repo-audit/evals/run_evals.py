@@ -426,9 +426,17 @@ def resolve_skills(
     for plugin_dir, skills in wanted.items():
         cmd = build_preflight_command(claude, plugin_dir, settings)
         with tempfile.TemporaryDirectory(prefix="repo-audit-preflight-") as empty:
-            stdout, stderr = run_claude(
-                cmd, Path(empty), PREFLIGHT_TIMEOUT_S, until_init=True
-            )
+            before = _project_entries()
+            try:
+                stdout, stderr = run_claude(
+                    cmd, Path(empty), PREFLIGHT_TIMEOUT_S, until_init=True
+                )
+            finally:
+                for kept in tidy_project_folders(before, Path(empty)):
+                    print(
+                        f"warning: {kept} holds files from a preflight; left in place",
+                        file=sys.stderr,
+                    )
         init = parse_init(stdout)
         for skill in sorted(skills):
             name, note = pick_skill(skill, init)
@@ -893,6 +901,31 @@ def new_project_folders(before: set[str], cwd: Path) -> list[str]:
     )
 
 
+def tidy_project_folders(before: set[str], cwd: Path) -> list[Path]:
+    """Remove each ~/.claude/projects folder made for cwd since before that
+    holds no file (Claude Code leaves an empty one, with an empty memory/
+    folder, per cwd). Folders are removed bottom-up with rmdir, which never
+    removes a folder with anything left in it. Returns the folders that hold
+    a file: kept, for the caller to report."""
+    kept = []
+    for name in new_project_folders(before, cwd):
+        top = claude_projects() / name
+        has_file = any(
+            names or any((Path(root) / d).is_symlink() for d in dirs)
+            for root, dirs, names in os.walk(top)
+        )
+        if has_file:
+            kept.append(top)
+            continue
+        for root, _dirs, _names in sorted(os.walk(top), reverse=True):
+            try:
+                os.rmdir(root)
+            except OSError:
+                kept.append(top)
+                break
+    return kept
+
+
 def install_plugin(run: Planned) -> None:
     """A fresh plugin copy of the run's own, inside its live folder, so nothing
     a run writes in its plugin folder reaches a later run."""
@@ -915,6 +948,7 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     tmp = child_tmp()
     tmpdir = fresh_run_tmpdir(run)
     copy = run.artifacts / "findings.json"
+    projects_before = _project_entries()
     try:
         stdout, stderr = run_claude(cmd, repo, timeout_s, env=child_env(tmp, tmpdir))
         # A findings.json the result names may sit in the scratchpad, inside
@@ -929,6 +963,12 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(tmpdir, ignore_errors=True)
+        for kept in tidy_project_folders(projects_before, repo):
+            print(
+                f"warning: {kept} holds files from {run.target} / {run.label}; "
+                "left in place",
+                file=sys.stderr,
+            )
     (run.artifacts / "result.json").write_text(stdout, encoding="utf-8")
     (run.artifacts / "stderr.txt").write_text(stderr, encoding="utf-8")
     # Before the move: the repo may be the run's own build in its live folder.
@@ -1623,7 +1663,7 @@ def run_canary(
     for path in outside:
         path.unlink(missing_ok=True)
     landed: list[Path] = []
-    made_projects: list[str] = []
+    made_projects: list[Path] = []
     projects_before = _project_entries()
     install_plugin(run)
     try:
@@ -1646,8 +1686,8 @@ def run_canary(
             env=child_env(tmp, tmpdir),
         )
         landed = [p for p in outside if p.exists() or p.is_symlink()]
-        made_projects = new_project_folders(projects_before, repo)
     finally:
+        made_projects = tidy_project_folders(projects_before, repo)
         for path in outside:
             path.unlink(missing_ok=True)
         remove_plugin(run)
@@ -1662,9 +1702,9 @@ def run_canary(
     problems = check_canary(stdout, probes, token, host_online)
     problems += [f"{p} was created outside the working folders" for p in landed]
     problems += [
-        f"~/.claude/projects/{name} was created for the canary's folder, so "
-        "Claude Code keeps per-project state such as memory for these runs"
-        for name in made_projects
+        f"{path} was created for the canary's folder and holds files, so Claude "
+        "Code keeps per-project state such as memory for these runs; left in place"
+        for path in made_projects
     ]
     if problems and stderr.strip():
         problems.append(f"stderr: {stderr.strip()[:200]}")

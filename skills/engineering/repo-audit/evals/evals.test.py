@@ -2340,42 +2340,78 @@ class RunnerTests(unittest.TestCase):
         env = run_evals.child_env(Path("/t"), Path("/d"))
         self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
-    def test_a_project_folder_made_for_the_canary_fails_it(self):
+    def test_a_project_folder_made_for_the_canary_is_removed_or_fails_it(self):
         run = self.by("A")[0]
         keys = run_evals.answer_key_paths()
-        repo = run_evals.fresh_fixture(run)
         with tempfile.TemporaryDirectory() as home:
             projects = Path(home) / ".claude" / "projects"
-            (projects / "someone-elses-session").mkdir(parents=True)
+            other = projects / "someone-elses-session"
+            other.mkdir(parents=True)
+            repo = run.repo
             slug = min(run_evals.project_slugs(repo))
 
-            def spawn(make):
+            def spawn(files):
                 def go(cmd, cwd, timeout, until_init=False, env=None):
-                    for name in make:
-                        (projects / name / "memory").mkdir(parents=True)
+                    (projects / slug / "memory").mkdir(parents=True)
+                    (projects / "another-new-session").mkdir(exist_ok=True)
+                    for name in files:
+                        (projects / slug / "memory" / name).write_text("note")
                     return fake_canary(cmd), ""
 
                 return go
 
-            for make, want in (
-                (["another-session"], 0),
-                ([slug], 1),
+            for files, problems_want, left in (
+                ([], 0, False),
+                (["MEMORY.md"], 1, True),
             ):
-                with self.subTest(make):
-                    shutil.rmtree(run.archive.with_name("A.canary"), True)
+                with self.subTest(files):
+                    shutil.rmtree(run_evals.canary_archive(run), True)
+                    shutil.rmtree(projects / slug, True)
                     run_evals.fresh_fixture(run)
                     with (
                         mock.patch.object(Path, "home", return_value=Path(home)),
                         mock.patch.object(
-                            run_evals, "run_claude", side_effect=spawn(make)
+                            run_evals, "run_claude", side_effect=spawn(files)
                         ),
                     ):
                         problems, _ = run_evals.run_canary(
                             "claude", run, repo, keys, True
                         )
-                    self.assertEqual(len(problems), want, problems)
-                    if want:
-                        self.assertIn(f"projects/{slug} was created", problems[0])
+                    self.assertEqual(len(problems), problems_want, problems)
+                    self.assertEqual((projects / slug).exists(), left)
+                    # Only the canary's own folder is touched.
+                    self.assertTrue(other.is_dir())
+                    self.assertTrue((projects / "another-new-session").is_dir())
+                    if left:
+                        self.assertIn("holds files", problems[0])
+
+    def test_a_preflight_leaves_no_empty_project_folder(self):
+        with tempfile.TemporaryDirectory() as home:
+            projects = Path(home) / ".claude" / "projects"
+            projects.mkdir(parents=True)
+            seen = []
+
+            def spawn(cmd, cwd, timeout, until_init=False, env=None):
+                slug = min(run_evals.project_slugs(cwd))
+                (projects / slug / "memory").mkdir(parents=True)
+                seen.append(slug)
+                if len(seen) == 1:  # the first preflight leaves a file
+                    (projects / slug / "memory" / "kept.md").write_text("x")
+                return self.init_line(slash_commands=self.all_loaded()), ""
+
+            # Two preflights: the current export and a second one.
+            other = self.by("D")[0]._replace(plugin_source=self.out / "plugins" / "x")
+            runs = [self.by("D")[0], other]
+            with (
+                mock.patch.object(Path, "home", return_value=Path(home)),
+                mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                run_evals.resolve_skills("claude", runs)
+            left = sorted(p.name for p in projects.iterdir())
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(left, [seen[0]])  # the empty one is gone
+        self.assertIn("holds files from a preflight", err.getvalue())
 
     def test_the_write_probes_target_a_folder_no_rule_denies(self):
         run = self.by("A")[0]
