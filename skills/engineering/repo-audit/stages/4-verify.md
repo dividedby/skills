@@ -72,8 +72,44 @@ anything reaches the page:
    6 demo-data read goes back here as a `privacy` finding.
 8. Set each area's verdict and the overall verdict from the corrected findings,
    as [`rubric.md`](../rubric.md) directs.
+9. **Require the verification, last, before Stage 5.** The check is
+   `require_verified(agg, records, now_ids=())` in [`aggregate.py`](../aggregate.py).
+   It refuses a combined output in which a Blocker, a High or a Now finding has
+   no verify record. A lens's or module's own `verification` field never counts.
+   - **The record.** Write the merges, drops, severity corrections and added
+     findings above (a reused key included) into `<scratchpad>/aggregate.json`'s `findings`, so it holds
+     exactly the findings that stay on the page, at the severity they now have
+     (severity is judged after the merge). A dropped finding leaves it.
+   - **The verify records.** One
+     `VerifyRecord(finding_id, source, outcome)` per finding step 2 re-checked
+     and per Now candidate: `finding_id` is the aggregate record's `id`, `source`
+     what was re-read or re-run (a `file:line` or the command; never empty) and
+     `outcome` is `confirmed`, `corrected` or `dropped`. The records are the main
+     session's own and sit apart from the findings, in
+     `<scratchpad>/verify-records.json`, which Stage 6 reads again.
+   - **The Now candidates** (`now_ids`) are every Blocker and every finding the
+     main session expects [Stage 5](./5-plan.md)'s Now column to rest on, listed
+     in the run log. Stage 6 re-checks the Now items the plan actually links
+     against these records, so a finding Stage 5 puts in Now without a record
+     is refused there; give it one through steps 2 and 9 before Stage 6. An id naming no finding in the
+     record is refused, and so is a `dropped` record for a finding still in it.
+     A plan item linking `research` or an `fs-<row id>` row is not an aggregate
+     finding and is not in `now_ids`; step 2 already re-checks those fleet fails.
+   - **The call.** Rebuild `Aggregate(run_state, findings, coverage, merges)`
+     from the record's fields and call `require_verified(agg, records, now_ids)` in
+     a short Python call. It returns `None` when every required id has a
+     `confirmed` or `corrected` record with a source, and raises `ValueError`
+     naming every offending id and why.
+   - **A refusal stops the run here.** No plan, no mockups and no page follow.
+     Log a Commands row in the run log with the message (ids and reasons only),
+     and give it in the closing message to the user, with the findings it names.
+   - **Again at Stage 6.** [Stage 6](./6-publish.md#page-content) calls it once
+     more with the Now ids the plan actually links (every aggregate id under a
+     linked item's `key`, each needing its own record), before `render.py` runs, and
+     after any finding added at Stage 6 has come back through this stage.
 
 **Done when:** duplicates are merged, every Blocker and High is confirmed or
-corrected, every applicable area has a verdict or a Not-assessed reason, and the
+corrected, every applicable area has a verdict or a Not-assessed reason, the
 correction list (merged, linked, re-areaed, key reused, added, corrected and
-disputed lines) is written.
+disputed lines) is written, and `require_verified` returned without a refusal
+(or the run stopped with its reasons logged).

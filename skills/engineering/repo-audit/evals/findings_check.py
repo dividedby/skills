@@ -408,8 +408,7 @@ def _migrator_candidates() -> list[Path]:
     The skill's own `shared/` bundle, then the checkout's `shared/audit/` (the
     fixed depth evals -> repo-audit -> engineering -> skills -> root from this file;
     `resolve()` follows an installed symlink back into the checkout). The skill
-    folder is not bundled until it becomes the orchestrator, so a copy-installed
-    skill finds neither.
+    folder is bundled (#839), so a copy-installed skill finds the first.
     """
     here = Path(__file__).resolve()
     return [
