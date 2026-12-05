@@ -84,8 +84,6 @@ itself still ran the old lens roster, so the same checks lived in two places.
 - **Per-domain budgets and the worker limit.** No budget rows exist for modules
   other than `research`, and the figure of four concurrent workers is carried over
   from the old cap, not measured; both need measured runs.
-- **Independent verification.** Calling `require_verified` from Stage 4 is
-  [#839](https://github.com/dividedby/skills/issues/839).
 - **Eval files that assume the old quick roster.** `evals/run_evals.py`'s
   `build_prompt` sends `/repo-audit quick`, which the parser now rejects (the flag
   is `--depth quick`); `QUICK_LENSES` in `evals/findings_check.py` and

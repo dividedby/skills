@@ -40,8 +40,9 @@ not decided is under [Open](#open).
   `--check` (run by `gate.yml`) fails on drift. A module reaches the files through
   `${CLAUDE_SKILL_DIR}/shared/`, never a sibling or plugin-root path, because
   `skills add` and symlinked installs expose only the skill folder, and one path
-  serves plugin and per-skill installs. `repo-audit` is excluded until it becomes
-  the orchestrator. Source:
+  serves plugin and per-skill installs. `repo-audit` was excluded until it became
+  the orchestrator and is bundled since
+  [#839](https://github.com/dividedby/skills/issues/839). Source:
   [#724 Q05-1](https://github.com/dividedby/skills/issues/724#issuecomment-7366939131).
 - **A module never reads another skill's folder.** The fleet-standards procedure
   moved to `shared/audit/fleet-standards.md` so `hygiene-audit` no longer reads
