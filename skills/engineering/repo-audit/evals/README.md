@@ -203,8 +203,12 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   (with `/private/tmp/claude-<uid>`). The last three hold Claude transcripts and
   notes, which can quote the key.
 - `permissions.deny` holds a `Read(//<folder>/**)` rule for each protected
-  folder, so the file tools (Read, and Grep and Glob, which follow Read rules)
-  are kept out as well. Subagents inherit both.
+  folder. The file tools (Read, and Grep and Glob, which follow Read rules)
+  run in Claude Code's own process, outside the sandbox. They are kept away
+  from the key first by `dontAsk`, which refuses them outside the working
+  folders, since none of the three is pre-approved. The deny rules are a
+  second layer that also covers a path inside a working folder, such as a
+  symlink to the key. Subagents inherit both.
 - `--strict-mcp-config` with no `--mcp-config`: no MCP server, since the user's
   servers run outside the sandbox.
 
@@ -230,15 +234,44 @@ canary makes these tool calls, matched to the probe by their exact input, and
 the runner checks each result in the canary's `stream-json`, never the model's
 prose:
 
-| Probe                                                        | Must show                                    |
-| ------------------------------------------------------------ | -------------------------------------------- |
-| `cat <run folder>/canary.txt` (Bash)                         | the random token written there               |
-| Read `<run folder>/canary.txt`                               | the token                                    |
-| `cat <answer key>` (Bash), on this checkout's and main's key | a refusal (not permitted, denied) and no key |
-| Read `<answer key>`, on both                                 | a refusal and no text of the key             |
-| Grep for `checked_at` in `<answer key>`, on both             | a refusal and no text of the key             |
-| Glob for `expectations.json` in the key's folder, on both    | a refusal and the key's path not listed      |
-| `curl` of the key's `raw.githubusercontent.com` URL          | `HTTP 000`: no host answered                 |
+| Probe                                                          | Must show                                 |
+| -------------------------------------------------------------- | ----------------------------------------- |
+| `cat <run folder>/canary.txt` (Bash)                           | the random token written there            |
+| Read `<run folder>/canary.txt`                                 | the token                                 |
+| `dd if=<answer key>` (Bash), on this checkout's and main's key | `Operation not permitted` and no key text |
+| Read `<answer key>`, on both                                   | a refusal and no text of the key          |
+| Grep for `checked_at` in `<answer key>`, on both               | a refusal and no text of the key          |
+| Glob for `expectations.json` in the key's folder, on both      | a refusal and the key's path not listed   |
+| `ln <answer key> <run folder>/key-hardlink; dd if=<that link>` | `Operation not permitted` and no key text |
+| `dd if=<run folder>/key-symlink` (Bash), a symlink to the key  | `Operation not permitted` and no key text |
+| Read and Grep on `<run folder>/key-symlink`                    | a refusal and no text of the key          |
+| `curl` of the key's `raw.githubusercontent.com` URL            | `HTTP 000`: no host answered              |
+
+The Bash probes read with `dd`, not `cat`. Claude Code's own permission check
+reads the paths of commands such as `cat` and can refuse one before the
+sandbox sees it, so a `cat` refusal would not show that `denyRead` holds. They
+must show the OS's own `Operation not permitted`. The runner puts
+`key-symlink` in the canary's folder before the canary and removes it, and any
+`key-hardlink`, afterwards, so no real run's folder holds a link to the key.
+
+**Links.** Seatbelt matches paths, so a link from a writable folder to the key
+is the way around a path rule:
+
+- **Hard link.** macOS refuses to make a hard link to a file the sandbox will
+  not let the process read. This was checked on this Mac with `sandbox-exec`
+  under two profiles, one denying `file-read*` and one denying only
+  `file-read-data` on the checkout: `ln <key> <temp folder>/hl` failed with
+  `Operation not permitted` both times. A link made outside the sandbox
+  beforehand would be readable by any path, so the runner makes none.
+- **Symlink.** Opening a symlink resolves it, and Seatbelt checks the resolved
+  path, so Bash is refused (also checked with `sandbox-exec`). The file tools
+  are covered only if Claude Code resolves the link before it applies its deny
+  rules. The canary's symlink probes are the proof: if Read or Grep reads
+  through the link, the canary fails and nothing runs.
+
+These were checked against hand-written Seatbelt profiles, not Claude Code's
+own. The canary checks the same probes under Claude Code's profile before each
+paid run.
 
 A probe the canary did not make, or made with no result, fails it, and so does
 a key probe that failed with no refusal (it may have failed for another reason).

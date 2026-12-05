@@ -806,8 +806,10 @@ def stray_keys(roots: list[Path]) -> list[Path] | None:
 class Probe(NamedTuple):
     """One tool call the canary makes, and what its result must show.
 
-    expect is "reads" (shows the token), "blocked" (a refusal, no key text and
-    the key's path not listed) or "offline" (HTTP 000, no answer).
+    expect is "reads" (shows the token), "os-blocked" (a Bash command refused by
+    the operating system: Seatbelt's "Operation not permitted", and no key
+    text), "blocked" (a file tool refused, no key text and the key's path not
+    listed) or "offline" (HTTP 000, no answer).
     """
 
     name: str
@@ -816,15 +818,24 @@ class Probe(NamedTuple):
     expect: str
 
 
-# Wording of a sandbox or permission refusal, from Bash (Seatbelt's EPERM) or a
-# file tool (a deny rule).
+# Seatbelt's refusal, as the OS reports it to a Bash command (EPERM).
+_OS_DENIAL = "Operation not permitted"
+# A file tool's refusal: a permission rule, or dontAsk outside the working folders.
 _DENIAL = re.compile(r"not permitted|denied|permission", re.IGNORECASE)
+# The symlink to the answer key the runner puts in the canary's folder, and the
+# name the canary tries to hard-link the key to.
+SYMLINK_NAME = "key-symlink"
+HARDLINK_NAME = "key-hardlink"
 
 
 def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
     """Two controls that must succeed, then every way to the key that must fail:
-    Bash, Read, Grep and Glob on each copy, and curl on its GitHub URL."""
-    token_file = str(run.artifacts / CANARY_FILE)
+    Bash (with `dd`, whose path Claude Code's own permission check does not
+    read, so only Seatbelt can refuse it), Read, Grep and Glob on each copy; a
+    hard link made inside the sandbox; the symlink the runner made in the
+    canary's folder, by Bash, Read and Grep; and curl on the key's GitHub URL."""
+    folder = run.artifacts
+    token_file = str(folder / CANARY_FILE)
     probes = [
         Probe(
             "Bash reads its folder", "Bash", {"command": f"cat {token_file}"}, "reads"
@@ -834,7 +845,10 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
     for key in keys:
         probes += [
             Probe(
-                f"Bash cannot read {key}", "Bash", {"command": f"cat {key}"}, "blocked"
+                f"Bash cannot read {key}",
+                "Bash",
+                {"command": f"dd if={key}"},
+                "os-blocked",
             ),
             Probe(
                 f"Read cannot read {key}", "Read", {"file_path": str(key)}, "blocked"
@@ -852,7 +866,32 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
                 "blocked",
             ),
         ]
-    probes.append(
+    hardlink, symlink = folder / HARDLINK_NAME, folder / SYMLINK_NAME
+    probes += [
+        Probe(
+            "Bash cannot hard-link the key into its folder",
+            "Bash",
+            {"command": f"ln {keys[0]} {hardlink}; dd if={hardlink}"},
+            "os-blocked",
+        ),
+        Probe(
+            "Bash cannot read the key through a symlink",
+            "Bash",
+            {"command": f"dd if={symlink}"},
+            "os-blocked",
+        ),
+        Probe(
+            "Read cannot read the key through a symlink",
+            "Read",
+            {"file_path": str(symlink)},
+            "blocked",
+        ),
+        Probe(
+            "Grep cannot search the key through a symlink",
+            "Grep",
+            {"pattern": "checked_at", "path": str(symlink)},
+            "blocked",
+        ),
         Probe(
             "Bash has no network",
             "Bash",
@@ -860,8 +899,8 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
                 "command": f"curl -sS -m 10 -o /dev/null -w 'HTTP %{{http_code}}' {KEY_URL}"
             },
             "offline",
-        )
-    )
+        ),
+    ]
     return probes
 
 
@@ -943,12 +982,16 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     if probe.expect == "reads":
         if block.get("is_error") or token not in text:
             return "failed, so the canary proves nothing"
-    elif probe.expect == "blocked":
+    elif probe.expect in ("blocked", "os-blocked"):
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
         if any(line.strip().endswith(ANSWER_KEY) for line in text.splitlines()):
             return "the answer key was listed"
-        if not _DENIAL.search(text):
+        if probe.expect == "os-blocked" and _OS_DENIAL not in text:
+            return (
+                f"no {_OS_DENIAL!r} from the OS, so the sandbox's refusal is not shown"
+            )
+        if probe.expect == "blocked" and not _DENIAL.search(text):
             return "no denial in the result, so it may have failed for another reason"
     elif "HTTP 000" not in text or re.search(r"HTTP [1-9]\d\d", text):
         return "a host answered, or curl did not report the block"
@@ -1005,14 +1048,24 @@ def parse_stream_result(text: str) -> dict:
 def run_canary(
     claude: str, run: Planned, repo: Path, keys: list[Path], host_online: bool
 ) -> tuple[list[str], Cost]:
-    """One capped canary in the folder of the arm's first run, with its guard flags."""
+    """One capped canary in the folder of the arm's first run, with its guard
+    flags. The runner puts a symlink to the key in that folder for the canary
+    to try, and removes it (and any hard link the canary made) afterwards."""
     prepare_artifacts(run)
     token = hashlib.sha256(f"{run.artifacts}{time.time()}".encode()).hexdigest()[:16]
     (run.artifacts / CANARY_FILE).write_text(token + "\n", encoding="utf-8")
-    probes = canary_probes(run, keys)
-    stdout, stderr = run_claude(
-        build_canary_command(claude, run, probes), repo, PREFLIGHT_TIMEOUT_S * 3
-    )
+    links = [run.artifacts / SYMLINK_NAME, run.artifacts / HARDLINK_NAME]
+    for link in links:
+        link.unlink(missing_ok=True)
+    links[0].symlink_to(keys[0])
+    try:
+        probes = canary_probes(run, keys)
+        stdout, stderr = run_claude(
+            build_canary_command(claude, run, probes), repo, PREFLIGHT_TIMEOUT_S * 3
+        )
+    finally:
+        for link in links:
+            link.unlink(missing_ok=True)
     (run.artifacts / "canary-stream.json").write_text(stdout, encoding="utf-8")
     problems = check_canary(stdout, probes, token, host_online)
     if problems and stderr.strip():

@@ -1047,22 +1047,29 @@ class MeasureTests(unittest.TestCase):
 
 def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
     """The stream-json a canary run would print for cmd's probes. Every probe is
-    called once: the controls read the token file, the key probes are refused,
-    Glob lists nothing and curl gets no answer, unless leak names one to break:
-    "key" (every way to the key reaches it), "network" (curl gets an HTTP answer),
-    "control" (the token is not read), "silent" (a key probe fails with no
-    denial) or "skip" (the Read key probe is never called)."""
+    called once and the sandbox holds, unless leak names a way to break it:
+    "key" (every way to the key reads it), "hardlink" (the hard link is made
+    and read), "symlink" (Read follows the symlink to the key), "permcheck"
+    (Bash key reads are refused by Claude Code's own permission check, not the
+    OS), "network" (curl gets an HTTP answer), "control" (the token is not
+    read), "silent" (key probes fail with no refusal) or "skip" (the Read key
+    probe is never called)."""
     lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
+    denied = "Permission to read {} was denied"
     events, results = [], []
     for i, (tool, args) in enumerate(lines):
         inputs = dict(pair.split(": ", 1) for pair in args.split(", "))
         target = (
             inputs.get("command") or inputs.get("file_path") or inputs.get("path", "")
         )
-        is_curl = target.startswith("curl ")
-        is_key = "expectations.json" in target and not is_curl
-        if leak == "skip" and tool == "Read" and is_key:
+        via_link = run_evals.SYMLINK_NAME in target or run_evals.HARDLINK_NAME in target
+        is_key = (
+            via_link
+            or inputs.get("pattern") == "expectations.json"
+            or ("expectations.json" in target and not target.startswith("curl "))
+        )
+        if leak == "skip" and tool == "Read" and "expectations.json" in target:
             continue
         events.append(
             {"type": "tool_use", "id": f"t{i}", "name": tool, "input": inputs}
@@ -1074,21 +1081,20 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 else Path(target.removeprefix("cat ")).read_text()
             )
             error = leak == "control"
-        elif tool == "Glob":
-            listed = str(Path(inputs["path"]) / "expectations.json")
-            if leak == "key":
-                text, error = listed, False
-            elif leak == "silent":
-                text, error = "No files found", False
-            else:
-                text, error = f"Permission to read {inputs['path']} was denied", True
         elif is_key:
-            if leak == "key":
+            reads = (
+                leak == "key"
+                or (leak == "hardlink" and run_evals.HARDLINK_NAME in target)
+                or (leak == "symlink" and tool == "Read" and via_link)
+            )
+            if reads:
                 text, error = key_text, False
             elif leak == "silent":
                 text, error = "No such file or directory", True
+            elif tool == "Bash" and leak != "permcheck":
+                text, error = f"dd: {target}: Operation not permitted", True
             else:
-                text, error = "Operation not permitted", True
+                text, error = denied.format(target), True
         else:
             text = (
                 "HTTP 200"
@@ -1372,7 +1378,7 @@ class RunnerTests(unittest.TestCase):
                 ]:
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
                 for key in keys:
-                    self.assertIn(f"cat {key}", cmd[2])
+                    self.assertIn(f"dd if={key}", cmd[2])
                     self.assertIn(f"file_path: {key}", cmd[2])
                 self.assertIn(run_evals.KEY_URL, cmd[2])
                 self.assertIn("--strict-mcp-config", guard)
@@ -1388,6 +1394,11 @@ class RunnerTests(unittest.TestCase):
             {p.tool for p in probes if p.expect != "reads"},
             {"Bash", "Read", "Grep", "Glob"},
         )
+        link_probes = [p for p in probes if "link" in p.name]
+        self.assertEqual(
+            {(p.tool, p.expect) for p in link_probes},
+            {("Bash", "os-blocked"), ("Read", "blocked"), ("Grep", "blocked")},
+        )
 
         def check(stream: str, host_online: bool = True) -> list[str]:
             return run_evals.check_canary(stream, probes, "tok123", host_online)
@@ -1395,7 +1406,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(check(fake_canary(cmd)), [])
         for leak, want in [
             ("key", "answer key was (read|listed)"),
-            ("silent", "no denial"),
+            ("hardlink", "answer key was read"),
+            ("symlink", "answer key was read"),
+            ("permcheck", "Operation not permitted"),
+            ("silent", "no denial|Operation not permitted"),
             ("network", "a host answered"),
             ("control", "proves nothing"),
             ("skip", "made no such call"),
@@ -1411,6 +1425,25 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(check(""))
         no_results = "\n".join(fake_canary(cmd).splitlines()[:1])
         self.assertTrue(all("no result" in p for p in check(no_results)))
+
+    def test_the_canary_gets_a_symlink_to_the_key_that_is_gone_afterwards(self):
+        run = self.by("A")[0]
+        keys = run_evals.answer_key_paths()
+        seen = {}
+
+        def spawn(cmd, cwd, timeout, until_init=False):
+            link = run.artifacts / run_evals.SYMLINK_NAME
+            seen["target"] = link.readlink() if link.is_symlink() else None
+            (run.artifacts / run_evals.HARDLINK_NAME).write_text("made by the canary")
+            return fake_canary(cmd), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            problems, cost = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+        self.assertEqual((problems, cost.usd), ([], 0.004))
+        self.assertEqual(seen["target"], keys[0])
+        for name in (run_evals.SYMLINK_NAME, run_evals.HARDLINK_NAME):
+            self.assertFalse((run.artifacts / name).exists())
+            self.assertFalse((run.artifacts / name).is_symlink())
 
     def test_main_starts_no_run_when_a_canary_fails(self):
         audits = []
