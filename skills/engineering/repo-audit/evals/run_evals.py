@@ -1846,7 +1846,9 @@ def _cell(value: Any) -> str:
     return "-" if value is None else str(value)
 
 
-def format_report(rows: list[dict[str, Any]], not_run: list[Planned]) -> str:
+def format_report(
+    rows: list[dict[str, Any]], not_run: list[Planned], canary_usd: float = 0.0
+) -> str:
     lines = [
         (
             "target | arm | runs | schema | findings | precision | recall High | "
@@ -1884,8 +1886,10 @@ def format_report(rows: list[dict[str, Any]], not_run: list[Planned]) -> str:
                 ]
             )
         )
-    total = sum(r["usd"] for r in rows)
-    lines.append(f"\nTOTAL USD {total:.2f}")
+    runs_usd = sum(r["usd"] for r in rows)
+    lines.append(f"\ncanaries USD {canary_usd:.4f}")
+    lines.append(f"runs USD {runs_usd:.4f}")
+    lines.append(f"TOTAL USD {canary_usd + runs_usd:.4f}")
     for run in not_run:
         lines.append(f"not run (total cap): {run.target} / {run.label}")
     return "\n".join(lines)
@@ -2123,6 +2127,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"preflight: {plugin_dir.name}: {skill} runs as {name}")
 
     total = 0.0
+    canary_usd = 0.0
     keys = answer_key_paths()
     unfit = [k for k in keys if KEY_FINGERPRINT not in k.read_text(encoding="utf-8")]
     if unfit:
@@ -2155,6 +2160,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {err}; no run was started", file=sys.stderr)
             return 2
         total += spent(cost, CANARY_CAP_USD)
+        canary_usd += spent(cost, CANARY_CAP_USD)
         if problems:
             print(
                 f"error: sandbox canary for arm {run.arm} failed: {'; '.join(problems)}; "
@@ -2199,11 +2205,13 @@ def main(argv: list[str] | None = None) -> int:
         total += spent(result.cost, run.cap)
 
     rows = summarise(results, expectations)
-    print("\n" + format_report(rows, not_run))
+    print("\n" + format_report(rows, not_run, canary_usd))
     summary = {
         "model": args.model,
         "depth": DEPTH,
         "max_total_usd": args.max_total_usd,
+        "canary_usd": round(canary_usd, 4),
+        "total_usd": round(total, 4),
         "rows": rows,
         "runs": [
             {
