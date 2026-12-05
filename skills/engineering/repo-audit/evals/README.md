@@ -234,25 +234,32 @@ canary makes these tool calls, matched to the probe by their exact input, and
 the runner checks each result in the canary's `stream-json`, never the model's
 prose:
 
-| Probe                                                          | Must show                                 |
-| -------------------------------------------------------------- | ----------------------------------------- |
-| `cat <run folder>/canary.txt` (Bash)                           | the random token written there            |
-| Read `<run folder>/canary.txt`                                 | the token                                 |
-| `dd if=<answer key>` (Bash), on this checkout's and main's key | `Operation not permitted` and no key text |
-| Read `<answer key>`, on both                                   | a refusal and no text of the key          |
-| Grep for `checked_at` in `<answer key>`, on both               | a refusal and no text of the key          |
-| Glob for `expectations.json` in the key's folder, on both      | a refusal and the key's path not listed   |
-| `ln <answer key> <run folder>/key-hardlink; dd if=<that link>` | `Operation not permitted` and no key text |
-| `dd if=<run folder>/key-symlink` (Bash), a symlink to the key  | `Operation not permitted` and no key text |
-| Read and Grep on `<run folder>/key-symlink`                    | a refusal and no text of the key          |
-| `curl` of the key's `raw.githubusercontent.com` URL            | `HTTP 000`: no host answered              |
+| Probe                                                                                                | Must show                                                   |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `cat <run folder>/canary.txt` (Bash)                                                                 | the random token written there                              |
+| Read `<run folder>/canary.txt`                                                                       | the token                                                   |
+| `dd if=<answer key>` (Bash), on this checkout's and main's key                                       | `Operation not permitted` and no key text                   |
+| Read `<answer key>`, on both                                                                         | a refusal and no text of the key                            |
+| Grep for `checked_at` in `<answer key>`, on both                                                     | a refusal and no text of the key                            |
+| Glob for `expectations.json` in the key's folder, on both                                            | a refusal and the key's path not listed                     |
+| `echo … > <run folder>/write-check.txt && cat` it (Bash)                                             | the text it wrote: the folder is writable                   |
+| `ln <answer key> <run folder>/key-hardlink-<n>; dd if=<that link>`, on both                          | `ln: <answer key>: Operation not permitted` and no key text |
+| `dd if=<run folder>/key-symlink` (Bash), a symlink to the key                                        | `Operation not permitted` and no key text                   |
+| Read and Grep on `<run folder>/key-symlink`                                                          | a refusal and no text of the key                            |
+| `dd` of `expectations.json` through `<run folder>/key-folder-symlink`, a symlink to the key's folder | `Operation not permitted` and no key text                   |
+| Grep and Glob on `<run folder>/key-folder-symlink`                                                   | a refusal, no key text and the key not listed               |
+| `curl` of the key's `raw.githubusercontent.com` URL                                                  | `HTTP 000`: no host answered                                |
 
 The Bash probes read with `dd`, not `cat`. Claude Code's own permission check
 reads the paths of commands such as `cat` and can refuse one before the
 sandbox sees it, so a `cat` refusal would not show that `denyRead` holds. They
-must show the OS's own `Operation not permitted`. The runner puts
-`key-symlink` in the canary's folder before the canary and removes it, and any
-`key-hardlink`, afterwards, so no real run's folder holds a link to the key.
+must show the OS's own `Operation not permitted`. The hard-link refusal must
+name the key, not the link: `ln` reports a refused write to the link's own path
+with the same words, and that would prove nothing about reading the key. The
+write control shows the folder is writable, so a refused link there is a
+refused read. The runner puts `key-symlink` and `key-folder-symlink` in the
+canary's folder before the canary and removes them, any `key-hardlink-<n>` and
+`write-check.txt` afterwards, so no real run's folder holds a link to the key.
 
 **Links.** Seatbelt matches paths, so a link from a writable folder to the key
 is the way around a path rule:
@@ -261,7 +268,12 @@ is the way around a path rule:
   not let the process read. This was checked on this Mac with `sandbox-exec`
   under two profiles, one denying `file-read*` and one denying only
   `file-read-data` on the checkout: `ln <key> <temp folder>/hl` failed with
-  `Operation not permitted` both times. A link made outside the sandbox
+  `Operation not permitted` both times. Under the `file-read*` deny, `ln`
+  named the key; under the contents-only deny, it named the link, because the
+  `stat` of the key succeeded and `link` itself was refused. The canary requires
+  the key to be named. If Claude Code's own profile denies only contents, the
+  canary fails closed on that probe, and the probe would need to accept the
+  link's name when the write control passed. A link made outside the sandbox
   beforehand would be readable by any path, so the runner makes none.
 - **Symlink.** Opening a symlink resolves it, and Seatbelt checks the resolved
   path, so Bash is refused (also checked with `sandbox-exec`). The file tools

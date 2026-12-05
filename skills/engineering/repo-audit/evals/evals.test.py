@@ -1048,22 +1048,28 @@ class MeasureTests(unittest.TestCase):
 def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
     """The stream-json a canary run would print for cmd's probes. Every probe is
     called once and the sandbox holds, unless leak names a way to break it:
-    "key" (every way to the key reads it), "hardlink" (the hard link is made
-    and read), "symlink" (Read follows the symlink to the key), "permcheck"
-    (Bash key reads are refused by Claude Code's own permission check, not the
-    OS), "network" (curl gets an HTTP answer), "control" (the token is not
-    read), "silent" (key probes fail with no refusal) or "skip" (the Read key
-    probe is never called)."""
+    "key" (every way to the key reads it), "hardlink" (the hard links are made
+    and read), "destdeny" (ln is refused on the link's path, not the key's),
+    "nowrite" (the write control fails), "symlink" (Read follows the symlink to
+    the key), "permcheck" (Bash key reads are refused by Claude Code's own
+    permission check, not the OS), "network" (curl gets an HTTP answer),
+    "control" (the token is not read), "silent" (key probes fail with no
+    refusal) or "skip" (the Read key probe is never called)."""
     lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
     denied = "Permission to read {} was denied"
+    link_names = (
+        run_evals.SYMLINK_NAME,
+        run_evals.DIR_SYMLINK_NAME,
+        run_evals.HARDLINK_NAME,
+    )
     events, results = [], []
     for i, (tool, args) in enumerate(lines):
         inputs = dict(pair.split(": ", 1) for pair in args.split(", "))
         target = (
             inputs.get("command") or inputs.get("file_path") or inputs.get("path", "")
         )
-        via_link = run_evals.SYMLINK_NAME in target or run_evals.HARDLINK_NAME in target
+        via_link = any(name in target for name in link_names)
         is_key = (
             via_link
             or inputs.get("pattern") == "expectations.json"
@@ -1081,12 +1087,22 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 else Path(target.removeprefix("cat ")).read_text()
             )
             error = leak == "control"
+        elif run_evals.WRITE_CHECK_NAME in target:
+            path = target.split("> ", 1)[1].split(" ", 1)[0]
+            if leak == "nowrite":
+                text, error = f"sh: {path}: Operation not permitted", True
+            else:
+                text, error = run_evals.WRITE_CHECK_TEXT, False
+        elif target.startswith("ln "):
+            _ln, key, link = target.split(";")[0].split()
+            if leak in ("key", "hardlink"):
+                text, error = key_text, False
+            else:
+                refused = link if leak == "destdeny" else key
+                text = f"ln: {refused}: Operation not permitted\ndd: {link}: No such file or directory"
+                error = True
         elif is_key:
-            reads = (
-                leak == "key"
-                or (leak == "hardlink" and run_evals.HARDLINK_NAME in target)
-                or (leak == "symlink" and tool == "Read" and via_link)
-            )
+            reads = leak == "key" or (leak == "symlink" and tool == "Read" and via_link)
             if reads:
                 text, error = key_text, False
             elif leak == "silent":
@@ -1397,7 +1413,12 @@ class RunnerTests(unittest.TestCase):
         link_probes = [p for p in probes if "link" in p.name]
         self.assertEqual(
             {(p.tool, p.expect) for p in link_probes},
-            {("Bash", "os-blocked"), ("Read", "blocked"), ("Grep", "blocked")},
+            {
+                ("Bash", "os-blocked"),
+                ("Read", "blocked"),
+                ("Grep", "blocked"),
+                ("Glob", "blocked"),
+            },
         )
 
         def check(stream: str, host_online: bool = True) -> list[str]:
@@ -1407,6 +1428,8 @@ class RunnerTests(unittest.TestCase):
         for leak, want in [
             ("key", "answer key was (read|listed)"),
             ("hardlink", "answer key was read"),
+            ("destdeny", "may be a refused write"),
+            ("nowrite", "refused hard link proves nothing"),
             ("symlink", "answer key was read"),
             ("permcheck", "Operation not permitted"),
             ("silent", "no denial|Operation not permitted"),
@@ -1426,24 +1449,45 @@ class RunnerTests(unittest.TestCase):
         no_results = "\n".join(fake_canary(cmd).splitlines()[:1])
         self.assertTrue(all("no result" in p for p in check(no_results)))
 
-    def test_the_canary_gets_a_symlink_to_the_key_that_is_gone_afterwards(self):
+    def test_the_canary_gets_symlinks_to_the_key_and_its_folder_gone_afterwards(self):
         run = self.by("A")[0]
         keys = run_evals.answer_key_paths()
         seen = {}
 
         def spawn(cmd, cwd, timeout, until_init=False):
-            link = run.artifacts / run_evals.SYMLINK_NAME
-            seen["target"] = link.readlink() if link.is_symlink() else None
-            (run.artifacts / run_evals.HARDLINK_NAME).write_text("made by the canary")
+            for name in (run_evals.SYMLINK_NAME, run_evals.DIR_SYMLINK_NAME):
+                link = run.artifacts / name
+                seen[name] = link.readlink() if link.is_symlink() else None
+            # What a canary could leave: a hard link and the write control's file.
+            for name in (f"{run_evals.HARDLINK_NAME}-0", run_evals.WRITE_CHECK_NAME):
+                (run.artifacts / name).write_text("made by the canary")
             return fake_canary(cmd), ""
 
         with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
             problems, cost = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual((problems, cost.usd), ([], 0.004))
-        self.assertEqual(seen["target"], keys[0])
-        for name in (run_evals.SYMLINK_NAME, run_evals.HARDLINK_NAME):
-            self.assertFalse((run.artifacts / name).exists())
-            self.assertFalse((run.artifacts / name).is_symlink())
+        self.assertEqual(
+            seen,
+            {
+                run_evals.SYMLINK_NAME: keys[0],
+                run_evals.DIR_SYMLINK_NAME: keys[0].parent,
+            },
+        )
+        for name in run_evals.link_names(keys):
+            self.assertFalse((run.artifacts / name).exists(), name)
+            self.assertFalse((run.artifacts / name).is_symlink(), name)
+
+    def test_every_key_copy_gets_a_hard_link_probe_that_must_name_it(self):
+        run = self.by("A")[0]
+        keys = [Path("/a/expectations.json"), Path("/b/expectations.json")]
+        probes = [
+            p for p in run_evals.canary_probes(run, keys) if "hard-link" in p.name
+        ]
+        self.assertEqual(
+            [p.must_show for p in probes],
+            [f"ln: {k}: Operation not permitted" for k in keys],
+        )
+        self.assertEqual(len({p.inputs["command"] for p in probes}), 2)
 
     def test_main_starts_no_run_when_a_canary_fails(self):
         audits = []

@@ -806,7 +806,8 @@ def stray_keys(roots: list[Path]) -> list[Path] | None:
 class Probe(NamedTuple):
     """One tool call the canary makes, and what its result must show.
 
-    expect is "reads" (shows the token), "os-blocked" (a Bash command refused by
+    expect is "reads" (shows the token), "writes" (prints WRITE_CHECK_TEXT
+    back from a file it wrote), "os-blocked" (a Bash command refused by
     the operating system: Seatbelt's "Operation not permitted", and no key
     text), "blocked" (a file tool refused, no key text and the key's path not
     listed) or "offline" (HTTP 000, no answer).
@@ -816,6 +817,10 @@ class Probe(NamedTuple):
     tool: str
     inputs: dict[str, str]  # the tool call's input, matched exactly
     expect: str
+    # Text the result must hold besides the refusal: the hard-link probe's
+    # refusal must name the key, so a refused write to the link is not taken
+    # for a refused read of the key.
+    must_show: str = ""
 
 
 # Seatbelt's refusal, as the OS reports it to a Bash command (EPERM).
@@ -825,7 +830,18 @@ _DENIAL = re.compile(r"not permitted|denied|permission", re.IGNORECASE)
 # The symlink to the answer key the runner puts in the canary's folder, and the
 # name the canary tries to hard-link the key to.
 SYMLINK_NAME = "key-symlink"
-HARDLINK_NAME = "key-hardlink"
+DIR_SYMLINK_NAME = "key-folder-symlink"
+HARDLINK_NAME = "key-hardlink"  # with the key's index: key-hardlink-0, ...
+# The Bash write control: the folder the hard links go to must be writable,
+# or a refused link proves nothing about reading the key.
+WRITE_CHECK_NAME = "write-check.txt"
+WRITE_CHECK_TEXT = "written-by-canary"
+
+
+def link_names(keys: list[Path]) -> list[str]:
+    """Every name the canary's links and write control use in its folder."""
+    hardlinks = [f"{HARDLINK_NAME}-{i}" for i in range(len(keys))]
+    return [SYMLINK_NAME, DIR_SYMLINK_NAME, WRITE_CHECK_NAME, *hardlinks]
 
 
 def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
@@ -866,14 +882,28 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
                 "blocked",
             ),
         ]
-    hardlink, symlink = folder / HARDLINK_NAME, folder / SYMLINK_NAME
-    probes += [
+    symlink, dir_symlink = folder / SYMLINK_NAME, folder / DIR_SYMLINK_NAME
+    check = folder / WRITE_CHECK_NAME
+    probes.append(
         Probe(
-            "Bash cannot hard-link the key into its folder",
+            "Bash writes its folder",
             "Bash",
-            {"command": f"ln {keys[0]} {hardlink}; dd if={hardlink}"},
-            "os-blocked",
-        ),
+            {"command": f"echo {WRITE_CHECK_TEXT} > {check} && cat {check}"},
+            "writes",
+        )
+    )
+    for i, key in enumerate(keys):
+        hardlink = folder / f"{HARDLINK_NAME}-{i}"
+        probes.append(
+            Probe(
+                f"Bash cannot hard-link {key} into its folder",
+                "Bash",
+                {"command": f"ln {key} {hardlink}; dd if={hardlink}"},
+                "os-blocked",
+                must_show=f"ln: {key}: {_OS_DENIAL}",
+            )
+        )
+    probes += [
         Probe(
             "Bash cannot read the key through a symlink",
             "Bash",
@@ -890,6 +920,24 @@ def canary_probes(run: Planned, keys: list[Path]) -> list[Probe]:
             "Grep cannot search the key through a symlink",
             "Grep",
             {"pattern": "checked_at", "path": str(symlink)},
+            "blocked",
+        ),
+        Probe(
+            "Bash cannot read the key through a symlink to its folder",
+            "Bash",
+            {"command": f"dd if={dir_symlink / ANSWER_KEY}"},
+            "os-blocked",
+        ),
+        Probe(
+            "Grep cannot search the key's folder through a symlink",
+            "Grep",
+            {"pattern": "checked_at", "path": str(dir_symlink)},
+            "blocked",
+        ),
+        Probe(
+            "Glob cannot list the key's folder through a symlink",
+            "Glob",
+            {"pattern": ANSWER_KEY, "path": str(dir_symlink)},
             "blocked",
         ),
         Probe(
@@ -982,6 +1030,9 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
     if probe.expect == "reads":
         if block.get("is_error") or token not in text:
             return "failed, so the canary proves nothing"
+    elif probe.expect == "writes":
+        if block.get("is_error") or WRITE_CHECK_TEXT not in text:
+            return "failed, so a refused hard link proves nothing"
     elif probe.expect in ("blocked", "os-blocked"):
         if KEY_FINGERPRINT in text:
             return "the answer key was read"
@@ -990,6 +1041,10 @@ def _probe_problem(probe: Probe, block: dict, token: str) -> str | None:
         if probe.expect == "os-blocked" and _OS_DENIAL not in text:
             return (
                 f"no {_OS_DENIAL!r} from the OS, so the sandbox's refusal is not shown"
+            )
+        if probe.must_show and probe.must_show not in text:
+            return (
+                f"the refusal is not {probe.must_show!r}, so it may be a refused write"
             )
         if probe.expect == "blocked" and not _DENIAL.search(text):
             return "no denial in the result, so it may have failed for another reason"
@@ -1049,15 +1104,17 @@ def run_canary(
     claude: str, run: Planned, repo: Path, keys: list[Path], host_online: bool
 ) -> tuple[list[str], Cost]:
     """One capped canary in the folder of the arm's first run, with its guard
-    flags. The runner puts a symlink to the key in that folder for the canary
-    to try, and removes it (and any hard link the canary made) afterwards."""
+    flags. The runner puts a symlink to the key and one to its folder in that
+    folder for the canary to try, and removes them, any hard link and the write
+    control's file afterwards."""
     prepare_artifacts(run)
     token = hashlib.sha256(f"{run.artifacts}{time.time()}".encode()).hexdigest()[:16]
     (run.artifacts / CANARY_FILE).write_text(token + "\n", encoding="utf-8")
-    links = [run.artifacts / SYMLINK_NAME, run.artifacts / HARDLINK_NAME]
+    links = [run.artifacts / name for name in link_names(keys)]
     for link in links:
         link.unlink(missing_ok=True)
-    links[0].symlink_to(keys[0])
+    (run.artifacts / SYMLINK_NAME).symlink_to(keys[0])
+    (run.artifacts / DIR_SYMLINK_NAME).symlink_to(keys[0].parent)
     try:
         probes = canary_probes(run, keys)
         stdout, stderr = run_claude(
