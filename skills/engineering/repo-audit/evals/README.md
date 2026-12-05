@@ -208,7 +208,7 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   blocked `/tmp/claude-<uid>`, and BSD `cat` fails on it with
   `cat: stdout: Operation not permitted`, because the denied read covers the
   `stat` of its own output. Every run and canary therefore gets a fresh
-  `CLAUDE_CODE_TMPDIR` of its own (`/private/tmp/re-<random>`), checked to be
+  `CLAUDE_CODE_TMPDIR` of its own (`/private/tmp/re-<random>`, or `/tmp/re-<random>` on Linux), checked to be
   outside every protected folder and removed after the spawn. One run cannot
   read another's temp files. The base must stay short: if
   `<base>/claude-<uid>` is longer than 44 bytes, Claude Code falls back to

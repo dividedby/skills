@@ -683,7 +683,9 @@ CHILD_TMP_MAX = 44
 def child_tmp() -> Path:
     """A fresh temp base for one spawn, short enough that Claude Code uses it
     and outside every protected root. The caller removes it."""
-    tmp = Path(tempfile.mkdtemp(prefix="re-", dir="/private/tmp"))
+    # /private/tmp is macOS's real /tmp; Linux has only /tmp.
+    base = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
+    tmp = Path(tempfile.mkdtemp(prefix="re-", dir=base))
     problem = None
     if len(str(tmp)) + len(f"/claude-{os.getuid()}") > CHILD_TMP_MAX:
         problem = f"{tmp} is too long for CLAUDE_CODE_TMPDIR"
@@ -1429,7 +1431,7 @@ def print_plan(
         "answer key, on symlinks to it and its folder, and on a sentinel in the Claude "
         "temp folder; each hard link refused with ln naming the key; and curl getting "
         "no answer from the key's GitHub URL, which this machine itself reaches. Each "
-        "canary and run gets its own short CLAUDE_CODE_TMPDIR under /private/tmp."
+        "canary and run gets its own short CLAUDE_CODE_TMPDIR under /private/tmp (/tmp on Linux)."
     )
     keys = answer_key_paths()
     for run in canaries:
