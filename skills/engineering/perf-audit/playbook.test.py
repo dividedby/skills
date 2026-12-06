@@ -3862,5 +3862,70 @@ class PlaybookTests(unittest.TestCase):
         self.assertRegex(head, r"(?m)^description:")
 
 
+# ------------------------------------------------------------ verdict gate (#851)
+
+VERDICT_GATE = load_module("perf_verdict_gate", HERE / "shared" / "status.py")
+GATE_AREAS = ("performance",)
+
+
+def verdict_doc(area: str, card: dict, coverage_reason: str | None = None) -> dict:
+    """A findings v2 document with one area row and its coverage row."""
+    row = {
+        "area": area,
+        "applies": True,
+        "verdict": "ready",
+        "not_assessed_reason": None,
+        "top_finding": None,
+        **card,
+    }
+    cov = {
+        "area": area,
+        "read": True,
+        "ran": False,
+        "measured": False,
+        "browsed": False,
+        "not_assessed_reason": coverage_reason,
+        "skipped_methods": [],
+    }
+    return {"scorecard": {"areas": [row], "packages": []}, "coverage": [cov]}
+
+
+class VerdictGateTests(unittest.TestCase):
+    """An area never claims readiness its own coverage does not support."""
+
+    def test_gate_refuses_ready_with_a_gap_or_when_the_area_does_not_apply(self):
+        cases = (
+            ({"not_assessed_reason": "Needs X"}, None),
+            ({}, "Needs X"),
+            ({"applies": False}, None),
+        )
+        for area in GATE_AREAS:
+            for verdict in ("ready", "ready_with_fixes"):
+                for card, coverage in cases:
+                    with self.subTest(
+                        area=area, verdict=verdict, card=card, cov=coverage
+                    ):
+                        doc = verdict_doc(area, {"verdict": verdict, **card}, coverage)
+                        self.assertEqual(len(VERDICT_GATE.verdict_problems(doc)), 1)
+
+    def test_playbook_runs_the_gate_before_writing(self):
+        playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
+        self.assertIn('shared/status.py" check-verdicts', playbook)
+
+    def test_area_verdict_passes_the_gate(self):
+        import itertools
+
+        grid = itertools.product(
+            ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1)
+        )
+        for args in grid:
+            verdict, why = checks.area_verdict(*args)
+            with self.subTest(args=args, verdict=verdict):
+                doc = verdict_doc(
+                    "performance", {"verdict": verdict, "not_assessed_reason": why}, why
+                )
+                self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+
+
 if __name__ == "__main__":
     unittest.main()
