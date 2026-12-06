@@ -18,9 +18,9 @@ Defers:
 - [`playbook.md`](./playbook.md): what to check and how to judge it. The playbook is
   the same standalone and under an orchestrator.
 - [`checks.py`](./checks.py): the deterministic checks (CI wiring, lockfiles,
-  duplicate files,
-  workflow parsing, gate rows, the fleet section's status logic). Python
-  standard library only; the model runs it and does not reimplement it.
+  duplicate files, workflow parsing, gate rows, the fleet section's status
+  logic). Python standard library only; the model runs it and does not
+  reimplement it.
 - `shared/` (this folder): the findings schema, the check status and run state
   validators, the workflow YAML-subset parser and the fleet-standards row
   procedure, resolved through `${CLAUDE_SKILL_DIR}/shared`.

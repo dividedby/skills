@@ -6,13 +6,13 @@ a file or changes the repo. The model-judged checks (onboarding, docs-command-
 drift, agent-instructions) are not here; they are prose in playbook.md.
 
 Checks: ci-tests-wired, ci-gate-wiring, workflow-parse, lockfile,
-duplicate-file, gate-rows and fleet-standards. Each yields a CheckResult with a status from the audit status
-vocabulary (shared/status.py, the bundled shared/audit/status.py, loaded once by
-`load_helper`). A check that could not run is `error`, never
-`pass`. Workflow YAML is read only through shared/audit/yaml_subset.py, resolved
-at runtime from ${CLAUDE_SKILL_DIR}/shared (this folder's `shared/` when the
-variable is unset); a file outside the parser's subset is "not parsed" and the
-model reads it (`model_reads`).
+duplicate-file, gate-rows and fleet-standards. Each yields a CheckResult with a
+status from the audit status vocabulary (shared/status.py, the bundled
+shared/audit/status.py, loaded once by `load_helper`). A check that could not
+run is `error`, never `pass`. Workflow YAML is read only through
+shared/audit/yaml_subset.py, resolved at runtime from ${CLAUDE_SKILL_DIR}/shared
+(this folder's `shared/` when the variable is unset); a file outside the
+parser's subset is "not parsed" and the model reads it (`model_reads`).
 
 Run: python3 checks.py <repo> [--gate-table FILE] [--fleet FILE] [--exempt IDS]
      [--gate-job NAME]
@@ -781,15 +781,16 @@ def _gitattribute_patterns(repo: Repo) -> list[str]:
     return out
 
 
-def _matches(pattern: str, path: str) -> bool:
+def _gitattr_matches(pattern: str, path: str) -> bool:
+    """A `.gitattributes` pattern against a path, close to git's rules: with no
+    slash it matches the file name at any depth; otherwise the whole path, `**/`
+    matching zero or more folders. (`*` crossing a slash is looser than git.)"""
+    if "/" not in pattern:
+        return fnmatch.fnmatchcase(path.rpartition("/")[2], pattern)
     pattern = pattern.lstrip("/")
-    if "/" not in pattern.rstrip("/"):
-        return any(
-            fnmatch.fnmatchcase(part, pattern.rstrip("/")) for part in path.split("/")
-        )
-    if pattern.endswith("/"):
-        pattern += "**"
-    return fnmatch.fnmatchcase(path, pattern.replace("**", "*"))
+    return fnmatch.fnmatchcase(path, pattern.replace("**", "*")) or (
+        "**/" in pattern and fnmatch.fnmatchcase(path, pattern.replace("**/", ""))
+    )
 
 
 def _excluded(path: str, marked: list[str]) -> bool:
@@ -801,7 +802,7 @@ def _excluded(path: str, marked: list[str]) -> bool:
         or bool(_GENERATED_NAMES.search(name))
         or name in _LOCKFILES
         or bool(_LICENCE.match(name))
-        or any(_matches(p, path) for p in marked)
+        or any(_gitattr_matches(p, path) for p in marked)
     )
 
 
@@ -827,10 +828,11 @@ def duplicate_file(repo: Repo) -> CheckResult:
     copies: dict[str, str] = {}
     lone: list[str] = []
     for path in candidates:
-        twins = [t for t in live_twins(path) if t in live]
-        if twins:
-            copies[path] = f"{path}: backup-style name beside {twins[0]}"
-        elif live_twins(path):
+        twins = live_twins(path)
+        present = [t for t in twins if t in live]
+        if present:
+            copies[path] = f"{path}: backup-style name beside {present[0]}"
+        elif twins:
             lone.append(path)
     groups: dict[str, list[str]] = {}
     for path in candidates:

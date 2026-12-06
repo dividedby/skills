@@ -463,6 +463,22 @@ class DuplicateFileTests(unittest.TestCase):
                 self.assertEqual(got.status, checks.PASS)
                 self.assertEqual(got.finding_keys(), [])
 
+    def test_gitattributes_patterns_follow_git_matching(self):
+        cases = {
+            ("docs/**/x.md", "docs/x.md"): True,
+            ("docs/**/x.md", "docs/a/b/x.md"): True,
+            ("/gen/*.py", "gen/a.py"): True,
+            ("*.pb.ts", "src/deep/a.pb.ts"): True,
+            ("gen", "gen/a.py"): False,
+            ("gen", "src/gen"): True,
+        }
+        for (pattern, path), want in cases.items():
+            with self.subTest(pattern=pattern, path=path):
+                files = {".gitattributes": f"{pattern} linguist-generated\n"}
+                files.update({"keep.py": BODY, path: BODY})
+                got = self.dup(files).status
+                self.assertEqual(got, checks.PASS if want else checks.FAIL)
+
     def test_an_unset_linguist_attribute_does_not_exclude(self):
         files = {
             ".gitattributes": "gen/** -linguist-generated\n",
