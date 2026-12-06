@@ -35,6 +35,10 @@
       "area": "repo-hygiene",
       "summary": "A manifest with dependencies has a committed lockfile."
     },
+    "duplicate-file": {
+      "area": "repo-hygiene",
+      "summary": "No tracked file is a copy of another: a backup-style name beside its live file, or the same content once whitespace is ignored."
+    },
     "fleet-standards": {
       "area": "repo-hygiene",
       "summary": "The fleet checklist, read fresh; needs a GitHub remote."
@@ -84,6 +88,11 @@
           "check_id": "lockfile",
           "status": "not-applicable",
           "reason": "no manifest"
+        },
+        {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "fleet-standards",
@@ -278,6 +287,11 @@
           "reason": "no manifest"
         },
         {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "fleet-standards",
           "status": "not-assessed",
           "reason": "Needs X: a remote"
@@ -466,6 +480,11 @@
         },
         {
           "check_id": "lockfile",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-file",
           "status": "pass",
           "reason": null
         },
@@ -709,6 +728,11 @@
           "reason": null
         },
         {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "fleet-standards",
           "status": "not-assessed",
           "reason": "Needs X: a remote"
@@ -917,6 +941,11 @@
           "reason": null
         },
         {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "fleet-standards",
           "status": "not-assessed",
           "reason": "Needs X: a remote"
@@ -1120,6 +1149,11 @@
           "reason": "no dependencies"
         },
         {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "fleet-standards",
           "status": "not-assessed",
           "reason": "Needs X: a remote"
@@ -1273,6 +1307,11 @@
           "check_id": "lockfile",
           "status": "not-applicable",
           "reason": "exempt: README Exemptions declares no lockfile"
+        },
+        {
+          "check_id": "duplicate-file",
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "fleet-standards",

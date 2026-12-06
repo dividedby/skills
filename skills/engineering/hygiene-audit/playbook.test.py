@@ -368,6 +368,234 @@ class LockfileTests(unittest.TestCase):
         self.assertEqual(result_for(files, "lockfile").status, checks.NOT_APPLICABLE)
 
 
+BODY = "def total(rows):\n    return sum(rows)\n\n\ndef mean(rows):\n    return total(rows) / len(rows)\n"
+
+
+class DuplicateFileTests(unittest.TestCase):
+    """#858: identical or near-identical tracked files, and backup-style names
+    beside a live file. One finding per copy, keyed by the copy, the detail
+    naming both paths."""
+
+    def dup(self, files: dict[str, str]) -> checks.CheckResult:
+        return result_for(files, "duplicate-file")
+
+    def assert_copy(self, files: dict[str, str], copy: str, live: str) -> None:
+        got = self.dup(files)
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertEqual(got.finding_keys(), [f"hygiene:duplicate-file:{copy}"])
+        self.assertIn(copy, got.detail or "")
+        self.assertIn(live, got.detail or "")
+
+    def test_an_identical_copy_fails_on_the_later_path_naming_both(self):
+        self.assert_copy(
+            {"a/util.py": BODY, "b/util.py": BODY}, "b/util.py", "a/util.py"
+        )
+
+    def test_a_near_identical_copy_fails(self):
+        # Line endings, trailing whitespace and blank lines do not make a copy new.
+        near = BODY.replace("\n", "  \r\n").replace("\r\n\r\n", "\r\n")
+        self.assert_copy({"lib.py": BODY, "old/lib.py": near}, "old/lib.py", "lib.py")
+
+    def test_three_copies_are_two_findings(self):
+        got = self.dup({"a.py": BODY, "b.py": BODY, "c.py": BODY})
+        self.assertEqual(
+            got.finding_keys(),
+            ["hygiene:duplicate-file:b.py", "hygiene:duplicate-file:c.py"],
+        )
+
+    def test_a_backup_name_beside_its_live_file_fails_whatever_its_content(self):
+        cases = {
+            "tool.orig.py": "tool.py",
+            "src/main.c.orig": "src/main.c",
+            "rtl/alu_old.v": "rtl/alu.v",
+            "lib-old.js": "lib.js",
+            "conf.yml.bak": "conf.yml",
+            "conf.bak.yml": "conf.yml",
+            "notes copy.md": "notes.md",
+            "notes copy 2.md": "notes.md",
+            "Makefile~": "Makefile",
+            ".env.example.old": ".env.example",
+        }
+        for copy, live in cases.items():
+            with self.subTest(copy):
+                files = {live: BODY, copy: "something else entirely\n"}
+                self.assert_copy(files, copy, live)
+
+    def test_a_backup_identical_to_its_live_file_is_one_finding(self):
+        self.assert_copy(
+            {"tool.py": BODY, "tool.orig.py": BODY}, "tool.orig.py", "tool.py"
+        )
+
+    def test_a_lone_backup_name_is_not_a_duplicate(self):
+        # Decided (#858): with no live twin nothing is duplicated, and the file
+        # may hold the only copy of its content. It passes and is named in the
+        # detail, so the model can still judge it.
+        got = self.dup({"tool.orig.py": BODY, "other.py": "x = 1\n"})
+        self.assertEqual(got.status, checks.PASS)
+        self.assertEqual(got.finding_keys(), [])
+        self.assertIn("tool.orig.py", got.detail or "")
+        self.assertIn("no live twin", got.detail or "")
+
+    def test_generated_and_vendored_duplicates_are_excluded(self):
+        cases = {
+            "vendored": {"a.py": BODY, "vendor/a.py": BODY},
+            "node_modules backup": {
+                "node_modules/x/i.js": BODY,
+                "node_modules/x/i.js.orig": BODY,
+            },
+            "third_party": {"a.py": BODY, "third_party/lib/a.py": BODY},
+            "build output": {"src/app.js": BODY, "dist/app.js": BODY},
+            "minified": {"a.min.js": BODY, "b.min.js": BODY},
+            "linguist-generated": {
+                ".gitattributes": "gen/** linguist-generated=true\n",
+                "a.py": BODY,
+                "gen/a.py": BODY,
+            },
+            "linguist-vendored": {
+                ".gitattributes": "*.vendored.py linguist-vendored\n",
+                "a.py": BODY,
+                "b.vendored.py": BODY,
+            },
+        }
+        for name, files in cases.items():
+            with self.subTest(name):
+                got = self.dup(files)
+                self.assertEqual(got.status, checks.PASS)
+                self.assertEqual(got.finding_keys(), [])
+
+    def test_gitattributes_patterns_follow_git_matching(self):
+        cases = {
+            ("docs/**/x.md", "docs/x.md"): True,
+            ("docs/**/x.md", "docs/a/b/x.md"): True,
+            ("/gen/*.py", "gen/a.py"): True,
+            ("*.pb.ts", "src/deep/a.pb.ts"): True,
+            ("gen", "gen/a.py"): False,
+            ("gen", "src/gen"): True,
+        }
+        for (pattern, path), want in cases.items():
+            with self.subTest(pattern=pattern, path=path):
+                files = {".gitattributes": f"{pattern} linguist-generated\n"}
+                files.update({"keep.py": BODY, path: BODY})
+                got = self.dup(files).status
+                self.assertEqual(got, checks.PASS if want else checks.FAIL)
+
+    def test_an_unset_linguist_attribute_does_not_exclude(self):
+        files = {
+            ".gitattributes": "gen/** -linguist-generated\n",
+            "a.py": BODY,
+            "gen/a.py": BODY,
+        }
+        self.assertEqual(self.dup(files).status, checks.FAIL)
+
+    def test_small_files_licences_and_lockfiles_are_not_duplicates(self):
+        cases = {
+            "empty": {"a/__init__.py": "", "b/__init__.py": ""},
+            "two lines": {"a/.nvmrc": "20\n\n", "b/.nvmrc": "20\n\n"},
+            "licences": {"LICENSE": BODY, "packages/x/LICENSE": BODY},
+            "lockfiles": {"a/pnpm-lock.yaml": BODY, "b/pnpm-lock.yaml": BODY},
+        }
+        for name, files in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.dup(files).status, checks.PASS)
+
+    def test_different_files_pass(self):
+        files = {"a.py": BODY, "b.py": BODY.replace("total", "count")}
+        self.assertEqual(self.dup(files).status, checks.PASS)
+
+    def test_no_tracked_files_is_not_applicable(self):
+        self.assertEqual(self.dup({}).status, checks.NOT_APPLICABLE)
+
+    def test_a_binary_file_is_skipped_by_content(self):
+        files = {"a.png": "", "b.png": ""}
+
+        def reader(p: str) -> str:
+            raise UnicodeDecodeError("utf-8", b"\x89", 0, 1, "invalid start byte")
+
+        got = by_id(checks.run(checks.Repo(files, reader)))["duplicate-file"]
+        self.assertEqual(got.status, checks.PASS)
+
+    def test_an_unreadable_file_is_an_error_never_a_pass(self):
+        def reader(p: str) -> str:
+            raise PermissionError(p)
+
+        got = by_id(checks.run(checks.Repo(["a.py", "b.py"], reader)))["duplicate-file"]
+        self.assertEqual(got.status, checks.ERROR)
+        self.assertTrue(got.partial)
+
+    def test_a_symlink_and_a_submodule_are_not_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "a.py").write_text(BODY, encoding="utf-8")
+            (root / "b.py").symlink_to("a.py")
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+            sha = subprocess.run(
+                ["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+                input="x",
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    f"160000,{sha},sub",
+                ],
+                check=True,
+            )
+            repo = checks.Repo.from_git(root)
+            self.assertIn("b.py", repo.tracked)
+            got = by_id(checks.run(repo))["duplicate-file"]
+        self.assertEqual(got.status, checks.PASS, got.detail)
+
+
+def load_repo_audit_fixtures():
+    path = REPO_ROOT / "skills" / "engineering" / "repo-audit" / "evals" / "fixtures.py"
+    spec = importlib.util.spec_from_file_location("repo_audit_fixtures", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    cast(SourceFileLoader, spec.loader).exec_module(module)
+    return module
+
+
+class RepoAuditDuplicateFixtureTests(unittest.TestCase):
+    """#858: the planted `duplicate-file` defects hygiene-audit missed in the
+    paid comparison (claude-config#270), found deterministically."""
+
+    def test_the_planted_copies_are_found_naming_both_paths(self):
+        ra = load_repo_audit_fixtures()
+        planted = json.loads(
+            (
+                REPO_ROOT / "skills/engineering/repo-audit/evals/expectations.json"
+            ).read_text()
+        )["fixtures"]
+        with tempfile.TemporaryDirectory() as tmp:
+            names = ["single-script", "unknown-type"]
+            repos = ra.generate(Path(tmp) / "fx", only=names)
+            for name in names:
+                with self.subTest(name):
+                    live, copy = next(
+                        p["paths"]
+                        for p in planted[name]["planted"]
+                        if p["id"] == "duplicate-file"
+                    )
+                    got = by_id(checks.run(checks.Repo.from_git(repos[name])))[
+                        "duplicate-file"
+                    ]
+                    self.assertEqual(got.status, checks.FAIL)
+                    self.assertEqual(
+                        got.finding_keys(), [f"hygiene:duplicate-file:{copy}"]
+                    )
+                    self.assertIn(live, got.detail or "")
+                    self.assertIn(copy, got.detail or "")
+
+
 class FixtureResultTests(FixtureCase):
     """AC-06-3: the deterministic part matches expectations.json, standalone and
     composed, over every fixture."""

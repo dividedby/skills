@@ -8,8 +8,8 @@ depend on which.
 Two kinds of check, one catalog (ids as in `evals/expectations.json`):
 
 - **Deterministic**, run by [`checks.py`](./checks.py): `ci-tests-wired`,
-  `ci-gate-wiring`, `workflow-parse`, `lockfile`, `gate-rows`,
-  `fleet-standards`. The script reads and never runs repo code, never writes, and
+  `ci-gate-wiring`, `workflow-parse`, `lockfile`, `duplicate-file`,
+  `gate-rows`, `fleet-standards`. The script reads and never runs repo code, never writes, and
   its output is the status and the finding keys; do not overrule a status it
   gives, except where it hands a file to you (`model_reads`).
 - **Model-judged**, below as prose: `onboarding`, `docs-command-drift`,
@@ -162,6 +162,37 @@ has a committed lockfile for its ecosystem, in its folder or an ancestor (a
 workspace root). A binary crate always needs one. A gitignored lockfile names
 `.gitignore` as the evidence. No manifest or no dependencies is `not-applicable`;
 a declared exemption makes a gap `not-applicable`.
+
+### `duplicate-file`
+
+Area `repo-hygiene`, `process`, severity `low`. Deterministic, over the tracked
+files (`git ls-files`), reading their text and never running anything. A tracked
+file is a copy when either:
+
+- its name is backup-style and its live twin is tracked in the same folder:
+  `tool.orig.py` or `tool.py.orig` beside `tool.py`, `alu_old.v` or `alu-old.v`
+  beside `alu.v`, `.bak` and `.old` the same way, `notes copy.md` or
+  `notes copy 2.md` beside `notes.md`, `Makefile~` beside `Makefile`. The name
+  decides, whatever the content;
+- or its text is the same as another tracked file's once line endings, trailing
+  whitespace and blank lines are ignored.
+
+One finding per copy, keyed by the copy (`hygiene:duplicate-file:<copy>`); the
+first path in sort order is the one kept, and a backup-style name is always the
+copy. The evidence names both paths: the copy and the file it duplicates, as the
+script's `detail` gives them. Fix: delete the copy, or mark it generated.
+
+Not copies: generated and vendored paths (`dist/`, `build/`, `out/`,
+`generated/`, `vendor/`, `node_modules/`, `third_party/`, minified and source-map
+files, protobuf output, and anything `.gitattributes` marks
+`linguist-generated` or `linguist-vendored`), lockfiles, licence files,
+symlinks, submodules, binary files (only their names are checked), and text of
+fewer than three non-blank lines, such as an empty `__init__.py`.
+
+A backup-style name with no live twin is not a duplicate: nothing is duplicated,
+and it may hold the only copy of its content. The check passes, names it in
+`detail`, and it is not a finding. A file the script cannot read is
+`error`, never `pass`.
 
 ### `fleet-standards`
 
