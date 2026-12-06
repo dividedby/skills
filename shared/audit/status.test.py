@@ -189,9 +189,11 @@ class VerdictProblemTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(st.verdict_problems(_doc(card, cov)), [])
 
-    def test_not_assessed_needs_a_reason(self):
-        problems = st.verdict_problems(_doc({"verdict": "not_assessed"}))
-        self.assertEqual(len(problems), 1, problems)
+    def test_not_assessed_needs_a_reason_on_its_scorecard_row(self):
+        for cov in (None, {"not_assessed_reason": "Needs X"}):
+            with self.subTest(cov=cov):
+                doc = _doc({"verdict": "not_assessed"}, cov)
+                self.assertEqual(len(st.verdict_problems(doc)), 1)
 
     def test_package_pass_verdict_with_a_reason_is_refused(self):
         pkg = {

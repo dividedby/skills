@@ -126,7 +126,7 @@ def verdict_problems(doc: Any) -> list[str]:
     for row in _rows(card.get("areas")):
         area, verdict = str(row.get("area")), row.get("verdict")
         cov = coverage.get(area)
-        if verdict == "not_assessed" and not (_reason(row) or _reason(cov)):
+        if verdict == "not_assessed" and not _reason(row):
             problems.append(f"{area}: not_assessed with no reason")
         if verdict not in PASS_VERDICTS:
             continue

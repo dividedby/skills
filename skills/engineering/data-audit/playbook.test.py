@@ -1030,12 +1030,18 @@ class VerdictGateTests(unittest.TestCase):
     """An area never claims readiness its own coverage does not support."""
 
     def test_gate_refuses_ready_with_a_gap_or_when_the_area_does_not_apply(self):
-        cases = ({"not_assessed_reason": "Needs X"}, {"applies": False})
+        cases = (
+            ({"not_assessed_reason": "Needs X"}, None),
+            ({}, "Needs X"),
+            ({"applies": False}, None),
+        )
         for area in GATE_AREAS:
             for verdict in ("ready", "ready_with_fixes"):
-                for card in cases:
-                    with self.subTest(area=area, verdict=verdict, card=card):
-                        doc = verdict_doc(area, {"verdict": verdict, **card})
+                for card, coverage in cases:
+                    with self.subTest(
+                        area=area, verdict=verdict, card=card, cov=coverage
+                    ):
+                        doc = verdict_doc(area, {"verdict": verdict, **card}, coverage)
                         self.assertEqual(len(VERDICT_GATE.verdict_problems(doc)), 1)
 
     def test_playbook_runs_the_gate_before_writing(self):

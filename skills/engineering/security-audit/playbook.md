@@ -178,8 +178,8 @@ set, and the control list says so.
    while the area is not applicable, gives a Not-assessed reason on its scorecard
    or coverage row, or records no method. Fix the document, never the gate: an
    area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the coverage
-   row's `skipped_methods`.
+   with its reason; a gap in an area judged on its other checks goes under the
+   coverage row's `skipped_methods`.
 
 ## Threat model
 
