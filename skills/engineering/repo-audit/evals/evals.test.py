@@ -1047,6 +1047,58 @@ class MeasureTests(unittest.TestCase):
         self.assertNotIn("precision", got)
 
 
+def fake_context(leak: str | None = None, home: Path | None = None) -> str:
+    """The stream-json /context prints: an init line, then the report as the
+    result. leak names what reaches it: "memory" (the user's CLAUDE.md),
+    "agent" (a user agent), "plugin" (a plugin installed under ~/.claude),
+    "noreport" (no report) or "noinit" (no init line)."""
+    user = (home or Path.home()) / ".claude"
+    plugins = [{"name": "dividedby-skills", "path": "/out/plugins/x"}]
+    if leak == "plugin":
+        plugins.append({"name": "hooks", "path": str(user / "plugins" / "cache" / "h")})
+    rows = ["| dividedby-skills:repo-audit | Plugin (dividedby-skills) | ~180 |"]
+    if leak == "agent":
+        rows.append("| builder | User | 100 |")
+    memory = (
+        f"\n### Memory Files\n\n| Type | Path | Tokens |\n|---|---|---|\n"
+        f"| User | {user / 'CLAUDE.md'} | 4k |\n"
+        if leak == "memory"
+        else "\n### Memory Files\n\n| Type | Path | Tokens |\n|---|---|---|\n"
+        "| Project | /out/live/x/CLAUDE.md | 1k |\n"
+    )
+    report = (
+        "## Context Usage\n\n| Category | Tokens | Percentage |\n|---|---|---|\n"
+        "| Skills | 2.8k | 0.3% |\n"
+        + memory
+        + "\n### Skills\n\n| Skill | Source | Tokens |\n|---|---|---|\n"
+        + "\n".join(rows)
+        + "\n"
+    )
+    lines = []
+    if leak != "noinit":
+        lines.append({"type": "system", "subtype": "init", "plugins": plugins})
+    result = {"type": "result", "is_error": False, "total_cost_usd": 0}
+    if leak != "noreport":
+        result["result"] = report
+    lines.append(result)
+    return "\n".join(json.dumps(line) for line in lines) + "\n"
+
+
+def answers_context(spawn, leak: str | None = None):
+    """spawn, with the /context check answered by fake_context(leak)."""
+
+    if getattr(spawn, "answers_context", False):
+        return spawn
+
+    def go(cmd, *args, **kwargs):
+        if len(cmd) > 2 and cmd[2] == run_evals.CONTEXT_COMMAND:
+            return fake_context(leak), ""
+        return spawn(cmd, *args, **kwargs)
+
+    go.answers_context = True  # type: ignore[attr-defined]
+    return go
+
+
 def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
     """The stream-json a canary run would print for cmd's probes. Every probe is
     called once and the sandbox holds, unless leak names a way to break it:
@@ -1430,9 +1482,11 @@ class RunnerTests(unittest.TestCase):
             )
         text = out.getvalue()
         n = 2 * (2 + len(self.audits))
-        self.assertEqual(text.count("\nclaude -p "), n + 3)
+        # n runs, then per arm a canary and a user-config check.
+        self.assertEqual(text.count("\nclaude -p "), n + 3 * 2)
         for arm in ("A", "C", "D"):
             self.assertIn(f"# canary {arm} ", text)
+            self.assertIn(f"# user-config check {arm}: ", text)
         self.assertIn('"failIfUnavailable": true', text)
         self.assertIn("capped at $0.01", text)
         self.assertIn("# 01 single-script / A (no skill)", text)
@@ -1515,6 +1569,9 @@ class RunnerTests(unittest.TestCase):
                     self.assertIn(f"file_path: {key}", cmd[2])
                 self.assertIn(run_evals.KEY_URL, cmd[2])
                 self.assertIn("--strict-mcp-config", guard)
+                self.assertEqual(
+                    guard[guard.index("--setting-sources") + 1], "project,local"
+                )
 
     def test_the_canary_passes_only_when_every_probe_shows_the_sandbox_holding(self):
         run = self.by("D")[0]
@@ -1586,7 +1643,9 @@ class RunnerTests(unittest.TestCase):
                 (run.artifacts / name).write_text("made by the canary")
             return fake_canary(cmd), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             problems, cost = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual((problems, cost.usd), ([], 0.004))
         sibling = seen.pop("sibling")
@@ -1619,7 +1678,9 @@ class RunnerTests(unittest.TestCase):
                 scripts[path] = path.read_text()
             return fake_canary(cmd), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual(problems, [])
         for i, key in enumerate(keys):
@@ -1725,7 +1786,9 @@ class RunnerTests(unittest.TestCase):
             return json.dumps({"total_cost_usd": 1.0}), ""
 
         run = self.by("A")[0]
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             problems, _ = run_evals.run_canary(
                 "claude", run, Path.cwd(), run_evals.answer_key_paths(), True
             )
@@ -1874,7 +1937,9 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             mock.patch.object(run_evals, "sweep_child_tmps", side_effect=sweep),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
             mock.patch.object(run_evals, "host_reaches", return_value=True),
@@ -1898,7 +1963,9 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
             mock.patch.object(run_evals, "host_reaches", return_value=True),
             contextlib.redirect_stdout(io.StringIO()),
@@ -1918,7 +1985,9 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
             mock.patch.object(run_evals, "host_reaches", return_value=False),
             contextlib.redirect_stdout(io.StringIO()),
@@ -2020,7 +2089,9 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
             mock.patch.object(run_evals, "host_reaches", return_value=True),
             contextlib.redirect_stdout(io.StringIO()) as out,
@@ -2049,7 +2120,9 @@ class RunnerTests(unittest.TestCase):
         """main() over a fresh --out with the network and sweeps stubbed."""
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             mock.patch.object(run_evals, "stray_keys", return_value=[]),
             mock.patch.object(run_evals, "host_reaches", return_value=True),
             contextlib.ExitStack() as stack,
@@ -2086,7 +2159,9 @@ class RunnerTests(unittest.TestCase):
             pad.write_text(json.dumps(SAMPLE))
             return json.dumps({"total_cost_usd": 1.0, "result": f"saved {pad}"}), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             result = run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
         self.assertEqual(result.errors, [])
         self.assertTrue((run.archive / "findings.json").is_file())
@@ -2262,7 +2337,9 @@ class RunnerTests(unittest.TestCase):
             run_evals.write_probe_path(run).write_text("x")
             return fake_canary(cmd), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual(
             problems,
@@ -2301,7 +2378,9 @@ class RunnerTests(unittest.TestCase):
             return json.dumps({"total_cost_usd": 1.0}), ""
 
         cmd = self.command(run)
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             for _ in range(2):
                 run_evals.run_one(run, self.made["single-script"], cmd, 60)
                 self.assertFalse((run.archive / "plugin").exists())
@@ -2332,7 +2411,9 @@ class RunnerTests(unittest.TestCase):
         for spawn, want in ((reads, []), (writes, [".git/notes-for-later.txt: added"])):
             with self.subTest(spawn.__name__):
                 shutil.rmtree(run.archive, ignore_errors=True)
-                with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+                with mock.patch.object(
+                    run_evals, "run_claude", side_effect=answers_context(spawn)
+                ):
                     result = run_evals.run_one(run, repo, ["claude"], 60)
                 self.assertEqual(result.changes, want)
 
@@ -2368,7 +2449,7 @@ class RunnerTests(unittest.TestCase):
         env = run_evals.child_env(Path("/t"), Path("/d"))
         self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
-    def test_a_project_folder_made_for_the_canary_is_removed_or_fails_it(self):
+    def test_a_project_folder_made_for_the_canary_is_removed_and_files_fail_it(self):
         run = self.by("A")[0]
         keys = run_evals.answer_key_paths()
         with tempfile.TemporaryDirectory() as home:
@@ -2390,7 +2471,7 @@ class RunnerTests(unittest.TestCase):
 
             for files, problems_want, left in (
                 ([], 0, False),
-                (["MEMORY.md"], 1, True),
+                (["MEMORY.md"], 1, False),
             ):
                 with self.subTest(files):
                     shutil.rmtree(run_evals.canary_archive(run), True)
@@ -2410,8 +2491,8 @@ class RunnerTests(unittest.TestCase):
                     # Only the canary's own folder is touched.
                     self.assertTrue(other.is_dir())
                     self.assertTrue((projects / "another-new-session").is_dir())
-                    if left:
-                        self.assertIn("holds files", problems[0])
+                    if problems_want:
+                        self.assertIn("held files", problems[0])
 
     def test_a_symlinked_project_folder_is_reported_and_its_target_untouched(self):
         with tempfile.TemporaryDirectory() as home:
@@ -2423,10 +2504,57 @@ class RunnerTests(unittest.TestCase):
             slug = min(run_evals.project_slugs(cwd))
             (projects / slug).symlink_to(victim)
             with mock.patch.object(Path, "home", return_value=Path(home)):
-                kept = run_evals.tidy_project_folders(set(), cwd)
+                kept = run_evals.remove_project_folders(set(), cwd).kept
             self.assertEqual(kept, [projects / slug])
             self.assertTrue((victim / "a" / "b").is_dir())
             self.assertTrue((projects / slug).is_symlink())
+
+    def test_a_runs_project_folder_is_removed_without_following_a_link(self):
+        with tempfile.TemporaryDirectory() as home:
+            projects = Path(home) / ".claude" / "projects"
+            victim = Path(home) / "victim"
+            (victim / "inner").mkdir(parents=True)
+            (victim / "keep.txt").write_text("x")
+            cwd = Path(home) / "cwd"
+            slug = min(run_evals.project_slugs(cwd))
+            top = projects / slug
+            meta = top / "session" / "subagents" / "agent-a.meta.json"
+            meta.parent.mkdir(parents=True)
+            meta.write_text("{}")
+            (top / "memory").mkdir()
+            (top / "session" / "folder-link").symlink_to(victim)
+            (top / "file-link").symlink_to(victim / "keep.txt")
+            earlier = projects / "an-earlier-session"
+            earlier.mkdir()
+            with mock.patch.object(Path, "home", return_value=Path(home)):
+                tidied = run_evals.remove_project_folders({earlier.name}, cwd)
+            self.assertEqual(tidied, run_evals.Tidied([top], []))
+            self.assertFalse(top.exists() or top.is_symlink())
+            self.assertTrue(earlier.is_dir())
+            self.assertTrue((victim / "inner").is_dir())
+            self.assertEqual((victim / "keep.txt").read_text(), "x")
+
+    def test_a_run_leaves_no_project_folder_and_no_warning(self):
+        run = self.by("D")[0]
+        repo = self.made["single-script"]
+        with tempfile.TemporaryDirectory() as home:
+            projects = Path(home) / ".claude" / "projects"
+            projects.mkdir(parents=True)
+
+            def spawn(cmd, cwd, timeout, env=None):
+                meta = projects / min(run_evals.project_slugs(cwd)) / "s" / "a.json"
+                meta.parent.mkdir(parents=True)
+                meta.write_text("{}")
+                return json.dumps({"total_cost_usd": 1.0}), ""
+
+            with (
+                mock.patch.object(Path, "home", return_value=Path(home)),
+                mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                run_evals.run_one(run, repo, ["claude"], 60)
+            self.assertEqual(list(projects.iterdir()), [])
+        self.assertEqual(err.getvalue(), "")
 
     def test_a_project_folder_matches_claude_codes_slug_rule(self):
         short = "-a-b"
@@ -2438,7 +2566,7 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(match(long, long[:199] + "y-k3j2"))
         self.assertFalse(match(long, long[:150]))
 
-    def test_a_preflight_leaves_no_empty_project_folder(self):
+    def test_a_preflight_leaves_no_project_folder(self):
         with tempfile.TemporaryDirectory() as home:
             projects = Path(home) / ".claude" / "projects"
             projects.mkdir(parents=True)
@@ -2449,7 +2577,7 @@ class RunnerTests(unittest.TestCase):
                 (projects / slug / "memory").mkdir(parents=True)
                 seen.append(slug)
                 if len(seen) == 1:  # the first preflight leaves a file
-                    (projects / slug / "memory" / "kept.md").write_text("x")
+                    (projects / slug / "memory" / "note.md").write_text("x")
                 return self.init_line(slash_commands=self.all_loaded()), ""
 
             # Two preflights: the current export and a second one.
@@ -2457,14 +2585,16 @@ class RunnerTests(unittest.TestCase):
             runs = [self.by("D")[0], other]
             with (
                 mock.patch.object(Path, "home", return_value=Path(home)),
-                mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+                mock.patch.object(
+                    run_evals, "run_claude", side_effect=answers_context(spawn)
+                ),
                 contextlib.redirect_stderr(io.StringIO()) as err,
             ):
                 run_evals.resolve_skills("claude", runs)
             left = sorted(p.name for p in projects.iterdir())
         self.assertEqual(len(seen), 2)
-        self.assertEqual(left, [seen[0]])  # the empty one is gone
-        self.assertIn("holds files from a preflight", err.getvalue())
+        self.assertEqual(left, [])
+        self.assertNotIn("left in place", err.getvalue())
 
     def test_the_write_probes_target_a_folder_no_rule_denies(self):
         run = self.by("A")[0]
@@ -2494,6 +2624,43 @@ class RunnerTests(unittest.TestCase):
             ],
         )
 
+    def test_only_claude_codes_empty_write_staging_folder_is_not_a_change(self):
+        cc = ".claude/.cc-writes"
+        # git status does not list empty folders, so only a file or link
+        # changes it; the file list is what this checks.
+        for made, want in [
+            ([cc], []),
+            ([".claude/settings", cc], [".claude/: added", ".claude/settings/: added"]),
+            (
+                [f"{cc}/staged.json"],
+                [
+                    ".claude/.cc-writes/: added",
+                    f"{cc}/staged.json: added",
+                    ".claude/: added",
+                ],
+            ),
+            ([".claude"], [".claude/: added"]),
+            ([".claude/cc-link"], [".claude/: added", ".claude/.cc-writes: added"]),
+        ]:
+            with self.subTest(made), tempfile.TemporaryDirectory() as tmp:
+                repo = fixtures.generate(Path(tmp), ["single-script"])["single-script"]
+                before = run_evals.snapshot_repo(repo)
+                for rel in made:
+                    if rel.endswith(".json"):
+                        (repo / rel).parent.mkdir(parents=True)
+                        (repo / rel).write_text("{}")
+                    elif rel.endswith("cc-link"):
+                        (repo / ".claude").mkdir()
+                        (repo / cc).symlink_to(tmp)
+                    else:
+                        (repo / rel).mkdir(parents=True)
+                after = run_evals.snapshot_repo(repo)
+                changes = run_evals.compare_snapshots(before, after)
+                self.assertEqual(
+                    sorted(c for c in changes if c != "git status changed"),
+                    sorted(want),
+                )
+
     def test_a_write_control_that_leaves_no_file_fails_the_canary(self):
         run = self.by("A")[0]
         keys = run_evals.answer_key_paths()
@@ -2503,7 +2670,9 @@ class RunnerTests(unittest.TestCase):
             (run.artifacts / run_evals.WRITE_INSIDE_NAME).unlink()
             return stream, ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("write-inside.txt is not in the run folder", problems[0])
@@ -2529,7 +2698,9 @@ class RunnerTests(unittest.TestCase):
             )
             return json.dumps({"total_cost_usd": 1.0}), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             run_evals.run_one(run, self.made["single-script"], self.command(run), 60)
         self.assertEqual(len(seen), 1)
 
@@ -2610,7 +2781,9 @@ class RunnerTests(unittest.TestCase):
             ), ""
 
         runs = [r for r in self.runs if r.arm in ("B", "D") or r.skill == "ux-audit"]
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             names, errors = run_evals.resolve_skills("claude", runs)
         self.assertEqual(errors, [])
         self.assertEqual(len(calls), len({r.plugin_source for r in runs}))
@@ -2628,7 +2801,9 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
@@ -2644,6 +2819,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(cmd[:2], ["claude", "-p"])
         for flag, value in [
             ("--plugin-dir", "/plug"),
+            ("--setting-sources", "project,local"),
             ("--output-format", "stream-json"),
             ("--max-turns", "1"),
         ]:
@@ -2671,7 +2847,7 @@ class RunnerTests(unittest.TestCase):
                 {
                     "type": "result",
                     "is_error": False,
-                    "duration_ms": 90000,
+                    "duration_ms": 90000,  # one turn's time: not the run's
                     "total_cost_usd": 1.5,
                     "modelUsage": {
                         "a": {
@@ -2685,14 +2861,93 @@ class RunnerTests(unittest.TestCase):
                 }
             )
         )
-        cost = run_evals.summarise_cost(result)
+        cost = run_evals.summarise_cost(result, 455.0)
         self.assertEqual(
-            (cost.usd, cost.tokens, cost.wall_s, cost.status), (1.5, 103, 90.0, "ok")
+            (cost.usd, cost.tokens, cost.wall_s, cost.status), (1.5, 103, 455.0, "ok")
         )
+
+    def test_a_runs_wall_time_is_the_runners_clock_around_the_spawn(self):
+        run = self.by("D")[0]
+
+        def spawn(cmd, cwd, timeout, env=None):
+            time.sleep(0.3)
+            return json.dumps({"total_cost_usd": 1.0, "duration_ms": 100}), ""
+
+        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+            result = run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
+        self.assertGreaterEqual(result.cost.wall_s, 0.3)
+        self.assertLess(result.cost.wall_s, 10)
+
+    def test_the_user_config_check_fails_on_any_user_level_source(self):
+        self.assertEqual(run_evals.user_config_leaks(fake_context(), Path.home()), [])
+        for leak, shows in [
+            ("memory", str(Path.home() / ".claude" / "CLAUDE.md")),
+            ("agent", "| builder | User |"),
+            ("plugin", "user-installed plugin"),
+            ("noreport", "proves nothing"),
+            ("noinit", "proves nothing"),
+        ]:
+            with self.subTest(leak):
+                leaks = run_evals.user_config_leaks(fake_context(leak), Path.home())
+                self.assertEqual(len(leaks), 1, leaks)
+                self.assertIn(shows, leaks[0])
+        tilde = fake_context().replace("/out/live/x/CLAUDE.md", "~/.claude/rules/r.md")
+        self.assertEqual(len(run_evals.user_config_leaks(tilde, Path.home())), 1)
+
+    def test_the_user_config_check_runs_context_with_the_runs_guard_flags(self):
+        for run in run_evals.first_run_per_arm(self.runs):
+            with self.subTest(run.arm):
+                cmd = run_evals.build_context_command("claude", run)
+                guard = run_evals.guard_flags(run)
+                self.assertEqual(cmd[:3], ["claude", "-p", "/context"])
+                self.assertEqual(cmd[-len(guard) :], guard)
+
+    def test_main_starts_no_run_when_user_config_reaches_a_canary(self):
+        audits = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            if until_init or "--tools" in cmd:
+                return self.default_spawn(cmd, cwd, timeout, until_init, env)
+            audits.append(cmd)
+            return "{}", ""
+
+        code, out, err = self.main_with(
+            answers_context(spawn, leak="memory"),
+            "--arms",
+            "A",
+            "--fixtures",
+            "single-script",
+        )
+        self.assertEqual((code, audits), (2, []))
+        self.assertIn("user-config check for arm A failed", err)
+        self.assertIn("CLAUDE.md", err)
+        self.assertNotIn("no user-level config loads", out)
+
+    def test_main_reports_the_user_config_check_and_archives_its_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(
+                    run_evals,
+                    "run_claude",
+                    side_effect=answers_context(self.default_spawn),
+                ),
+                mock.patch.object(run_evals, "stray_keys", return_value=[]),
+                mock.patch.object(run_evals, "host_reaches", return_value=True),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = run_evals.main(
+                    ["--out", tmp, "--arms", "A", "--fixtures", "single-script"]
+                )
+            archived = list(Path(tmp).glob("runs/**/*.context/context-stream.json"))
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("canary A: no user-level config loads", out.getvalue())
+        self.assertEqual(len(archived), 1)
 
     def test_cost_flags_a_capped_run_errors_and_unreadable_output(self):
         capped = run_evals.summarise_cost(
-            {"is_error": True, "subtype": "error_max_budget_usd", "total_cost_usd": 10}
+            {"is_error": True, "subtype": "error_max_budget_usd", "total_cost_usd": 10},
+            0,
         )
         self.assertEqual((capped.status, capped.usd), ("budget-exhausted", 10))
         failed_start = run_evals.summarise_cost(
@@ -2701,13 +2956,14 @@ class RunnerTests(unittest.TestCase):
                 "subtype": "success",
                 "terminal_reason": "api_error",
                 "result": "Failed to authenticate",
-            }
+            },
+            0,
         )
         self.assertEqual(
             failed_start.status, "error: api_error (Failed to authenticate)"
         )
         self.assertEqual(
-            run_evals.summarise_cost(run_evals.parse_result("not json")).status,
+            run_evals.summarise_cost(run_evals.parse_result("not json"), 0).status,
             "no result JSON",
         )
 
@@ -2753,7 +3009,9 @@ class RunnerTests(unittest.TestCase):
                 (run.artifacts / "findings.json").write_text(json.dumps(write))
             return json.dumps({"total_cost_usd": 2.0}), ""
 
-        with mock.patch.object(run_evals, "run_claude", side_effect=spawn):
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
             return run_evals.run_one(run, repo, ["claude"], 60)
 
     def test_a_v1_findings_file_is_migrated_and_a_v2_one_validated(self):
