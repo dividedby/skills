@@ -79,7 +79,9 @@ anything reaches the page:
    - **The record.** Write the merges, drops, severity corrections and added
      findings above (a reused key included) into `<scratchpad>/aggregate.json`'s `findings`, so it holds
      exactly the findings that stay on the page, at the severity they now have
-     (severity is judged after the merge). A dropped finding leaves it.
+     (severity is judged after the merge). A dropped finding leaves it. Make the
+     same changes in `<scratchpad>/page-findings.json` (Stage 3, step 4), which
+     stays v2 and is what Stage 6's `aggregate.py write` reads.
    - **The verify records.** One
      `VerifyRecord(finding_id, source, outcome)` per finding step 2 re-checked
      and per Now candidate: `finding_id` is the aggregate record's `id`, `source`

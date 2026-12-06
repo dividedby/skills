@@ -1,6 +1,7 @@
 """Aggregator for repo-audit: per-domain results in, one run record out.
 
-Pure and standard library only: no I/O, no network, no subprocess. It is
+Standard library only, with no network and no subprocess. Every function is
+pure; only the `write` command line (`main`) reads and writes files. It is
 self-contained because the skill folder is installed by copy, so it cannot
 import the checkout's `shared/audit/`; the status values it needs are defined
 here and the test asserts they match `shared/audit/status.py`. The domain list
@@ -46,16 +47,44 @@ lens names. A folded finding's domain becomes the lens of the area it reported;
 any other domain name the lens of that domain's first-listed area; a name that
 is already a lens stays. The kept finding's own lens and repeats are dropped,
 and a name that maps to no lens is refused rather than passed through.
+
+The combined findings.json (see `combined_document`, run as `python3
+aggregate.py write <input> -o <findings.json>`): the run's one `findings.json`
+is built here and nowhere else, as findings schema v2. It sets `schema_version`
+2 and gives every finding the run's `run_id`, `skill_commit` and
+`subject_commit`, its rubric area as `domain` (its `area` when given, since a
+reused key can keep an older area segment, else the key's first segment), and
+`rule_source` as one flat `{source, revision}` object. It fills the v2 fields a
+main-session finding lacks with "unknown", never a guessed value. It refuses a
+v1 finding, a nested or unrecognised `rule_source`, a section it does not own
+and any document that fails the v2 schema, and then writes nothing (#850).
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+import importlib.util
+import json
+import sys
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
 from typing import Any
 
-from selector_parser import DOMAINS
+try:
+    from selector_parser import DOMAINS
+except ModuleNotFoundError:
+    # `python3 -I aggregate.py write` leaves the script's folder off sys.path.
+    _spec = importlib.util.spec_from_file_location(
+        "selector_parser", Path(__file__).resolve().parent / "selector_parser.py"
+    )
+    assert _spec is not None and isinstance(_spec.loader, SourceFileLoader)
+    _selector = importlib.util.module_from_spec(_spec)
+    sys.modules["selector_parser"] = _selector
+    _spec.loader.exec_module(_selector)
+    DOMAINS = _selector.DOMAINS
 
 # Mirrors shared/audit/status.py; aggregate.test.py fails if they drift.
 NOT_ASSESSED = "not-assessed"
@@ -383,3 +412,202 @@ def require_verified(
         problems.append(f"Now ids not in the output: {', '.join(unknown)}")
     if problems:
         raise ValueError("; ".join(problems))
+
+
+# ------------------------------------------------------ combined findings.json
+
+SCHEMA_VERSION = 2
+UNKNOWN = "unknown"
+# The document's sections besides `schema_version` and `findings`: those before
+# `findings`, those after it, and the optional one, each list in page order.
+SECTIONS_BEFORE: tuple[str, ...] = ("profile", "lens_coverage")
+SECTIONS_AFTER: tuple[str, ...] = ("go_public", "scorecard", "coverage")
+SECTIONS_REQUIRED: tuple[str, ...] = SECTIONS_BEFORE + SECTIONS_AFTER
+SECTIONS_OPTIONAL: tuple[str, ...] = ("diff",)
+_FINDING_REQUIRED = ("id", "key", "severity", "claim", "evidence", "fix", "effort")
+# v1 page-shape field names; a finding carrying one was shaped by hand.
+_V1_FIELDS = ("title",)
+_FINDING_DEFAULTS: dict[str, Any] = {
+    "package": None,
+    "kind": UNKNOWN,
+    "lifecycle": UNKNOWN,
+    "confidence": UNKNOWN,
+    "proof": {"type": UNKNOWN, "detail": None},
+    "verification": UNKNOWN,
+    "also_reported_by": [],
+    "limitations": [],
+}
+
+
+def _rule_source(fid: Any, value: Any) -> dict[str, Any]:
+    if value is None or isinstance(value, str):
+        return {"source": value, "revision": None}
+    if isinstance(value, Mapping) and set(value) <= {"source", "revision"}:
+        source, revision = value.get("source"), value.get("revision")
+        if (source is None or isinstance(source, str)) and (
+            revision is None or isinstance(revision, str)
+        ):
+            return {"source": source, "revision": revision}
+    raise ValueError(
+        f"finding {fid!r}: rule_source must be a string, null or "
+        f"{{source, revision}} with string or null values, got {value!r}"
+    )
+
+
+def _combined_finding(f: Any, run: Mapping[str, str]) -> Finding:
+    if not isinstance(f, Mapping):
+        raise TypeError(f"a finding is not an object: {f!r}")
+    fid = f.get("id")
+    v1 = [name for name in _V1_FIELDS if name in f]
+    if v1:
+        raise ValueError(
+            f"finding {fid!r} has the v1 field(s) {', '.join(v1)}: pass the v2 "
+            "finding (claim, domain), not the page shape"
+        )
+    missing = [name for name in _FINDING_REQUIRED if name not in f]
+    if missing:
+        raise ValueError(f"finding {fid!r} lacks {', '.join(missing)}")
+    out: Finding = copy.deepcopy(dict(f))
+    key = str(out["key"])
+    parts = key.split(":", 2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(f"finding {fid!r}: malformed key {key!r}")
+    area = out.pop("area", None) or parts[0]
+    out.update(run)
+    out["domain"] = area
+    out.setdefault("check_id", parts[1])
+    for name, value in _FINDING_DEFAULTS.items():
+        out.setdefault(name, copy.deepcopy(value))
+    evidence = out["evidence"]
+    entries = [evidence] if isinstance(evidence, str) else list(evidence)
+    out["evidence"] = [
+        {"type": "text", "ref": e} if isinstance(e, str) else e for e in entries
+    ]
+    out["rule_source"] = _rule_source(fid, out.get("rule_source"))
+    return out
+
+
+def combined_document(
+    findings: Iterable[Finding],
+    sections: Mapping[str, Any],
+    *,
+    run_id: str,
+    skill_commit: str,
+    subject_commit: str,
+    validate: Callable[[Any], list[str]],
+) -> dict[str, Any]:
+    """Build the run's v2 `findings.json` from its findings and sections.
+
+    `findings` are the v2 findings on the page: `lens_reporters()`'s output after
+    the Stage 4 corrections, plus any the main session added (fleet fails
+    included), each with its page `id`. `sections` holds `profile`,
+    `lens_coverage`, `go_public`, `scorecard`, `coverage` and, when there is
+    one, `diff`; nothing else. `validate` is the findings v2 validator
+    (`validate` in `migrate_findings.py`). Inputs are copied. Raises ValueError
+    naming every problem; the document is returned only when it is valid v2.
+    """
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("run_id is empty")
+    extra = sorted(set(sections) - set(SECTIONS_REQUIRED) - set(SECTIONS_OPTIONAL))
+    if extra:
+        raise ValueError(
+            f"sections not written by hand: {', '.join(extra)}; "
+            f"valid: {', '.join(SECTIONS_REQUIRED + SECTIONS_OPTIONAL)}"
+        )
+    missing = [name for name in SECTIONS_REQUIRED if name not in sections]
+    if missing:
+        raise ValueError(f"missing section(s): {', '.join(missing)}")
+    run = {
+        "run_id": run_id,
+        "skill_commit": skill_commit,
+        "subject_commit": subject_commit,
+    }
+    out_findings = [_combined_finding(f, run) for f in findings]
+    seen: set[Any] = set()
+    for f in out_findings:
+        if f["id"] in seen:
+            raise ValueError(f"two findings share the id {f['id']!r}")
+        seen.add(f["id"])
+    doc: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
+    for name in SECTIONS_BEFORE:
+        doc[name] = copy.deepcopy(sections[name])
+    doc["findings"] = out_findings
+    for name in SECTIONS_AFTER + SECTIONS_OPTIONAL:
+        if name in sections:
+            doc[name] = copy.deepcopy(sections[name])
+    errors = validate(doc)
+    if errors:
+        raise ValueError("not findings v2: " + "; ".join(errors))
+    return doc
+
+
+def _migrator_candidates() -> list[Path]:
+    """The skill's own `shared/` bundle, then the checkout's `shared/audit/`."""
+    here = Path(__file__).resolve()
+    return [
+        here.parent / "shared" / "migrate_findings.py",
+        here.parents[3] / "shared" / "audit" / "migrate_findings.py",
+    ]
+
+
+def _load_validator() -> Callable[[Any], list[str]] | None:
+    for path in _migrator_candidates():
+        if not path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("_agg_migrate_findings", path)
+        if spec is None or not isinstance(spec.loader, SourceFileLoader):
+            continue
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.validate
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`write INPUT -o FINDINGS`: exit 0 written, 1 refused, 2 unreadable input.
+
+    INPUT is one JSON object: `run_id`, `skill_commit`, `subject_commit`,
+    `findings` and `sections`, as `combined_document` takes them. Nothing is
+    written unless the document is valid v2.
+    """
+    ap = argparse.ArgumentParser(
+        description="Write repo-audit's combined findings.json (v2)."
+    )
+    sub = ap.add_subparsers(dest="command", required=True)
+    write = sub.add_parser("write", help="build and validate findings.json")
+    write.add_argument("input", type=Path)
+    write.add_argument("-o", "--output", type=Path, required=True)
+    args = ap.parse_args(argv)
+    try:
+        data = json.loads(args.input.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"aggregate: cannot read {args.input.name}: {exc}", file=sys.stderr)
+        return 2
+    validate = _load_validator()
+    if validate is None:
+        print(
+            "aggregate: migrate_findings.py not found; nothing written", file=sys.stderr
+        )
+        return 2
+    if not isinstance(data, dict):
+        print(f"aggregate: {args.input.name} is not a JSON object", file=sys.stderr)
+        return 1
+    try:
+        doc = combined_document(
+            data.get("findings", []),
+            data.get("sections", {}),
+            run_id=data.get("run_id", ""),
+            skill_commit=data.get("skill_commit", UNKNOWN),
+            subject_commit=data.get("subject_commit", UNKNOWN),
+            validate=validate,
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"aggregate: {exc}; nothing written", file=sys.stderr)
+        return 1
+    args.output.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    print(f"aggregate: wrote {args.output.name} ({len(doc['findings'])} findings)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -9,7 +9,7 @@ an on-demand runner that compares four ways of auditing them. Not a skill: [`SKI
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `fixtures.py`            | Generates the six fixtures and two clean twins as git repos into a folder you name. Deterministic: same commit SHAs each run         |
 | `expectations.json`      | Per fixture: type, tier, applicable areas, and the planted findings to match by `key`                                                |
-| `findings.schema.json`   | The shape of `findings.json` (`stages/6-publish.md`); `render.py` checks its input against it                                        |
+| `findings.schema.json`   | The page shape: `render.py` turns the v2 `findings.json` (`stages/6-publish.md`) into it and checks it against this schema           |
 | `findings_check.py`      | Schema validator (`render.py` also uses it), expectation checks, the cross-run `diff_runs` rule, the v2 measures, all pure functions |
 | `sample-findings.json`   | A schema-valid sample that passes `single-script` at `quick`; the self-test's input                                                  |
 | `sample-page-extra.json` | A schema-valid `page-extra.json` for the sample findings; `render.test.py`'s input                                                   |
