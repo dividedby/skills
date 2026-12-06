@@ -16,7 +16,7 @@ out here.
 findings.json is findings schema v2, as `aggregate.py write` builds it: it is
 checked against shared/findings.v2.schema.json (the skill's bundle, else the
 checkout's shared/audit/) and turned into the page shape
-(evals/findings.schema.json) with the migrator's `downgrade`. A document with no
+(page-findings.schema.json) with the migrator's `downgrade`. A document with no
 `schema_version` is taken as the page shape itself, as earlier runs wrote it.
 
 Escaping: every string from findings.json, and the plain `text` fields of
@@ -29,7 +29,7 @@ page-extra.json folder) and embedded as a `data:` URI; it is not resized.
 The page is built in memory and written only when it is whole: no `{{TOKEN}}`
 or repeat marker left, every `#link` has an id, ids are unique and tags are
 balanced. `--check` builds and writes nothing. Both inputs are checked against
-their schemas with the validator in evals/findings_check.py, loaded by path
+their schemas with the validator in findings_core.py, loaded by path
 when first needed.
 
 Exit 0: page written (or inputs and page valid under --check). Exit 1: the
@@ -54,9 +54,9 @@ from typing import Any, Callable, ClassVar
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_TEMPLATE = HERE / "template.html"
-FINDINGS_SCHEMA = HERE / "evals" / "findings.schema.json"
+FINDINGS_SCHEMA = HERE / "page-findings.schema.json"
 EXTRA_SCHEMA = HERE / "page-extra.schema.json"
-CHECKER = HERE / "evals" / "findings_check.py"
+CHECKER = HERE / "findings_core.py"
 
 DASH = "—"
 CHECK = "✓"
@@ -1421,9 +1421,9 @@ def build_page(
 
 
 def _load_checker() -> Any:
-    """findings_check.py loaded by path: no sys.path edit, so it works from any cwd
+    """findings_core.py loaded by path: no sys.path edit, so it works from any cwd
     and under `python3 -I`, and only when a schema check runs."""
-    spec = importlib.util.spec_from_file_location("_repo_audit_findings_check", CHECKER)
+    spec = importlib.util.spec_from_file_location("_repo_audit_findings_core", CHECKER)
     if spec is None or spec.loader is None:
         raise InputError(f"cannot load {CHECKER.name}")
     module = importlib.util.module_from_spec(spec)

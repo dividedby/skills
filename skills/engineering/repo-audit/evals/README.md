@@ -1,25 +1,27 @@
 # repo-audit evals
 
-Synthetic fixture repos with expected results, a schema for `findings.json`, and
-an on-demand runner that compares four ways of auditing them. Not a skill: [`SKILL.md`](../SKILL.md) links here.
+Synthetic fixture repos with expected results, their checks, and
+an on-demand runner that compares four ways of auditing them. Not a skill, and
+nothing here is read by a run: the eval runner's plugin copy drops this folder
+to hide the answer key, so what [`SKILL.md`](../SKILL.md) needs at run time
+(`findings_core.py`, `page-findings.schema.json`, `sample-page-extra.json`)
+sits beside it.
 
 ## What is here
 
-| File                     | Purpose                                                                                                                              |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `fixtures.py`            | Generates the six fixtures and two clean twins as git repos into a folder you name. Deterministic: same commit SHAs each run         |
-| `expectations.json`      | Per fixture: type, tier, applicable areas, and the planted findings to match by `key`                                                |
-| `findings.schema.json`   | The page shape: `render.py` turns the v2 `findings.json` (`stages/6-publish.md`) into it and checks it against this schema           |
-| `findings_check.py`      | Schema validator (`render.py` also uses it), expectation checks, the cross-run `diff_runs` rule, the v2 measures, all pure functions |
-| `sample-findings.json`   | A schema-valid sample that passes `single-script` at `quick`; the self-test's input                                                  |
-| `sample-page-extra.json` | A schema-valid `page-extra.json` for the sample findings; `render.test.py`'s input                                                   |
-| `evals.test.py`          | CI self-test: no `claude` call, stdlib and `git` only, about 3-5 s                                                                   |
-| `run_evals.py`           | The paid four-arm runner ([Run the runner](#run-the-runner))                                                                         |
+| File                   | Purpose                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `fixtures.py`          | Generates the six fixtures and two clean twins as git repos into a folder you name. Deterministic: same commit SHAs each run         |
+| `expectations.json`    | Per fixture: type, tier, applicable areas, and the planted findings to match by `key`                                                |
+| `findings_check.py`    | Expectation checks and the v2 measures, pure functions on top of `../findings_core.py` (validator, `diff_runs`), which it re-exports |
+| `sample-findings.json` | A schema-valid sample that passes `single-script` at `quick`; the self-test's input                                                  |
+| `evals.test.py`        | CI self-test: no `claude` call, stdlib and `git` only, about 3-5 s                                                                   |
+| `run_evals.py`         | The paid four-arm runner ([Run the runner](#run-the-runner))                                                                         |
 
 Run the self-test: `python3 -B skills/engineering/repo-audit/evals/evals.test.py`.
 CI's `gate` job runs it with the other `*.test.py` files.
 
-The two samples are also the input of `render.test.py`, which builds the report
+`sample-findings.json` and `../sample-page-extra.json` are also the input of `render.test.py`, which builds the report
 page from them (`python3 -B skills/engineering/repo-audit/render.test.py`).
 
 ## Fixtures

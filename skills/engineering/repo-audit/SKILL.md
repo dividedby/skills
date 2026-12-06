@@ -46,9 +46,12 @@ Defers:
 - `dividedby/claude-config` `docs/standards.md` (the fleet-standards checklist)
   and `docs/testing.md`, read fresh on each run per
   [`fleet-standards.md`](./fleet-standards.md).
-- [`evals/`](./evals/README.md), a supporting folder (not a skill): synthetic
-  fixture repos with expected results, the `findings.json` schema, and an
-  on-demand runner that costs tokens.
+- [`findings_core.py`](./findings_core.py), a supporting script (not a skill):
+  the area-to-lens table (`AREA_OWNER`), the page-shape schema validator and
+  the cross-run `diff_runs`, loaded by path in Stages 3 and 6 and by
+  `render.py`. Python standard library only.
+- The eval fixtures and the paid comparison runner live in this skill's eval
+  folder, which no run reads.
 
 ## When to use
 

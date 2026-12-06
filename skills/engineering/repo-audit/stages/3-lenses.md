@@ -143,7 +143,7 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
    to `<scratchpad>/aggregate.json`, each merge with its `folded` (domain, area)
    pairs.
 3. **Lens.** The lens of an area is its owner in `AREA_OWNER`
-   ([`evals/findings_check.py`](../evals/findings_check.py)): `code` owns
+   ([`findings_core.py`](../findings_core.py)): `code` owns
    code-quality, tests and performance; `architecture` owns architecture,
    tech-stack, security, privacy, data-integrity and external-facts; `design` owns
    accessibility, content-branding and usability; `product` owns
@@ -166,7 +166,7 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
      take lens names. In step 2's Python call, also call
      [`aggregate.py`](../aggregate.py)'s `lens_reporters(agg, owners, AREA_OWNER)`
      with the same `owners` and `AREA_OWNER` loaded from
-     [`evals/findings_check.py`](../evals/findings_check.py); its findings, not the
+     [`findings_core.py`](../findings_core.py); its findings, not the
      aggregate's, feed step 4, and `aggregate.json` keeps the domain names. It maps
      a folded finding's domain to the lens of the area that finding reported (the
      merge record's `folded` pairs), any other domain to the lens of its

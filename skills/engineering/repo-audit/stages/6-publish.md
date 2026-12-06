@@ -136,13 +136,13 @@ nothing: fix the input and run it again. The sections and the finding fields:
   convert the file, the diff matches on `key` and `area` as it does without one,
   and `diff_runs` does not say so, so detect the fallback before calling it: the
   previous file has no `schema_version`, and `_load_migrator()` in
-  [`findings_check.py`](../evals/findings_check.py) returns `None` (migrator
+  [`findings_core.py`](../findings_core.py) returns `None` (migrator
   missing) or `_migrated(<previous file>)` returns `None` (it cannot convert
   it). Then add a Guesses row saying the diff is on keys and areas and say so in
   `method_note`. Otherwise
   `{previous_url, new, fixed, still_open, not_rechecked, not_reraised}`, each a
   list of `key`s, by the rules
-  in `diff_runs` in [`evals/findings_check.py`](../evals/findings_check.py): `new`
+  in `diff_runs` in [`findings_core.py`](../findings_core.py): `new`
   is in this run only; `still_open` is in both; a key in the previous run only is
   `not_rechecked` when its area is Not assessed now (a depth difference
   included) or a lens named it in its "Previous keys" line as not re-checked;
@@ -156,7 +156,7 @@ nothing: fix the input and run it again. The sections and the finding fields:
 
 Write `page-extra.json` beside `findings.json`; its shape is
 [`page-extra.schema.json`](../page-extra.schema.json), a sample is
-[`evals/sample-page-extra.json`](../evals/sample-page-extra.json). It holds what
+[`sample-page-extra.json`](../sample-page-extra.json). It holds what
 `findings.json` does not: prose, the plan, the fleet-standards rows, extra
 tables, screens, mockups, research and the Stage 4 lists. A `prose` string is
 inline HTML limited to text, link, list, table and inline-SVG tags;

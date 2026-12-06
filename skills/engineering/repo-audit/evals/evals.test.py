@@ -32,7 +32,7 @@ import run_evals
 
 SKILL_DIR = HERE.parent
 REPO_ROOT = HERE.parents[3]
-SCHEMA = json.loads((HERE / "findings.schema.json").read_text())
+SCHEMA = json.loads((HERE.parent / "page-findings.schema.json").read_text())
 EXPECTATIONS = json.loads((HERE / "expectations.json").read_text())
 SAMPLE = json.loads((HERE / "sample-findings.json").read_text())
 
@@ -738,7 +738,7 @@ class DiffTests(unittest.TestCase):
             broken.write_text("def migrate(:\n")
             for label, candidates in [("not found", []), ("does not load", [broken])]:
                 patch = mock.patch.object(
-                    fc, "_migrator_candidates", return_value=candidates
+                    fc.core, "_migrator_candidates", return_value=candidates
                 )
                 with self.subTest(label), patch:
                     self.assertEqual(fc.diff_input_errors(SAMPLE), [])
