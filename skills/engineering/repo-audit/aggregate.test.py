@@ -377,7 +377,7 @@ class LensReporters(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.check = _load("_agg_findings_check", HERE / "evals" / "findings_check.py")
+        cls.check = _load("_agg_findings_core", HERE / "findings_core.py")
         cls.mf = _load(
             "_agg_migrate", REPO / "shared" / "audit" / "migrate_findings.py"
         )

@@ -1,7 +1,8 @@
 """Self-tests for migrate_findings.py and findings.v2.schema.json.
 
-Standard library only. The v1 sample and v1 schema are read from the repo-audit
-evals folder (read only) so the round trip is checked against the frozen v1 shape.
+Standard library only. The v1 sample (repo-audit's evals folder) and the v1
+schema (repo-audit's page-findings.schema.json) are read only, so the round
+trip is checked against the frozen v1 shape.
 
 Run: python3 -B shared/audit/migrate_findings.test.py
 """
@@ -18,13 +19,14 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EVALS = HERE.parents[1] / "skills" / "engineering" / "repo-audit" / "evals"
+REPO_AUDIT = HERE.parents[1] / "skills" / "engineering" / "repo-audit"
+EVALS = REPO_AUDIT / "evals"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(EVALS))
 import findings_check as v1_check
 import migrate_findings as mf
 
-V1_SCHEMA = json.loads((EVALS / "findings.schema.json").read_text())
+V1_SCHEMA = json.loads((REPO_AUDIT / "page-findings.schema.json").read_text())
 SAMPLE = json.loads((EVALS / "sample-findings.json").read_text())
 COMMIT = SAMPLE["profile"][0]["value"]
 

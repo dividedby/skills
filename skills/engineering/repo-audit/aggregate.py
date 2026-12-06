@@ -314,7 +314,7 @@ def lens_reporters(
 
     `owners` is the roster's area -> domain map in roster order (the one given
     to `aggregate`); `area_lens` is area -> lens (`AREA_OWNER` in
-    `evals/findings_check.py`). Raises ValueError naming the finding and the
+    `findings_core.py`). Raises ValueError naming the finding and the
     name when a kept finding's area or a reporter maps to no lens.
     """
     first_area: dict[str, str] = {}

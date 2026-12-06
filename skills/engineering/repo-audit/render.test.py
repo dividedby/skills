@@ -1,7 +1,7 @@
 """Self-tests for render.py, which builds the repo-audit report page.
 
 Standard library only. Inputs are evals/sample-findings.json and
-evals/sample-page-extra.json, changed per test. The structure of the output is
+sample-page-extra.json, changed per test. The structure of the output is
 checked by render.check_output (tags, ids, links, leftover tokens); the tests
 below show it fails on each fault and passes the sample.
 
@@ -24,12 +24,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE / "evals"))
-import findings_check
+import findings_core
 import render
 
 SAMPLE_F = json.loads((HERE / "evals" / "sample-findings.json").read_text())
-SAMPLE_X = json.loads((HERE / "evals" / "sample-page-extra.json").read_text())
+SAMPLE_X = json.loads((HERE / "sample-page-extra.json").read_text())
 TEMPLATE = (HERE / "template.html").read_text()
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -967,7 +966,7 @@ class Output(unittest.TestCase):
             r"^\|\s*([^|]+?)\s*\|\s*`([a-z-]+)`\s*\|", rubric, re.MULTILINE
         )
         self.assertEqual({a: t for t, a in table_rows}, render.AREAS)
-        self.assertEqual([a for _, a in table_rows], findings_check.AREAS)
+        self.assertEqual([a for _, a in table_rows], findings_core.AREAS)
 
 
 class Inputs(unittest.TestCase):
@@ -1016,7 +1015,7 @@ class V2Input(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mf = findings_check._load_migrator()
+        cls.mf = findings_core._load_migrator()
         assert cls.mf is not None
 
     def test_v2_builds_the_same_page_as_its_page_shape(self):
