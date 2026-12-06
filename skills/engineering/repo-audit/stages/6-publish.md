@@ -202,7 +202,7 @@ by id (numeric part as a number); a fleet fail has no finding row.
   when go-public feasibility ran or was skipped with a reason, and `ops-release`
   when the repo has CI workflows. A Not-assessed area has none (the scorecard
   and Coverage carry its reason). Fold "why it matters" into a finding's
-  `title`. The areas a lens report feeds link its file: the design report from
+  `claim`. The areas a lens report feeds link its file: the design report from
   `accessibility`, `content-branding` and `usability`; the code report from
   `code-quality`, `tests` and `performance`; the architecture report from
   `architecture`, `data-integrity`, `privacy` and `security`; the product report
@@ -233,7 +233,7 @@ by id (numeric part as a number); a fleet fail has no finding row.
   Source: `file:line`; Result: `res fail` FAIL or `res unchecked` NOT ASSESSED;
   Evidence: the finding's evidence, or the not-assessed reason from
   `rubric.md`; Link: the finding's id, an em dash for a not-assessed row). Passes
-  are counts only. A failed row is also a finding in its area whose title names
+  are counts only. A failed row is also a finding in its area whose claim names
   the rule and its source.
 - **Area tables** (`tables`, section = the area id), each before the finding
   table. External facts: Fact (name and the value the repo holds), File:line,

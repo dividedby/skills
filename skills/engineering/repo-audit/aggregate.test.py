@@ -621,7 +621,7 @@ class CombinedDocument(unittest.TestCase):
     def test_hand_shaped_input_is_refused(self):
         worker = self.worker_finding
         cases = {
-            # workspace-clean in the #850 comparison
+            # as the workspace-clean run of the #850 eval wrote it
             "nested rule_source.source": {
                 "findings": [
                     worker(
@@ -640,7 +640,7 @@ class CombinedDocument(unittest.TestCase):
                     worker("tests-1", "tests", "tests", rule_source={"url": "x"})
                 ]
             },
-            # single-script in the #850 comparison
+            # as the single-script run of the #850 eval wrote it
             "a schema_version in the sections": {
                 "sections": {**self.sections, "schema_version": "repo-audit/1"}
             },
@@ -682,28 +682,21 @@ class WriteCli(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        cd = CombinedDocument()
         CombinedDocument.setUpClass()
+        fixture = CombinedDocument("test_inputs_are_not_mutated")
         self.input = {
             **RUN,
-            "findings": cd.page_findings(),
-            "sections": copy.deepcopy(cd.sections),
+            "findings": fixture.page_findings(),
+            "sections": copy.deepcopy(fixture.sections),
         }
         self.src = self.dir / "findings-input.json"
         self.out = self.dir / "findings.json"
 
-    def run_cli(self, doc) -> subprocess.CompletedProcess:
-        self.src.write_text(json.dumps(doc))
+    def run_cli(self, doc=None, text=None) -> subprocess.CompletedProcess:
+        self.src.write_text(json.dumps(doc) if text is None else text)
+        cmd = [sys.executable, "-I", str(HERE / "aggregate.py"), "write"]
         return subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                str(HERE / "aggregate.py"),
-                "write",
-                str(self.src),
-                "-o",
-                str(self.out),
-            ],
+            [*cmd, str(self.src), "-o", str(self.out)],
             capture_output=True,
             text=True,
             check=False,
@@ -728,21 +721,7 @@ class WriteCli(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_unreadable_input_exits_2(self):
-        self.src.write_text("{not json")
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                str(HERE / "aggregate.py"),
-                "write",
-                str(self.src),
-                "-o",
-                str(self.out),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = self.run_cli(text="{not json")
         self.assertEqual(proc.returncode, 2)
         self.assertFalse(self.out.exists())
 

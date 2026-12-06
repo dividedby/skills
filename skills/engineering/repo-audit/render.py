@@ -4,9 +4,10 @@
 
 The page's markup is template.html, read at run time: its `<!-- repeat: name -->`
 blocks are cloned once per item and its `{{TOKEN}}` placeholders filled. What
-the page says comes from two files. findings.json supplies everything computed: the header's commit and branch, the verdict pill,
-the blockers, the scorecard and coverage tables, the finding rows and their
-order, the "Since the last run" section. page-extra.json
+the page says comes from two files. findings.json supplies everything computed:
+the header's commit and branch, the verdict pill, the blockers, the scorecard
+and coverage tables, the finding rows and their order, the "Since the last run"
+section. page-extra.json
 (page-extra.schema.json) supplies what only the main session writes: the
 prose, the plan, the fleet-standards rows, extra tables, screenshots, mockups,
 research. Verdicts and severities are copied from findings.json, never worked
@@ -1443,7 +1444,10 @@ def _read_json(path: Path) -> Any:
 
 
 def _load_migrator() -> Any:
-    """migrate_findings.py from the skill's shared/ bundle, else the checkout's."""
+    """migrate_findings.py from the skill's shared/ bundle, else the checkout's.
+
+    aggregate.py has its own copy of this lookup: the skill is installed by copy,
+    so the two scripts share no module."""
     for path in (
         HERE / "shared" / "migrate_findings.py",
         HERE.parents[2] / "shared" / "audit" / "migrate_findings.py",

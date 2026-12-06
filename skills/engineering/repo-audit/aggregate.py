@@ -48,16 +48,16 @@ any other domain name the lens of that domain's first-listed area; a name that
 is already a lens stays. The kept finding's own lens and repeats are dropped,
 and a name that maps to no lens is refused rather than passed through.
 
-The combined findings.json (see `combined_document`, run as
-`python3 aggregate.py write <input> -o <findings.json>`): the run's one
-`findings.json` is built here and nowhere else, as findings schema v2. It sets
-`schema_version` 2 and gives every finding the run's `run_id`, `skill_commit`
-and `subject_commit`, its rubric area as `domain` (its `area` when given, since a
-reused key can keep an older area segment, else the key's first segment), and `rule_source` as one flat
-`{source, revision}` object. It fills the v2 fields a main-session finding lacks
-with "unknown", never a guessed value. It refuses a v1 finding, a nested or
-unrecognised `rule_source`, a section it does not own and any document that
-fails the v2 schema, and then writes nothing (#850).
+The combined findings.json (see `combined_document`, run as `python3
+aggregate.py write <input> -o <findings.json>`): the run's one `findings.json`
+is built here and nowhere else, as findings schema v2. It sets `schema_version`
+2 and gives every finding the run's `run_id`, `skill_commit` and
+`subject_commit`, its rubric area as `domain` (its `area` when given, since a
+reused key can keep an older area segment, else the key's first segment), and
+`rule_source` as one flat `{source, revision}` object. It fills the v2 fields a
+main-session finding lacks with "unknown", never a guessed value. It refuses a
+v1 finding, a nested or unrecognised `rule_source`, a section it does not own
+and any document that fails the v2 schema, and then writes nothing (#850).
 """
 
 from __future__ import annotations
@@ -75,7 +75,8 @@ from typing import Any
 
 try:
     from selector_parser import DOMAINS
-except ModuleNotFoundError:  # run as a script under `python3 -I`: load it by path
+except ModuleNotFoundError:
+    # `python3 -I aggregate.py write` leaves the script's folder off sys.path.
     _spec = importlib.util.spec_from_file_location(
         "selector_parser", Path(__file__).resolve().parent / "selector_parser.py"
     )
@@ -417,14 +418,11 @@ def require_verified(
 
 SCHEMA_VERSION = 2
 UNKNOWN = "unknown"
-# The document's sections besides `schema_version` and `findings`, in page order.
-SECTIONS_REQUIRED: tuple[str, ...] = (
-    "profile",
-    "lens_coverage",
-    "go_public",
-    "scorecard",
-    "coverage",
-)
+# The document's sections besides `schema_version` and `findings`: those before
+# `findings`, those after it, and the optional one, each list in page order.
+SECTIONS_BEFORE: tuple[str, ...] = ("profile", "lens_coverage")
+SECTIONS_AFTER: tuple[str, ...] = ("go_public", "scorecard", "coverage")
+SECTIONS_REQUIRED: tuple[str, ...] = SECTIONS_BEFORE + SECTIONS_AFTER
 SECTIONS_OPTIONAL: tuple[str, ...] = ("diff",)
 _FINDING_REQUIRED = ("id", "key", "severity", "claim", "evidence", "fix", "effort")
 # v1 page-shape field names; a finding carrying one was shaped by hand.
@@ -531,10 +529,10 @@ def combined_document(
             raise ValueError(f"two findings share the id {f['id']!r}")
         seen.add(f["id"])
     doc: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
-    for name in SECTIONS_REQUIRED[:2]:
+    for name in SECTIONS_BEFORE:
         doc[name] = copy.deepcopy(sections[name])
     doc["findings"] = out_findings
-    for name in SECTIONS_REQUIRED[2:] + SECTIONS_OPTIONAL:
+    for name in SECTIONS_AFTER + SECTIONS_OPTIONAL:
         if name in sections:
             doc[name] = copy.deepcopy(sections[name])
     errors = validate(doc)

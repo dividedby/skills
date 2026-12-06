@@ -362,7 +362,7 @@ log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
   [`snippets.html`](./snippets.html) only for a mockup frame other than the
   template's browser frame.
 - **Stage 6, Publish:** read [`stages/6-publish.md`](./stages/6-publish.md). The
-  schemas are read when `findings.json`'s input and `page-extra.json` are
+  schemas are read when `findings-input.json` and `page-extra.json` are
   written; [`aggregate.py`](./aggregate.py) `write`, [`render.py`](./render.py)
   and [`scrub.py`](./scrub.py) are run, not read.
 
