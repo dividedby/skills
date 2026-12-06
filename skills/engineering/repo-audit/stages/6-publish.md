@@ -3,8 +3,9 @@ Shared rules (Execution boundary, run log, lenses, depth and budgets, failure co
 ## Stage 6 — Publish
 
 [`render.py`](../render.py) builds the page; nobody fills
-[`template.html`](../template.html) by hand. Write `findings.json` and
-`page-extra.json` (below), downscale each screenshot, then run
+[`template.html`](../template.html) by hand. Write `findings.json` with
+`aggregate.py write` and `page-extra.json` (below), downscale each screenshot,
+then run
 `python3 <skill folder>/render.py <scratchpad>/findings.json <scratchpad>/page-extra.json -o <scratchpad>/page.html`.
 It takes everything computed from `findings.json` (the header's commit and
 branch, the verdict, blockers, scorecard and coverage tables, finding rows,
@@ -19,9 +20,30 @@ never upscale, as JPEG at about q70, and keep the page under the Artifact size
 limit. `render.py` embeds the file as it is. Its output goes through the scrub
 below like any other file.
 
-Write `findings.json` from the verified findings; its shape is
-[`evals/findings.schema.json`](../evals/findings.schema.json). Its top-level
-sections:
+`findings.json` is findings schema v2
+([`shared/findings.v2.schema.json`](../shared/findings.v2.schema.json)), and only
+[`aggregate.py`](../aggregate.py) writes it; never write or edit it by hand, even
+when `render.py` cannot run. Write `<scratchpad>/findings-input.json`, one JSON
+object with:
+
+- `run_id`: `<pinned commit, 7 characters>-<UTC start, YYYYMMDDTHHMMZ>`, the
+  same for every finding.
+- `skill_commit`: the skills checkout's commit, or `unknown` when the skill was
+  installed by copy. `subject_commit`: the pinned commit.
+- `findings`: every finding on the page, in v2: Stage 3's page findings with
+  Stage 4's corrections, plus the fleet-standards fails and any finding the main
+  session added, each with `id`, `key`, `severity`, `claim`, `evidence`, `fix` and
+  `effort` and, where known, `rule_source` and `also_reported_by`.
+- `sections`: the sections below other than `findings`, and nothing else (no
+  `schema_version`).
+
+Then run
+`python3 <skill folder>/aggregate.py write <scratchpad>/findings-input.json -o <scratchpad>/findings.json`.
+It sets `schema_version` 2, gives every finding the run's ids and its area as
+`domain`, keeps `rule_source` one flat `{source, revision}` object (a string is
+the source), fills a missing v2 field with `unknown`, and writes the file only
+when the whole document is valid v2. On a refusal it prints why and writes
+nothing: fix the input and run it again. The sections and the finding fields:
 
 - `profile`: the Stage 1 table, one `{fact, value, source}` object per row,
   the pinned commit and branch included. The owner, ownership test, trust and
@@ -33,8 +55,8 @@ sections:
   rule and gives counts for a sampled read (`read`, `chosen_by`). `lens` is the short name (`code`, `architecture`,
   `product`, `design`, `market`); a helper is not a lens and has no entry. A lens's areas are those the [lens table](../SKILL.md#lenses-depth-and-budgets)
   gives it, and `also_reported_by` below uses the same names.
-- `findings`: one object per finding on the page, fleet-standards fails
-  included, with these fields:
+- `findings` (in the input, not `sections`): one object per finding on the
+  page, fleet-standards fails included, with these fields:
   - `id`: the page anchor: `fs-<row id>` for a fleet fail, otherwise
     `<area id>-<n>`.
   - `key`: stable across runs: `<area id>:<rule id or check>:<primary path>`.
@@ -58,11 +80,14 @@ sections:
     control), `measured-layout-test` (a test asserting on measured text or
     element sizes with no stub); otherwise a short kebab-case name. A key reused from the previous run (Stage 4) keeps its old area id and check
     name, even when the finding's `area` now differs.
-  - `area`: the area id from [`rubric.md`](../rubric.md).
+  - `area`: the area id from [`rubric.md`](../rubric.md); `aggregate.py` writes
+    it to `domain`, and takes the key's first segment when it is left out.
   - `severity`: `blocker`, `high`, `med` or `low`.
-  - `title`, `evidence`, `fix`, and `effort` (`S`, `M` or `L`).
+  - `claim`, `evidence` (`{type, ref}` objects; a plain string is taken as a
+    `text` ref), `fix`, and `effort` (`S`, `M` or `L`).
   - `rule_source`: where the rule comes from (the fleet row's source cell, a
-    repo document `file:line`, or a named standard), or `null`.
+    repo document `file:line`, or a named standard) as a string, or
+    `{source, revision}` when the revision read is known, or `null`.
   - `also_reported_by`: lens names only: those Stage 3's `lens_reporters()` gave,
     plus the other lenses from Stage 4's merge; `[]` when none.
   - `package`: the package the finding is in, or `null`.

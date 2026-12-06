@@ -47,6 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 ### Fixed
 
+- `repo-audit`: the composed run's `findings.json` is now always findings schema version 2. Before, the orchestrator wrote it by hand from a field list, and some runs wrote an invented version string, findings with no run id, or a `rule_source` nested inside itself, so the file failed the schema. `aggregate.py write` now builds it: it sets the version, gives every finding the run's ids, keeps `rule_source` flat, and refuses an invalid document rather than writing it. `render.py` reads the v2 file and still accepts the older page shape (#850).
 - `repo-audit`: a finding that two domains reported now reaches the page with its `also_reported_by` in lens names (`code`, `architecture`, `product`, `design`, `market`), which findings schema version 2 requires. The aggregator holds domain names there (`tests`, `hygiene`, `ux`), and only a prose step told the orchestrator to convert them, so a skipped step left findings that failed the schema. `aggregate.py`'s new `lens_reporters()` does the conversion: a folded finding counts under the lens of the area it reported, any other domain under the lens of its first area, and a name that maps to no lens is refused. The schema is unchanged (#843).
 
 ## [4.1.0] - 2026-11-25

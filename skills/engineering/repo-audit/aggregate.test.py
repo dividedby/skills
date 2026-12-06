@@ -11,7 +11,9 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from collections.abc import Sequence
 from importlib.machinery import SourceFileLoader
@@ -495,6 +497,254 @@ class LensReporters(unittest.TestCase):
         for name, agg in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 self.lenses(agg)
+
+
+RUN = {"run_id": "abc1234-20261205T1600Z", "skill_commit": "b823dac"}
+RUN["subject_commit"] = "1234567"
+
+
+class CombinedDocument(unittest.TestCase):
+    """The combined `findings.json` is built by `combined_document`, never by hand
+    (#850): v2, one run id on every finding, `rule_source` flat."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.check = _load("_agg_cd_check", HERE / "evals" / "findings_check.py")
+        cls.mf = _load(
+            "_agg_cd_migrate", REPO / "shared" / "audit" / "migrate_findings.py"
+        )
+        v2 = cls.mf.migrate(
+            json.loads((HERE / "evals" / "sample-findings.json").read_text())
+        )
+        cls.sections = {
+            k: v for k, v in v2.items() if k not in ("schema_version", "findings")
+        }
+        cls.worker = v2["findings"][0]
+
+    def worker_finding(self, fid: str, domain: str, area: str, **kw) -> dict:
+        f = copy.deepcopy(self.worker)
+        f.update(
+            id=fid,
+            key=f"{area}:{fid}:src/app.py",
+            domain=domain,
+            check_id=fid,
+            run_id="worker-run",
+            evidence=[{"type": "file", "ref": f"{fid}.py:1"}],
+            rule_source={"source": "docs/rules.md:3", "revision": "abc1234"},
+        )
+        f.update(kw)
+        return f
+
+    def page_findings(self) -> list[dict]:
+        agg = ag.aggregate(
+            ("tests", "hygiene"),
+            [
+                done("tests", self.worker_finding("tests-1", "tests", "tests")),
+                done(
+                    "hygiene",
+                    self.worker_finding("repo-hygiene-1", "hygiene", "repo-hygiene"),
+                ),
+            ],
+            ROSTER_OWNERS,
+        )
+        return ag.lens_reporters(agg, ROSTER_OWNERS, self.check.AREA_OWNER)
+
+    def build(self, findings=None, sections=None, **run) -> dict:
+        return ag.combined_document(
+            self.page_findings() if findings is None else findings,
+            copy.deepcopy(self.sections) if sections is None else sections,
+            validate=self.mf.validate,
+            **{**RUN, **run},
+        )
+
+    def test_output_is_v2_with_the_run_id_on_every_finding(self):
+        doc = self.build()
+        self.assertEqual(doc["schema_version"], 2)
+        self.assertEqual(self.mf.validate(doc), [])
+        self.assertEqual(len(doc["findings"]), 2)
+        for f in doc["findings"]:
+            self.assertEqual(f["run_id"], RUN["run_id"])
+            self.assertEqual(f["skill_commit"], RUN["skill_commit"])
+            self.assertEqual(f["subject_commit"], RUN["subject_commit"])
+            self.assertIsInstance(f["rule_source"]["source"], str)
+        # domain is the rubric area, as the migrator and render.py read it
+        self.assertEqual(
+            [f["domain"] for f in doc["findings"]], ["tests", "repo-hygiene"]
+        )
+        # the eval harness scores it as it is, with no migration step
+        v2, errors = self.check.to_v2(doc)
+        self.assertEqual((v2, errors), (doc, []))
+
+    def test_rule_source_is_flattened_from_every_accepted_form(self):
+        cases = {
+            "string": (
+                "docs/rules.md:3",
+                {"source": "docs/rules.md:3", "revision": None},
+            ),
+            "null": (None, {"source": None, "revision": None}),
+            "v2 object": (
+                {"source": "OWASP ASVS 4.0.3", "revision": "4.0.3"},
+                {"source": "OWASP ASVS 4.0.3", "revision": "4.0.3"},
+            ),
+        }
+        for name, (given, expected) in cases.items():
+            with self.subTest(name):
+                f = self.worker_finding("tests-1", "tests", "tests", rule_source=given)
+                self.assertEqual(
+                    self.build([f])["findings"][0]["rule_source"], expected
+                )
+
+    def test_area_decides_the_domain_over_a_reused_keys_segment(self):
+        f = self.worker_finding("tests-1", "tests", "tests")
+        f["area"] = "code-quality"
+        out = self.build([f])["findings"][0]
+        self.assertEqual((out["domain"], out["key"]), ("code-quality", f["key"]))
+        self.assertNotIn("area", out)
+
+    def test_a_main_session_finding_gets_the_v2_fields_it_lacks(self):
+        f = {
+            "id": "fs-R3",
+            "key": "repo-hygiene:R3:README.md",
+            "severity": "low",
+            "claim": "README has no licence line",
+            "evidence": ["README.md:1"],
+            "fix": "Add one",
+            "effort": "S",
+        }
+        out = self.build([f])["findings"][0]
+        self.assertEqual(out["check_id"], "R3")
+        self.assertEqual(out["evidence"], [{"type": "text", "ref": "README.md:1"}])
+        self.assertEqual(out["rule_source"], {"source": None, "revision": None})
+        self.assertEqual((out["kind"], out["verification"]), ("unknown", "unknown"))
+        self.assertEqual((out["package"], out["also_reported_by"]), (None, []))
+
+    def test_hand_shaped_input_is_refused(self):
+        worker = self.worker_finding
+        cases = {
+            # workspace-clean in the #850 comparison
+            "nested rule_source.source": {
+                "findings": [
+                    worker(
+                        "tests-1",
+                        "tests",
+                        "tests",
+                        rule_source={
+                            "source": {"source": None, "revision": None},
+                            "revision": None,
+                        },
+                    )
+                ]
+            },
+            "rule_source object with other keys": {
+                "findings": [
+                    worker("tests-1", "tests", "tests", rule_source={"url": "x"})
+                ]
+            },
+            # single-script in the #850 comparison
+            "a schema_version in the sections": {
+                "sections": {**self.sections, "schema_version": "repo-audit/1"}
+            },
+            "findings in the sections": {"sections": {**self.sections, "findings": []}},
+            "a missing section": {
+                "sections": {k: v for k, v in self.sections.items() if k != "scorecard"}
+            },
+            "a v1 finding": {"findings": [self.mf.downgrade_finding(self.worker)]},
+            "a finding missing its claim": {
+                "findings": [{k: v for k, v in self.worker.items() if k != "claim"}]
+            },
+            "two findings with one id": {
+                "findings": [
+                    worker("t-1", "tests", "tests"),
+                    worker("t-1", "tests", "tests"),
+                ]
+            },
+            "no run id": {"run_id": ""},
+            "a malformed commit": {"subject_commit": "HEAD"},
+            "a section that fails the schema": {
+                "sections": {**self.sections, "lens_coverage": [{"lens": "nope"}]}
+            },
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.build(**kwargs)
+
+    def test_inputs_are_not_mutated(self):
+        findings, sections = self.page_findings(), copy.deepcopy(self.sections)
+        before = copy.deepcopy((findings, sections))
+        self.build(findings, sections)
+        self.assertEqual((findings, sections), before)
+
+
+class WriteCli(unittest.TestCase):
+    """`python3 aggregate.py write` writes findings.json only when it is valid v2."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        cd = CombinedDocument()
+        CombinedDocument.setUpClass()
+        self.input = {
+            **RUN,
+            "findings": cd.page_findings(),
+            "sections": copy.deepcopy(cd.sections),
+        }
+        self.src = self.dir / "findings-input.json"
+        self.out = self.dir / "findings.json"
+
+    def run_cli(self, doc) -> subprocess.CompletedProcess:
+        self.src.write_text(json.dumps(doc))
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(HERE / "aggregate.py"),
+                "write",
+                str(self.src),
+                "-o",
+                str(self.out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_writes_valid_v2(self):
+        proc = self.run_cli(self.input)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        doc = json.loads(self.out.read_text())
+        self.assertEqual(doc["schema_version"], 2)
+        self.assertTrue(all(f["run_id"] == RUN["run_id"] for f in doc["findings"]))
+
+    def test_refuses_and_writes_nothing(self):
+        bad = copy.deepcopy(self.input)
+        bad["findings"][0]["rule_source"] = {
+            "source": {"source": None},
+            "revision": None,
+        }
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("rule_source", proc.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_unreadable_input_exits_2(self):
+        self.src.write_text("{not json")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(HERE / "aggregate.py"),
+                "write",
+                str(self.src),
+                "-o",
+                str(self.out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(self.out.exists())
 
 
 class SelectorIntoAggregate(unittest.TestCase):

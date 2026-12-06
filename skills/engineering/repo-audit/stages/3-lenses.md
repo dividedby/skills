@@ -173,18 +173,13 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
      first-listed area, and keeps a lens name as it is; it drops the kept finding's
      own lens and repeats, and raises on a name or area with no lens. Log the error
      and stop the run there.
-4. **Page findings.** Stage 6's `findings.json` is the shape in
-   [`evals/findings.schema.json`](../evals/findings.schema.json). Convert each kept
-   finding with the migrator's downgrade rule (`downgrade_finding` in
-   `migrate_findings.py`, from `shared/migrate_findings.py` beside this skill or
-   `shared/audit/migrate_findings.py` in a checkout; when neither loads, apply the
-   rule by hand): set `domain` to the rubric area first, then `area` is that area,
-   `title` the claim, `evidence` the refs, `rule_source` the source, `also_reported_by`
-   the lens names from step 3, and `id` is `<area>-<n>`. The v2-only fields
-   (lifecycle, confidence, proof, verification, limitations) stay in the
-   scratchpad record for Stage 4 and the diff. The scorecard and coverage rows of an
-   area are the worker's own rows where it rated the area, else the Not-assessed
-   rows above; `overall` follows [`rubric.md`](../rubric.md).
+4. **Page findings.** Keep each kept finding in v2, as `lens_reporters()` returned
+   it, in `<scratchpad>/page-findings.json`, and give it its page `id`,
+   `<area>-<n>`. Never convert it to the page shape by hand: Stage 6's
+   `aggregate.py write` builds `findings.json` from these findings, and
+   `render.py` turns that into the page shape itself. The scorecard and coverage
+   rows of an area are the worker's own rows where it rated the area, else the
+   Not-assessed rows above; `overall` follows [`rubric.md`](../rubric.md).
 
 **Done when:** every launched worker has returned, been stopped or been marked
 failed, each one's report file exists, or its areas are marked "Not assessed", the

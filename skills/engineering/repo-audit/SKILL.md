@@ -29,7 +29,9 @@ Defers:
 - [`selector_parser.py`](./selector_parser.py), a supporting script (not a skill):
   parses the arguments. Python standard library only.
 - [`aggregate.py`](./aggregate.py), a supporting script (not a skill): combines
-  the workers' results into one run record. Python standard library only.
+  the workers' results into one run record, and its `write` command is the only
+  writer of the run's `findings.json` (findings schema v2). Python standard
+  library only.
 - Playwright in a scratch install ([`probe.md`](./probe.md), a supporting file,
   not a skill) for web-app capture and the UI probe; the project's own run
   tooling for other types; the built-in browser pane, opened on a short-lived
@@ -360,8 +362,9 @@ log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
   [`snippets.html`](./snippets.html) only for a mockup frame other than the
   template's browser frame.
 - **Stage 6, Publish:** read [`stages/6-publish.md`](./stages/6-publish.md). The
-  schemas are read when `findings.json` and `page-extra.json` are written;
-  [`render.py`](./render.py) and [`scrub.py`](./scrub.py) are run, not read.
+  schemas are read when `findings.json`'s input and `page-extra.json` are
+  written; [`aggregate.py`](./aggregate.py) `write`, [`render.py`](./render.py)
+  and [`scrub.py`](./scrub.py) are run, not read.
 
 ---
 

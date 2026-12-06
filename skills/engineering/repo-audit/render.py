@@ -4,14 +4,19 @@
 
 The page's markup is template.html, read at run time: its `<!-- repeat: name -->`
 blocks are cloned once per item and its `{{TOKEN}}` placeholders filled. What
-the page says comes from two files. findings.json (evals/findings.schema.json)
-supplies everything computed: the header's commit and branch, the verdict pill,
+the page says comes from two files. findings.json supplies everything computed: the header's commit and branch, the verdict pill,
 the blockers, the scorecard and coverage tables, the finding rows and their
 order, the "Since the last run" section. page-extra.json
 (page-extra.schema.json) supplies what only the main session writes: the
 prose, the plan, the fleet-standards rows, extra tables, screenshots, mockups,
 research. Verdicts and severities are copied from findings.json, never worked
 out here.
+
+findings.json is findings schema v2, as `aggregate.py write` builds it: it is
+checked against shared/findings.v2.schema.json (the skill's bundle, else the
+checkout's shared/audit/) and turned into the page shape
+(evals/findings.schema.json) with the migrator's `downgrade`. A document with no
+`schema_version` is taken as the page shape itself, as earlier runs wrote it.
 
 Escaping: every string from findings.json, and the plain `text` fields of
 page-extra.json, is HTML-escaped. `prose` fields are trusted inline HTML, parsed
@@ -1437,6 +1442,34 @@ def _read_json(path: Path) -> Any:
         raise InputError(f"{path.name} is not JSON ({exc.msg}, line {exc.lineno})")
 
 
+def _load_migrator() -> Any:
+    """migrate_findings.py from the skill's shared/ bundle, else the checkout's."""
+    for path in (
+        HERE / "shared" / "migrate_findings.py",
+        HERE.parents[2] / "shared" / "audit" / "migrate_findings.py",
+    ):
+        spec = importlib.util.spec_from_file_location("_repo_audit_migrate", path)
+        if path.is_file() and spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise InputError("cannot load migrate_findings.py from shared/")
+
+
+def page_findings(findings: Any) -> tuple[Any, list[str]]:
+    """The page shape of findings.json and the v2 schema errors that stop it.
+
+    A v2 document is validated, then downgraded; one with no `schema_version` is
+    returned as it is, for the page-shape schema check."""
+    if not isinstance(findings, dict) or "schema_version" not in findings:
+        return findings, []
+    migrator = _load_migrator()
+    errors = [f"findings.json {e}"[:MAX_MESSAGE] for e in migrator.validate(findings)]
+    if errors:
+        return findings, errors
+    return migrator.downgrade(findings), []
+
+
 def schema_errors(findings: Any, extra: Any) -> list[str]:
     checker = _load_checker()
     out = []
@@ -1451,6 +1484,9 @@ def schema_errors(findings: Any, extra: Any) -> list[str]:
 
 def render(findings: Any, extra: Any, template: str, base: Path) -> str:
     """Validate both documents, then build the page."""
+    findings, errors = page_findings(findings)
+    if errors:
+        raise RenderError(errors)
     errors = schema_errors(findings, extra)
     if errors:
         raise RenderError(errors)
