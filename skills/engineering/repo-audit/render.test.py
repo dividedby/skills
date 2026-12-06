@@ -1010,6 +1010,37 @@ class Inputs(unittest.TestCase):
         self.assertIn("a row has 4 cells, the head 5", failures(f, x))
 
 
+class V2Input(unittest.TestCase):
+    """findings.json is v2 (#850): render.py validates it as v2 and builds the same
+    page as from its page-shape (v1) equivalent."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mf = findings_check._load_migrator()
+        assert cls.mf is not None
+
+    def test_v2_builds_the_same_page_as_its_page_shape(self):
+        f, x = docs()
+        self.assertEqual(build(self.mf.migrate(f), x), build(f, x))
+
+    def test_invalid_v2_is_refused_without_building(self):
+        cases = {
+            "missing required 'run_id'": lambda d: d["findings"][0].pop("run_id"),
+            "rule_source.source: expected string|null": lambda d: d["findings"][0][
+                "rule_source"
+            ].update(source={"source": None}),
+            "schema_version: 'repo-audit/1' is not 2": lambda d: d.update(
+                schema_version="repo-audit/1"
+            ),
+        }
+        for expected, mutate in cases.items():
+            with self.subTest(expected):
+                f, x = docs()
+                doc = self.mf.migrate(f)
+                mutate(doc)
+                self.assertIn(expected, failures(doc, x))
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
