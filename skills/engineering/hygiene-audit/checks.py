@@ -5,8 +5,8 @@ Standard library and git only. Reads the audited repo (tracked files through
 a file or changes the repo. The model-judged checks (onboarding, docs-command-
 drift, agent-instructions) are not here; they are prose in playbook.md.
 
-Checks: ci-tests-wired, ci-gate-wiring, workflow-parse, lockfile, gate-rows and
-fleet-standards. Each yields a CheckResult with a status from the audit status
+Checks: ci-tests-wired, ci-gate-wiring, workflow-parse, lockfile,
+duplicate-file, gate-rows and fleet-standards. Each yields a CheckResult with a status from the audit status
 vocabulary (shared/status.py, the bundled shared/audit/status.py, loaded once by
 `load_helper`). A check that could not run is `error`, never
 `pass`. Workflow YAML is read only through shared/audit/yaml_subset.py, resolved
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import importlib.util
 import json
 import os
@@ -43,6 +44,7 @@ CHECK_IDS = (
     "ci-gate-wiring",
     "workflow-parse",
     "lockfile",
+    "duplicate-file",
     "gate-rows",
     "fleet-standards",
 )
@@ -124,10 +126,13 @@ class Repo:
         tracked: Iterable[str],
         reader: Callable[[str], str],
         has_remote: bool = False,
+        special: Iterable[str] = (),
     ) -> None:
         self.tracked: list[str] = sorted(tracked)
         self._reader = reader
         self.has_remote = has_remote
+        # Tracked symlinks and submodules: not files whose text can be compared.
+        self.special: frozenset[str] = frozenset(special)
 
     def read(self, path: str) -> str:
         return self._reader(path)
@@ -158,8 +163,16 @@ class Repo:
             "-C",
             str(root),
         ]
-        listing = _git(base + ["ls-files", "-z"])
-        tracked = [p for p in listing.split("\0") if p]
+        listing = _git(base + ["ls-files", "-s", "-z"])
+        tracked: dict[str, None] = {}  # ordered; one entry per merge stage
+        special: list[str] = []
+        for entry in filter(None, listing.split("\0")):
+            meta, _, path = entry.partition("\t")
+            if path in tracked:
+                continue
+            tracked[path] = None
+            if meta.split(" ")[0] in ("120000", "160000"):
+                special.append(path)
         has_remote = bool(_git(base + ["remote"]).strip())
 
         def reader(path: str) -> str:
@@ -168,7 +181,7 @@ class Repo:
                 raise OSError(f"{path} resolves outside the repo")
             return target.read_text(encoding="utf-8")
 
-        return cls(tracked, reader, has_remote)
+        return cls(tracked, reader, has_remote, special)
 
 
 def _git(cmd: list[str]) -> str:
@@ -715,6 +728,145 @@ def lockfile(repo: Repo, exempt: bool = False) -> CheckResult:
     return CheckResult(check, PASS)
 
 
+# ------------------------------------------------------------- duplicate-file
+
+_BACKUP_SUFFIX = re.compile(r"^(?P<live>.+?)(?:\.orig|\.bak|\.old|~)$")
+_BACKUP_STEM = re.compile(
+    r"^(?P<stem>.+?)(?:\.orig|\.bak|\.old|[_-]old| copy(?: \d+)?)(?P<ext>\.[^.]+)$"
+)
+_BACKUP_NOEXT = re.compile(r"^(?P<live>[^.]+?) copy(?: \d+)?$")
+_DUP_VENDORED = _VENDORED + ("third_party/", "third-party/", "vendored/")
+_GENERATED_DIRS = ("dist/", "build/", "out/", "generated/", "__generated__/")
+_GENERATED_NAMES = re.compile(
+    r"(\.min\.(js|css)|\.map|_pb2\.pyi?|\.pb\.go|\.generated\.[^.]+|\.g\.dart)$"
+)
+_LICENCE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE)([.-].*)?$", re.IGNORECASE)
+_LOCKFILES = frozenset(_NODE_LOCKS + _PY_LOCKS + ("Cargo.lock", "go.sum"))
+# A copy shorter than this many non-blank lines is boilerplate (an empty
+# __init__.py, a .nvmrc), not a maintained duplicate.
+DUP_MIN_LINES = 3
+
+
+def live_twins(path: str) -> list[str]:
+    """Paths a backup-style name is a copy of, in the same folder: tool.orig.py
+    -> tool.py, alu_old.v -> alu.v, x.bak -> x, 'a copy 2.md' -> a.md, x~ -> x."""
+    folder, _, name = path.rpartition("/")
+    names = []
+    for pattern in (_BACKUP_SUFFIX, _BACKUP_NOEXT):
+        m = pattern.match(name)
+        if m:
+            names.append(m["live"])
+    m = _BACKUP_STEM.match(name)
+    if m:
+        names.append(m["stem"] + m["ext"])
+    return [f"{folder}/{n}" if folder else n for n in names if n and n != name]
+
+
+def _gitattribute_patterns(repo: Repo) -> list[str]:
+    """Patterns `.gitattributes` marks linguist-generated or linguist-vendored."""
+    if not repo.has(".gitattributes"):
+        return []
+    out = []
+    for line in repo.read(".gitattributes").splitlines():
+        parts = line.split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        for attr in parts[1:]:
+            name, _, value = attr.partition("=")
+            if name in ("linguist-generated", "linguist-vendored") and value in (
+                "",
+                "true",
+            ):
+                out.append(parts[0])
+    return out
+
+
+def _matches(pattern: str, path: str) -> bool:
+    pattern = pattern.lstrip("/")
+    if "/" not in pattern.rstrip("/"):
+        return any(
+            fnmatch.fnmatchcase(part, pattern.rstrip("/")) for part in path.split("/")
+        )
+    if pattern.endswith("/"):
+        pattern += "**"
+    return fnmatch.fnmatchcase(path, pattern.replace("**", "*"))
+
+
+def _excluded(path: str, marked: list[str]) -> bool:
+    """Generated, vendored, a lockfile or a licence: copies on purpose."""
+    name = path.rpartition("/")[2]
+    slashed = "/" + path
+    return (
+        any("/" + d in slashed for d in _DUP_VENDORED + _GENERATED_DIRS)
+        or bool(_GENERATED_NAMES.search(name))
+        or name in _LOCKFILES
+        or bool(_LICENCE.match(name))
+        or any(_matches(p, path) for p in marked)
+    )
+
+
+def _normalised(text: str) -> str:
+    """Text with line endings, trailing whitespace and blank lines ignored."""
+    lines = (ln.rstrip() for ln in text.replace("\r\n", "\n").split("\n"))
+    return "\n".join(ln for ln in lines if ln)
+
+
+def duplicate_file(repo: Repo) -> CheckResult:
+    """Tracked copies: a backup-style name beside its live file, or files whose
+    text is the same once line endings, trailing whitespace and blank lines are
+    ignored. Generated, vendored, lockfile and licence paths, symlinks,
+    submodules, binary files and copies under DUP_MIN_LINES lines are out."""
+    check = "duplicate-file"
+    if not repo.tracked:
+        return CheckResult(check, NOT_APPLICABLE, "no tracked files")
+    marked = _gitattribute_patterns(repo)
+    candidates = [
+        p for p in repo.tracked if p not in repo.special and not _excluded(p, marked)
+    ]
+    live = set(candidates)
+    copies: dict[str, str] = {}
+    lone: list[str] = []
+    for path in candidates:
+        twins = [t for t in live_twins(path) if t in live]
+        if twins:
+            copies[path] = f"{path}: backup-style name beside {twins[0]}"
+        elif live_twins(path):
+            lone.append(path)
+    groups: dict[str, list[str]] = {}
+    for path in candidates:
+        try:
+            text = repo.read(path)
+        except UnicodeDecodeError:
+            continue  # binary: only its name is checked
+        body = _normalised(text)
+        if body.count("\n") + 1 < DUP_MIN_LINES or not body:
+            continue
+        groups.setdefault(body, []).append(path)
+    for paths in groups.values():
+        first = next((p for p in paths if p not in copies), paths[0])
+        for path in paths:
+            if path == first:
+                continue
+            if path in copies:
+                copies[path] += " (same content)"
+            else:
+                copies[path] = f"{path}: same content as {first}"
+    notes = []
+    if lone:
+        notes.append(
+            "backup-style names with no live twin, not duplicates: " + ", ".join(lone)
+        )
+    if copies:
+        detail = "; ".join(copies[p] for p in sorted(copies))
+        return CheckResult(
+            check,
+            FAIL,
+            paths=sorted(copies),
+            detail="; ".join([detail, *notes]),
+        )
+    return CheckResult(check, PASS, detail="; ".join(notes) or None)
+
+
 # ----------------------------------------------------------------- exemptions
 
 _EXEMPTION_WORDS = {
@@ -969,6 +1121,7 @@ def run(
         with_workflows("ci-gate-wiring", lambda w: ci_gate_wiring(w, gates)),
         with_workflows("workflow-parse", workflow_parse),
         _guard("lockfile", lambda: lockfile(repo, "lockfile" in exempt)),
+        _guard("duplicate-file", lambda: duplicate_file(repo)),
         _guard("gate-rows", lambda: gate_rows(repo, gate_table)),
         _guard("fleet-standards", lambda: fleet_standards(fleet)),
     ]

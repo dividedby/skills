@@ -1,7 +1,7 @@
 ---
 name: hygiene-audit
 description: >
-  User-invoked, read-only audit of whether a maintainer or agent can understand, verify and maintain a repo against its own policies: onboarding, documented-command drift, agent readiness, CI wiring, lockfiles and, for fleet repos, the fleet standards. Writes findings.json (v2) and a short report.
+  User-invoked, read-only audit of whether a maintainer or agent can understand, verify and maintain a repo against its own policies: onboarding, documented-command drift, agent readiness, CI wiring, lockfiles, leftover file copies and, for fleet repos, the fleet standards. Writes findings.json (v2) and a short report.
 disable-model-invocation: true
 ---
 
@@ -18,6 +18,7 @@ Defers:
 - [`playbook.md`](./playbook.md): what to check and how to judge it. The playbook is
   the same standalone and under an orchestrator.
 - [`checks.py`](./checks.py): the deterministic checks (CI wiring, lockfiles,
+  duplicate files,
   workflow parsing, gate rows, the fleet section's status logic). Python
   standard library only; the model runs it and does not reimplement it.
 - `shared/` (this folder): the findings schema, the check status and run state
