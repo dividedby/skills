@@ -26,8 +26,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SKILL_REL = HERE.relative_to(REPO)
 
-# A path into evals/: `evals/...` in prose or a link, or a `"evals"` path part in code.
-EVALS_REF = re.compile(r"""evals/|["']evals["']""")
+# Any mention of the evals folder: a path, a link, a quoted or bare path part.
+EVALS_REF = re.compile(r"\bevals\b")
 # Not read by a run: the eval folder itself, the shared/ bundle (a copy of
 # shared/audit/, checked there), caches and tests.
 SKIPPED_DIRS = {"evals", "shared", "__pycache__"}
@@ -80,11 +80,12 @@ class NoEvalsReferences(unittest.TestCase):
             (root / "evals").mkdir()
             (root / "stages" / "x.md").write_text("see [a](../evals/a.py)\n")
             (root / "tool.py").write_text('P = HERE / "evals" / "a.json"\n')
+            (root / "bare.py").write_text("P = HERE / evals\n")
             (root / "tool.test.py").write_text('P = HERE / "evals"\n')
             (root / "evals" / "a.py").write_text('P = "evals/"\n')
             self.assertEqual(
                 [h.split(":")[0] for h in evals_refs(root)],
-                [str(Path("stages") / "x.md"), "tool.py"],
+                ["bare.py", str(Path("stages") / "x.md"), "tool.py"],
             )
 
 
