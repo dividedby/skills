@@ -154,6 +154,14 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    `rule_source` is the OWASP cheat sheet for `service-privilege`
    and the benchmark URL with its edition as `revision` for `cis-docker`.
    Fixes are written down, never made.
+   Before either leaves scratch, run the verdict gate,
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
+   while the area is not applicable, gives a Not-assessed reason on its scorecard
+   or coverage row, or records no method. Fix the document, never the gate: an
+   area that is not applicable, or that could not be judged, is `not_assessed`
+   with its reason; a gap in an area judged on its other checks goes under the coverage
+   row's `skipped_methods`.
 
 ### Provider and module review (sandboxed)
 
