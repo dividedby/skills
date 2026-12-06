@@ -103,7 +103,7 @@ def _rows(value: Any) -> list[dict]:
 
 def _reason(row: dict | None) -> str:
     value = row.get("not_assessed_reason") if row else None
-    return value.strip() if isinstance(value, str) else ""
+    return value if isinstance(value, str) else ""
 
 
 def verdict_problems(doc: Any) -> list[str]:
