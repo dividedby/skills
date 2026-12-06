@@ -116,5 +116,132 @@ class ScannerStatusTests(unittest.TestCase):
         self.assertEqual(st.check_status_from_scanner(outcome), "pass")
 
 
+def _doc(card: dict, cov: dict | None = None, packages: list | None = None) -> dict:
+    """A findings v2 document holding one area row and its coverage row."""
+    row = {
+        "area": "repo-hygiene",
+        "applies": True,
+        "verdict": "ready",
+        "not_assessed_reason": None,
+        "top_finding": None,
+        **card,
+    }
+    coverage = {
+        "area": row["area"],
+        "read": True,
+        "ran": False,
+        "measured": False,
+        "browsed": False,
+        "not_assessed_reason": None,
+        "skipped_methods": [],
+        **(cov or {}),
+    }
+    return {
+        "scorecard": {"areas": [row], "packages": packages or []},
+        "coverage": [coverage],
+    }
+
+
+class VerdictProblemTests(unittest.TestCase):
+    """An area can never claim readiness that its own coverage does not support."""
+
+    def test_pass_verdicts_with_a_gap_or_no_applicability_are_refused(self):
+        cases = {
+            "area row reason": ({"not_assessed_reason": "Needs X: a remote"}, None),
+            "coverage row reason": ({}, {"not_assessed_reason": "3 values unsourced"}),
+            "does not apply": ({"applies": False}, None),
+            "no method recorded": ({}, {"read": False}),
+        }
+        for verdict in ("ready", "ready_with_fixes"):
+            for name, (card, cov) in cases.items():
+                with self.subTest(verdict=verdict, case=name):
+                    problems = st.verdict_problems(
+                        _doc({"verdict": verdict, **card}, cov)
+                    )
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("repo-hygiene", problems[0])
+
+    def test_honest_rows_pass(self):
+        cases = {
+            "ready, nothing skipped": ({}, None),
+            "gap declared as a skipped method": (
+                {"verdict": "ready_with_fixes"},
+                {"skipped_methods": [{"method": "fleet-standards", "reason": "x"}]},
+            ),
+            "not assessed with its reason": (
+                {"verdict": "not_assessed", "not_assessed_reason": "Needs X"},
+                {"not_assessed_reason": "Needs X"},
+            ),
+            "does not apply, not assessed": (
+                {
+                    "applies": False,
+                    "verdict": "not_assessed",
+                    "not_assessed_reason": "n/a",
+                },
+                None,
+            ),
+            "not ready despite a gap": (
+                {"verdict": "not_ready", "not_assessed_reason": "Needs X"},
+                None,
+            ),
+        }
+        for name, (card, cov) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(st.verdict_problems(_doc(card, cov)), [])
+
+    def test_not_assessed_needs_a_reason_on_its_scorecard_row(self):
+        for cov in (None, {"not_assessed_reason": "Needs X"}):
+            with self.subTest(cov=cov):
+                doc = _doc({"verdict": "not_assessed"}, cov)
+                self.assertEqual(len(st.verdict_problems(doc)), 1)
+
+    def test_package_pass_verdict_with_a_reason_is_refused(self):
+        pkg = {
+            "package": "web",
+            "type": "app",
+            "verdict": "ready",
+            "not_assessed_reason": "not built",
+            "top_finding": None,
+        }
+        problems = st.verdict_problems(_doc({}, None, [pkg]))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("web", problems[0])
+
+    def test_cli_exit_code_follows_the_problems(self):
+        import json
+        import subprocess
+        import tempfile
+
+        script = Path(st.__file__)
+        for card, code in (({}, 0), ({"applies": False}, 1)):
+            with self.subTest(card=card), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "findings.json"
+                path.write_text(json.dumps(_doc(card)))
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(script), "check-verdicts", str(path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+
+    def test_cli_unreadable_document_is_an_error_not_a_pass(self):
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(Path(st.__file__)),
+                "check-verdicts",
+                "/nonexistent.json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

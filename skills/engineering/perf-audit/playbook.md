@@ -200,6 +200,14 @@ checks a file of finished records, for a repo that commits its own.
 8. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad ([Findings](#findings),
    [Report](#report)). Fixes are written down, never applied.
+   Before either leaves scratch, run the verdict gate,
+   `python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
+   while the area is not applicable, gives a Not-assessed reason on its scorecard
+   or coverage row, or records no method. Fix the document, never the gate: an
+   area that is not applicable, or that could not be judged, is `not_assessed`
+   with its reason; a gap in an area judged on its other checks goes under the
+   coverage row's `skipped_methods`.
 
 ## Metrics
 
