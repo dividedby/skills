@@ -983,7 +983,7 @@ def _slug_names(slug: str, name: str) -> bool:
 
 
 class Tidied(NamedTuple):
-    held_files: list[Path]  # removed, but held a file or link when removed
+    removed_with_files: list[Path]  # removed, but held a file or link when removed
     kept: list[Path]  # not a real folder (a link), or could not be removed
 
 
@@ -1858,7 +1858,7 @@ def run_canary(
     problems += [
         f"{path} was created for the canary's folder and held files, so Claude "
         "Code keeps per-project state such as memory for these runs; removed"
-        for path in tidied.held_files
+        for path in tidied.removed_with_files
     ]
     problems += [
         f"{path} was created for the canary's folder and could not be removed "
@@ -1897,7 +1897,7 @@ def user_config_leaks(stream: str, home: Path) -> list[str]:
     user agents and skills) or that names a path under ~/.claude, and a plugin
     installed under ~/.claude. A missing report or init event fails: the check
     never passes on absence."""
-    user_dirs = {str(home / ".claude"), str((home / ".claude").resolve())}
+    user_dirs = {"~/.claude", str(home / ".claude"), str((home / ".claude").resolve())}
     report = str(parse_stream_result(stream).get("result") or "")
     if CONTEXT_HEADING not in report:
         return [f"no {CONTEXT_COMMAND} report, so the check proves nothing"]

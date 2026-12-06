@@ -2891,6 +2891,8 @@ class RunnerTests(unittest.TestCase):
                 leaks = run_evals.user_config_leaks(fake_context(leak), Path.home())
                 self.assertEqual(len(leaks), 1, leaks)
                 self.assertIn(shows, leaks[0])
+        tilde = fake_context().replace("/out/live/x/CLAUDE.md", "~/.claude/rules/r.md")
+        self.assertEqual(len(run_evals.user_config_leaks(tilde, Path.home())), 1)
 
     def test_the_user_config_check_runs_context_with_the_runs_guard_flags(self):
         for run in run_evals.first_run_per_arm(self.runs):
