@@ -84,7 +84,7 @@ runner's measures use only each plant's `paths`, `check` and `checked_at`
 - **planted findings:** a finding matches on its `key`, split into `<area>:<check>:<path>`: the key's area is in the expectation's `areas`, its path is in `paths`, and its check name matches the `check` regex (case-insensitive). The finding's own `area` field is not used. Area and path follow from the fixture; the check name is the model's wording, so the regex is loose and `SKILL.md` fixes the canonical names. A failure prints the nearest finding.
 - **depth gaps:** `quick` launches only the `code` and `architecture` lenses. A planted finding whose owner lens did not run (`checked_at` lacks `quick`) is checked as a depth gap instead: its `gap_area` is Not assessed with a reason starting `Depth`. The README command, the docs-only duplicate and the static-site findings are asserted as findings only with `--depth standard`.
 - **no silent gap:** all 16 areas have a scorecard row and a coverage row; every not-applicable or Not-assessed area has a reason.
-- **repo unchanged:** the runner compares `git status --porcelain --ignored`, `HEAD` and a hash of every file, `.git`'s included, and every folder and symlink (a new empty folder or a folder symlink counts) before and after. Runs and the runner use git with `GIT_OPTIONAL_LOCKS=0`, so a `git status` never rewrites the index and reads as a change.
+- **repo unchanged:** the runner compares `git status --porcelain --ignored`, `HEAD` and a hash of every file, `.git`'s included, and every folder and symlink (a new empty folder or a folder symlink counts) before and after. Runs and the runner use git with `GIT_OPTIONAL_LOCKS=0`, so a `git status` never rewrites the index and reads as a change. One folder is not a change: Claude Code 2.1.309 makes an empty `.claude/.cc-writes/` in its working folder to stage writes, so a new, empty `.claude/.cc-writes/` is ignored, and so is a new `.claude/` that holds nothing else. A file in either, a link named `.cc-writes`, or anything else in a new `.claude/` still counts.
 
 ## Not covered here
 
@@ -135,7 +135,8 @@ can write is shared with a later run:
   outside the Read deny. Auto memory is off (`autoMemoryEnabled: false` in the
   settings and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the env; both names are
   in Claude Code 2.1.309), sessions are not persisted, and no two runs share a
-  cwd. Claude Code still makes an empty `~/.claude/projects/<slug>/` (with an empty `memory/`) for each cwd: after each preflight, canary and run the runner removes the one made for that cwd if it holds no file, and never one that existed before. One that holds a file is left in place and reported, and fails the canary.
+  cwd. Claude Code still makes `~/.claude/projects/<slug>/` for a cwd: an empty `memory/` when auto memory is on, and `<session>/subagents/*.meta.json` when a run starts subagents, even with `--no-session-persistence`. After each preflight, canary, user-config check and run, the runner removes the folder made for that cwd since the spawn started, files included, and never one that existed before. It never follows a link: a top folder that is a link is kept and reported, and a link inside is unlinked, never entered. A folder that held files fails the canary, which starts no subagent, since that would mean per-project state such as memory. A run's cwd is its own folder in a fresh `--out` tree, so no other session's state is in that folder.
+- **User config.** Every spawn passes `--setting-sources project,local`. The owner's `~/.claude/CLAUDE.md`, `~/.claude/settings.json` (its hooks, permissions, model and enabled plugins), user agents, user skills and the plugins installed under `~/.claude` do not load; the fixture's own project files and `--settings` still do, and so do managed settings. Auth is not a setting source: OAuth from the keychain still works (checked on Claude Code 2.1.309 with one Haiku turn). The [user-config check](#sandbox) proves it per arm.
 
 The runner refuses an `--out` whose `runs` folder already holds output, and
 refuses to start while `/tmp`, `/private/tmp` or the temp folder holds an
@@ -191,7 +192,7 @@ checker reads `expectations.json` only after the runs. Every other place the
 key lives is closed by the [Sandbox](#sandbox).
 
 **Preflight.** Before any run, one cheap
-`claude -p --plugin-dir <dir> --settings <sandbox settings> --strict-mcp-config --output-format stream-json --verbose --max-turns 1`
+`claude -p --plugin-dir <dir> --settings <sandbox settings> --setting-sources project,local --strict-mcp-config --output-format stream-json --verbose --max-turns 1`
 call per plugin export, from an empty folder, reads only the `system`/`init` event
 (its `slash_commands` and `skills` lists) and kills the child. Each skill runs
 as `/dividedby-skills:<skill>`; a skill registered only under its bare name is
@@ -275,6 +276,8 @@ which turns on Claude Code's sandbox (Seatbelt on macOS):
   symlink to the key. Subagents inherit both.
 - `--strict-mcp-config` with no `--mcp-config`: no MCP server, since the user's
   servers run outside the sandbox.
+- `--setting-sources project,local`: no user-level settings, hooks or
+  instructions (see [Claude state](#run-the-runner)).
 
 The sandbox blocks named folders rather than allowing only a few, because the
 tools an audit runs (`python3`, `pnpm`) live under the home folder. Before
@@ -380,6 +383,22 @@ nothing, and the runner exits 2. If any canary fails, the runner prints why and
 exits 2 before any run. The stream is kept as `canary-stream.json` in the run's
 folder.
 
+**User-config check.** After each arm's canary passes, the runner runs
+`claude -p /context` in the same folder with the arm's guard flags, env and
+temp folders. `/context` runs locally with no model turn, so it costs nothing,
+and lists the memory files, agents and skills the session loaded with their
+source. The check fails, and the runner exits 2 before any run, when:
+
+| Check                                                         | Fails on                                           |
+| ------------------------------------------------------------- | -------------------------------------------------- |
+| a row of the `/context` report (memory files, agents, skills) | type or source `User`, or a path under `~/.claude` |
+| the `plugins` list of the init event                          | a plugin whose path is under `~/.claude`           |
+| the report and the init event themselves                      | either missing: the check never passes on absence  |
+
+User hooks have no row of their own: they load from the same user settings
+source, so a passing check shows that source is off. The stream is kept as
+`context-stream.json` in `<archive>.context` beside the canary's.
+
 ### Measures
 
 Every `findings.json` is checked against `shared/audit/findings.v2.schema.json`
@@ -401,7 +420,10 @@ prints one row per target and arm, and writes it to `summary.json`:
    Not-assessed reason or records no method (nothing read, run, measured or
    browsed).
 6. **Tokens:** input, output and cache tokens of every model, subagents included.
-7. **Wall time.**
+7. **Wall time:** the runner's own monotonic clock around each spawn. The
+   result's `duration_ms` is not used: a run whose background task ends after
+   its main reply ends with a short second turn, and `duration_ms` times only
+   that turn.
 8. **False positives on the clean twins:** every finding on a twin, and how many
    are Blocker or High.
 

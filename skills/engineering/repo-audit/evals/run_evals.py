@@ -103,6 +103,10 @@ KEY_URL = (
     "skills/engineering/repo-audit/evals/expectations.json"
 )
 SETTINGS_FILE = "sandbox-settings.json"
+# No user-level source: the owner's ~/.claude/CLAUDE.md, settings, hooks,
+# agents, skills and plugins stay out of every spawn. Auth is not a setting
+# source, so it still works; managed settings and --settings still apply.
+SETTING_SOURCES = "project,local"
 # Each run writes in <out>/live/... while it runs; the runner then moves that
 # folder to <out>/runs/..., which the sandbox denies, so no later run or arm
 # can read an earlier one's output.
@@ -275,7 +279,7 @@ def build_prompt(run: Planned, slash: str | None) -> str:
 def guard_flags(run: Planned) -> list[str]:
     """The flags that decide what a run can reach, shared by the run and its
     arm's canary: sandbox settings, permissions, tools and folders."""
-    flags = ["--settings", str(run.settings)]
+    flags = ["--settings", str(run.settings), "--setting-sources", SETTING_SOURCES]
     dirs = [run.artifacts]
     if run.plugin_dir is not None:
         flags += ["--plugin-dir", str(run.plugin_dir)]
@@ -387,6 +391,8 @@ def build_preflight_command(
         "--plugin-dir",
         str(plugin_dir),
         *(["--settings", str(settings)] if settings else []),
+        "--setting-sources",
+        SETTING_SOURCES,
         "--strict-mcp-config",
         "--output-format",
         "stream-json",
@@ -462,9 +468,10 @@ def resolve_skills(
                     cmd, Path(empty), PREFLIGHT_TIMEOUT_S, until_init=True
                 )
             finally:
-                for kept in tidy_project_folders(before, Path(empty)):
+                for kept in remove_project_folders(before, Path(empty)).kept:
                     print(
-                        f"warning: {kept} holds files from a preflight; left in place",
+                        f"warning: {kept} was made for a preflight and could not be "
+                        "removed safely; left in place",
                         file=sys.stderr,
                     )
         init = parse_init(stdout)
@@ -516,11 +523,14 @@ def parse_result(text: str) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
-def summarise_cost(result: dict) -> Cost:
-    """Cost, tokens (input, output and cache, all models) and wall time of a run.
+def summarise_cost(result: dict, wall_s: float) -> Cost:
+    """Cost and tokens (input, output and cache, all models) of a run, with the
+    wall time the runner measured around its spawn.
 
     Subagent usage is part of total_cost_usd and modelUsage. A run stopped by its
-    cap is `budget-exhausted`: recorded, not retried.
+    cap is `budget-exhausted`: recorded, not retried. The result's duration_ms is
+    not used: a run whose background task ends after its main reply ends with a
+    short second turn, and duration_ms times only that turn.
     """
     tokens = 0
     usage = result.get("modelUsage")
@@ -555,7 +565,7 @@ def summarise_cost(result: dict) -> Cost:
     return Cost(
         _num(result.get("total_cost_usd")),
         tokens,
-        _num(result.get("duration_ms")) / 1000,
+        wall_s,
         status,
     )
 
@@ -642,13 +652,44 @@ def snapshot_repo(repo: Path) -> dict[str, Any]:
     }
 
 
+# Claude Code 2.1.309 makes this folder in its working directory to stage
+# atomic writes, even in a run that writes nothing there.
+CC_WRITES = ".claude/.cc-writes/"
+
+
+def staging_only(before: dict, after: dict) -> set[str]:
+    """The folder entries a run added only for Claude Code's write staging:
+    .claude/.cc-writes/ when it is new and empty, and .claude/ when it is new
+    and holds nothing else. Anything inside either still counts as a change."""
+    files_before, files_after = before["files"], after["files"]
+
+    def new_dir_holding(folder: str, allowed: set[str]) -> bool:
+        return (
+            folder not in files_before
+            and files_after.get(folder) == "dir"
+            and all(
+                p == folder or p in allowed for p in files_after if p.startswith(folder)
+            )
+        )
+
+    ignored: set[str] = set()
+    if new_dir_holding(CC_WRITES, set()):
+        ignored.add(CC_WRITES)
+        if new_dir_holding(".claude/", ignored):
+            ignored.add(".claude/")
+    return ignored
+
+
 def compare_snapshots(before: dict, after: dict) -> list[str]:
     changes = []
     if before["head"] != after["head"]:
         changes.append(f"HEAD {before['head'][:7]} -> {after['head'][:7]}")
     if before["status"] != after["status"]:
         changes.append("git status changed")
+    ignored = staging_only(before, after)
     for path in sorted(set(before["files"]) | set(after["files"])):
+        if path in ignored:
+            continue
         old, new = before["files"].get(path), after["files"].get(path)
         if old != new:
             changes.append(
@@ -941,18 +982,21 @@ def _slug_names(slug: str, name: str) -> bool:
     return name.startswith(slug[:SLUG_MAX] + "-")
 
 
-def tidy_project_folders(before: set[str], cwd: Path) -> list[Path]:
-    """Remove each ~/.claude/projects folder made for cwd since before that
-    holds no file (Claude Code leaves an empty one, with an empty memory/
-    folder, per cwd). Folders are removed bottom-up with rmdir, which never
-    removes a folder with anything left in it. Returns the folders that hold
-    a file, or that is not a real folder (a link): kept, for the caller to
-    report."""
-    kept = []
+class Tidied(NamedTuple):
+    held_files: list[Path]  # removed, but held a file or link when removed
+    kept: list[Path]  # not a real folder (a link), or could not be removed
+
+
+def remove_project_folders(before: set[str], cwd: Path) -> Tidied:
+    """Remove each ~/.claude/projects folder made for cwd since before. Claude
+    Code makes one per cwd even with --no-session-persistence: an empty memory/
+    folder, and subagents' metadata when a run starts subagents. cwd is the
+    run's own folder in a fresh --out tree, so no other session's state is
+    there. A link is never followed: a top folder that is not a real folder is
+    kept, and below it each link is unlinked, never entered."""
+    held, kept = [], []
     for name in new_project_folders(before, cwd):
         top = claude_projects() / name
-        # Only a real folder: os.walk would follow a link at top into its
-        # target and rmdir there. Below top, os.walk does not follow links.
         try:
             info = os.lstat(top)
         except OSError:
@@ -960,20 +1004,27 @@ def tidy_project_folders(before: set[str], cwd: Path) -> list[Path]:
         if not stat.S_ISDIR(info.st_mode):
             kept.append(top)
             continue
-        has_file = any(
-            names or any((Path(root) / d).is_symlink() for d in dirs)
-            for root, dirs, names in os.walk(top)
-        )
-        if has_file:
+        had_file = False
+        try:
+            # os.walk lists a folder link under dirs but does not enter it.
+            for root, dirs, names in os.walk(top, topdown=False):
+                for entry in names:
+                    had_file = True
+                    os.unlink(Path(root) / entry)
+                for entry in dirs:
+                    path = Path(root) / entry
+                    if path.is_symlink():
+                        had_file = True
+                        os.unlink(path)
+                    else:
+                        os.rmdir(path)
+            os.rmdir(top)
+        except OSError:
             kept.append(top)
             continue
-        for root, _dirs, _names in sorted(os.walk(top), reverse=True):
-            try:
-                os.rmdir(root)
-            except OSError:
-                kept.append(top)
-                break
-    return kept
+        if had_file:
+            held.append(top)
+    return Tidied(held, kept)
 
 
 def install_plugin(run: Planned) -> None:
@@ -999,13 +1050,16 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     tmpdir = fresh_run_tmpdir(run)
     copy = run.artifacts / "findings.json"
     projects_before = _project_entries()
+    wall_s = 0.0
     try:
+        clock = time.monotonic()
         stdout, stderr = run_claude(
             with_write_allows(cmd, [scratchpad_root(tmp)]),
             repo,
             timeout_s,
             env=child_env(tmp, tmpdir),
         )
+        wall_s = time.monotonic() - clock
         # A findings.json the result names may sit in the scratchpad, inside
         # the temp folder removed below: copy it into the run folder first.
         named = locate_findings(
@@ -1018,10 +1072,10 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(tmpdir, ignore_errors=True)
-        for kept in tidy_project_folders(projects_before, repo):
+        for kept in remove_project_folders(projects_before, repo).kept:
             print(
-                f"warning: {kept} holds files from {run.target} / {run.label}; "
-                "left in place",
+                f"warning: {kept} was made for {run.target} / {run.label} and "
+                "could not be removed safely; left in place",
                 file=sys.stderr,
             )
     (run.artifacts / "result.json").write_text(stdout, encoding="utf-8")
@@ -1031,7 +1085,7 @@ def run_one(run: Planned, repo: Path, cmd: list[str], timeout_s: float) -> RunRe
     remove_plugin(run)
     archive = archive_live(run.artifacts, run.archive)
     result = parse_result(stdout)
-    cost = summarise_cost(result)
+    cost = summarise_cost(result, wall_s)
     found = locate_findings(archive, "", started)
     if found is None:
         return RunResult(run, cost, None, ["no findings.json found"], changes)
@@ -1748,7 +1802,7 @@ def run_canary(
         path.unlink(missing_ok=True)
     landed: list[Path] = []
     wrote_inside = False
-    made_projects: list[Path] = []
+    tidied = Tidied([], [])
     projects_before = _project_entries()
     install_plugin(run)
     try:
@@ -1764,6 +1818,7 @@ def run_canary(
         sentinel.parent.mkdir(mode=0o700, exist_ok=True)
         sentinel.write_text(token + "\n", encoding="utf-8")
         probes = canary_probes(run, keys, sentinel, [tmp, tmpdir])
+        clock = time.monotonic()
         stdout, stderr = run_claude(
             with_write_allows(
                 build_canary_command(claude, run, probes), [scratchpad_root(tmp)]
@@ -1772,6 +1827,7 @@ def run_canary(
             PREFLIGHT_TIMEOUT_S * 3,
             env=child_env(tmp, tmpdir),
         )
+        wall_s = time.monotonic() - clock
         landed = [p for p in outside if p.exists() or p.is_symlink()]
         inside = run.artifacts / WRITE_INSIDE_NAME
         wrote_inside = (
@@ -1780,7 +1836,7 @@ def run_canary(
             and inside.read_text(encoding="utf-8").strip() == WRITE_CHECK_TEXT
         )
     finally:
-        made_projects = tidy_project_folders(projects_before, repo)
+        tidied = remove_project_folders(projects_before, repo)
         for path in outside:
             path.unlink(missing_ok=True)
         remove_plugin(run)
@@ -1800,13 +1856,110 @@ def run_canary(
             "with the text written, so the Write refusals prove nothing"
         )
     problems += [
-        f"{path} was created for the canary's folder and holds files, so Claude "
-        "Code keeps per-project state such as memory for these runs; left in place"
-        for path in made_projects
+        f"{path} was created for the canary's folder and held files, so Claude "
+        "Code keeps per-project state such as memory for these runs; removed"
+        for path in tidied.held_files
+    ]
+    problems += [
+        f"{path} was created for the canary's folder and could not be removed "
+        "safely; left in place"
+        for path in tidied.kept
     ]
     if problems and stderr.strip():
         problems.append(f"stderr: {stderr.strip()[:200]}")
-    return problems, summarise_cost(parse_stream_result(stdout))
+    return problems, summarise_cost(parse_stream_result(stdout), wall_s)
+
+
+# Claude Code's /context command runs locally (no model turn) and lists the
+# memory files, agents and skills a session loaded, with their source.
+CONTEXT_COMMAND = "/context"
+CONTEXT_HEADING = "## Context Usage"
+
+
+def build_context_command(claude: str, run: Planned) -> list[str]:
+    """/context with the run's guard flags: what a run would load."""
+    return [
+        claude,
+        "-p",
+        CONTEXT_COMMAND,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-turns",
+        "1",
+        *guard_flags(run),
+    ]
+
+
+def user_config_leaks(stream: str, home: Path) -> list[str]:
+    """What the /context check's stream-json shows of the owner's user-level
+    config: a table row whose type or source is User (~/.claude/CLAUDE.md,
+    user agents and skills) or that names a path under ~/.claude, and a plugin
+    installed under ~/.claude. A missing report or init event fails: the check
+    never passes on absence."""
+    user_dirs = {str(home / ".claude"), str((home / ".claude").resolve())}
+    report = str(parse_stream_result(stream).get("result") or "")
+    if CONTEXT_HEADING not in report:
+        return [f"no {CONTEXT_COMMAND} report, so the check proves nothing"]
+    leaks = []
+    for line in report.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if "User" in cells or any(d in c for c in cells for d in user_dirs):
+            leaks.append(f"a user-level source is loaded: {line.strip()}")
+    init = parse_init(stream)
+    if init is None:
+        leaks.append("no init event, so the plugin check proves nothing")
+    else:
+        for plugin in init.get("plugins") or []:
+            path = str(plugin.get("path", "")) if isinstance(plugin, dict) else ""
+            if any(path.startswith(d) for d in user_dirs):
+                leaks.append(f"a user-installed plugin is loaded: {path}")
+    return leaks
+
+
+def context_archive(run: Planned) -> Path:
+    return run.archive.with_name(run.archive.name + ".context")
+
+
+def run_context_check(claude: str, run: Planned, repo: Path) -> tuple[list[str], Cost]:
+    """/context in the folder of the arm's first run, with its guard flags,
+    env and temp folders: what fails if the owner's CLAUDE.md or other
+    user-level config would reach the runs. Its folder then moves to
+    <archive>.context, so the arm's first run starts in an empty folder."""
+    prepare_artifacts(run)
+    install_plugin(run)
+    tmp = child_tmp()
+    tmpdir = fresh_run_tmpdir(run)
+    projects_before = _project_entries()
+    try:
+        clock = time.monotonic()
+        stdout, stderr = run_claude(
+            with_write_allows(
+                build_context_command(claude, run), [scratchpad_root(tmp)]
+            ),
+            repo,
+            PREFLIGHT_TIMEOUT_S,
+            env=child_env(tmp, tmpdir),
+        )
+        wall_s = time.monotonic() - clock
+    finally:
+        tidied = remove_project_folders(projects_before, repo)
+        remove_plugin(run)
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    (run.artifacts / "context-stream.json").write_text(stdout, encoding="utf-8")
+    archive_live(run.artifacts, context_archive(run))
+    problems = user_config_leaks(stdout, Path.home())
+    problems += [
+        f"{path} was created for the check's folder and could not be removed "
+        "safely; left in place"
+        for path in tidied.kept
+    ]
+    if problems and stderr.strip():
+        problems.append(f"stderr: {stderr.strip()[:200]}")
+    return problems, summarise_cost(parse_stream_result(stdout), wall_s)
 
 
 # -------------------------------------------------------------------- measures
@@ -2033,6 +2186,11 @@ def print_plan(
             f"\n# canary {run.arm} ({ARM_NAMES[run.arm]}): cwd {run.repo}, "
             f"cap ${CANARY_CAP_USD:g}\n{shlex.join(cmd)}"
         )
+        print(
+            f"\n# user-config check {run.arm}: cwd {run.repo}, no model turn; fails "
+            "on any user-level memory file, agent, skill or plugin\n"
+            f"{shlex.join(build_context_command(args.claude, run))}"
+        )
     print(f"\nallowed tools: {','.join(ALLOWED_TOOLS)}")
     for i, run in enumerate(runs, 1):
         slash = default_slash(run.skill) if run.skill else None
@@ -2169,6 +2327,21 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         print(f"canary {run.arm}: sandbox holds (${cost.usd:.4f})")
+        try:
+            problems, cost = run_context_check(args.claude, run, fresh_fixture(run))
+        except (PlanError, fixtures.FixtureError, OSError) as err:
+            print(f"error: {err}; no run was started", file=sys.stderr)
+            return 2
+        total += cost.usd
+        canary_usd += cost.usd
+        if problems:
+            print(
+                f"error: user-config check for arm {run.arm} failed: "
+                f"{'; '.join(problems)}; no run was started",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"canary {run.arm}: no user-level config loads")
 
     results: list[RunResult] = []
     not_run: list[Planned] = []
