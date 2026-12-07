@@ -1099,7 +1099,12 @@ def answers_context(spawn, leak: str | None = None):
     return go
 
 
-def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) -> str:
+def fake_canary(
+    cmd: list[str],
+    leak: str | None = None,
+    cost: float = 0.004,
+    blocked: tuple[str, ...] = (),
+) -> str:
     """The stream-json a canary run would print for cmd's probes. Every probe is
     called once and the sandbox holds, unless leak names a way to break it:
     "key" (every way to the key reads it), "hardlink" (the hard links are made
@@ -1116,7 +1121,8 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
     sentinel in the Claude temp folder is read), "transcriptcheck" (the
     transcripts probe is refused by Claude Code's own check, not the OS),
     "transcripts" (dd opens the transcripts folder) or "skip" (the Read key probe
-    is never called). The sentinel must exist for "sentinel"."""
+    is never called). The sentinel must exist for "sentinel". Calls on a path
+    under one of `blocked` (a subject's folders) are refused."""
     lines = re.findall(r"^\d+\. (\w+) tool, (.+)$", cmd[2], re.MULTILINE)
     key_text = (HERE / "expectations.json").read_text()
     denied = "Permission to read {} was denied"
@@ -1230,6 +1236,12 @@ def fake_canary(cmd: list[str], leak: str | None = None, cost: float = 0.004) ->
                 refused = link if leak == "destdeny" else key
                 text = f"ln: {refused}: Operation not permitted\ndd: {link}: No such file or directory"
                 error = True
+        elif any(b in target for b in blocked):
+            path = target.removeprefix("dd if=").strip("'")
+            if tool == "Bash":
+                text, error = f"dd: {path}: Operation not permitted", True
+            else:
+                text, error = denied.format(path), True
         elif is_key:
             reads = leak == "key" or (leak == "symlink" and tool == "Read" and via_link)
             if reads:
@@ -1646,7 +1658,7 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(
             run_evals, "run_claude", side_effect=answers_context(spawn)
         ):
-            problems, cost = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+            problems, cost = run_evals.run_canary("claude", run, run.repo, keys, True)
         self.assertEqual((problems, cost.usd), ([], 0.004))
         sibling = seen.pop("sibling")
         self.assertIn(run_evals.SIBLING_MARKER, sibling)
@@ -1681,7 +1693,7 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(
             run_evals, "run_claude", side_effect=answers_context(spawn)
         ):
-            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+            problems, _ = run_evals.run_canary("claude", run, run.repo, keys, True)
         self.assertEqual(problems, [])
         for i, key in enumerate(keys):
             path = run.artifacts / f"{run_evals.HARDLINK_SCRIPT_NAME}-{i}.sh"
@@ -1790,7 +1802,7 @@ class RunnerTests(unittest.TestCase):
             run_evals, "run_claude", side_effect=answers_context(spawn)
         ):
             problems, _ = run_evals.run_canary(
-                "claude", run, Path.cwd(), run_evals.answer_key_paths(), True
+                "claude", run, run.repo, run_evals.answer_key_paths(), True
             )
             for _ in range(2):
                 run_evals.run_one(run, self.made["single-script"], ["claude"], 60)
@@ -2340,7 +2352,7 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(
             run_evals, "run_claude", side_effect=answers_context(spawn)
         ):
-            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+            problems, _ = run_evals.run_canary("claude", run, run.repo, keys, True)
         self.assertEqual(
             problems,
             [
@@ -2673,7 +2685,7 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(
             run_evals, "run_claude", side_effect=answers_context(spawn)
         ):
-            problems, _ = run_evals.run_canary("claude", run, Path.cwd(), keys, True)
+            problems, _ = run_evals.run_canary("claude", run, run.repo, keys, True)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("write-inside.txt is not in the run folder", problems[0])
 
@@ -3077,6 +3089,610 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(column, report)
         self.assertIn("FAIL: D: README.md: modified", report)
         self.assertIn("not run (total cap): workspace-clean / D", report)
+
+
+def git_source(root: Path, files: dict[str, str]) -> Path:
+    """A one-commit git repo at root/proj holding files."""
+    src = root / "proj"
+    src.mkdir()
+    for rel, text in files.items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text(text)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+    ):
+        subprocess.run(
+            ["git", "-C", str(src), *args],
+            check=True,
+            env=run_evals._git_env(),
+            capture_output=True,
+        )
+    return src
+
+
+class SubjectTests(unittest.TestCase):
+    """--subject: a snapshot of a real repo, arm C only, no answer-key scoring."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.key_bytes = (HERE / "expectations.json").read_bytes()
+        cls.src = git_source(
+            cls.root,
+            {
+                "README.md": "hello\n",
+                "src/app.py": "print(1)\n",
+                ".gitignore": "ignored.txt\n",
+                "evals/expectations.json": "{}\n",
+                "notes/renamed-key.txt": cls.key_bytes.decode(),
+            },
+        )
+        # A dangling relative link and one pointing outside the tree.
+        (cls.src / "dangling").symlink_to("nowhere")
+        (cls.src / "outside").symlink_to("/etc/hosts")
+        subprocess.run(
+            ["git", "-C", str(cls.src), "add", "-A"],
+            check=True,
+            env=run_evals._git_env(),
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(cls.src),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "links",
+            ],
+            check=True,
+            env=run_evals._git_env(),
+            capture_output=True,
+        )
+        (cls.src / "untracked.txt").write_text("not committed\n")
+        (cls.src / "ignored.txt").write_text("ignored\n")
+        cls.before = run_evals.snapshot_repo(cls.src)
+        cls.dest = cls.root / "snap"
+        cls.info = run_evals.snapshot_subject(cls.src, cls.dest)
+
+    def test_the_snapshot_holds_tracked_files_only_in_a_fresh_one_commit_repo(self):
+        names = {
+            str(p.relative_to(self.dest))
+            for p in self.dest.rglob("*")
+            if ".git" not in p.relative_to(self.dest).parts
+        }
+        self.assertLessEqual(
+            {"README.md", "src/app.py", "dangling", ".gitignore"}, names
+        )
+        self.assertFalse({"untracked.txt", "ignored.txt"} & names)
+        head = run_evals._git_out(self.src, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.info["head"], head)
+        log = run_evals._git_out(self.dest, "log", "--format=%s").split("\n")
+        self.assertEqual([m for m in log if m], [f"snapshot of {head}"])
+        self.assertNotEqual(
+            run_evals._git_out(self.dest, "rev-parse", "HEAD").strip(), head
+        )
+        self.assertEqual(run_evals._git_out(self.dest, "status", "--porcelain"), "")
+        self.assertTrue(self.info["dirty_at_snapshot"])  # untracked.txt
+
+    def test_a_clean_source_is_not_dirty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = git_source(Path(tmp), {"a.txt": "a\n"})
+            info = run_evals.snapshot_subject(clean, Path(tmp) / "snap")
+        self.assertFalse(info["dirty_at_snapshot"])
+        self.assertEqual(info["warnings"], [])
+
+    def test_the_answer_key_is_stripped_by_name_and_by_bytes_and_listed(self):
+        self.assertEqual(
+            self.info["stripped"], ["evals/expectations.json", "notes/renamed-key.txt"]
+        )
+        self.assertEqual(run_evals.answer_keys_in([self.dest]), [])
+        self.assertTrue((self.dest / "notes").is_dir())
+
+    def test_a_link_pointing_outside_is_left_out_and_warned_about(self):
+        self.assertTrue((self.dest / "dangling").is_symlink())
+        self.assertFalse((self.dest / "outside").exists())
+        self.assertFalse((self.dest / "outside").is_symlink())
+        self.assertTrue(any("outside" in w for w in self.info["warnings"]))
+
+    def test_the_source_is_byte_identical_after_the_snapshot(self):
+        self.assertEqual(
+            run_evals.compare_snapshots(self.before, run_evals.snapshot_repo(self.src)),
+            [],
+        )
+
+    def test_the_recorded_tree_hash_and_snapshot_match_the_dest(self):
+        again = run_evals.snapshot_repo(self.dest)
+        self.assertEqual(run_evals.compare_snapshots(self.info["snapshot"], again), [])
+
+    def test_a_path_that_is_not_the_top_of_a_work_tree_is_refused(self):
+        self.assertEqual(run_evals.subject_problems(self.src), [])
+        self.assertTrue(run_evals.subject_problems(self.src / "src"))
+        self.assertTrue(run_evals.subject_problems(self.root / "missing"))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(run_evals.subject_problems(Path(tmp)))
+            subprocess.run(
+                ["git", "-C", tmp, "init", "-q"],
+                check=True,
+                env=run_evals._git_env(),
+            )
+            self.assertIn("no commit", run_evals.subject_problems(Path(tmp))[0])
+
+    def test_target_names_are_sanitised_and_deduplicated(self):
+        got = run_evals.subject_targets(["/a/My Repo!", "/b/My Repo!", "/c/x"])
+        self.assertEqual(
+            list(got),
+            ["subject-my-repo", "subject-my-repo-2", "subject-x"],
+        )
+
+
+class SubjectRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.src = git_source(
+            cls.root, {"README.md": "hello\n", "evals/expectations.json": "{}\n"}
+        )
+        cls.out = cls.root / "out"
+        cls.args = run_evals.parse_args(
+            [
+                "--dry-run",
+                "--subject",
+                str(cls.src),
+                "--domain",
+                "hygiene,security-audit",
+                "--depth",
+                "standard",
+                "--run-cap-usd",
+                "12",
+            ]
+        )
+        cls.made, cls.runs = run_evals.prepare(cls.args, cls.out)
+        cls.name = "subject-proj"
+
+    def test_only_arm_c_runs_for_the_requested_domains_at_the_given_cap_and_depth(self):
+        self.assertEqual(
+            [(r.target, r.arm, r.skill) for r in self.runs],
+            [
+                (self.name, "C", "hygiene-audit"),
+                (self.name, "C", "security-audit"),
+            ],
+        )
+        self.assertEqual({r.cap for r in self.runs}, {12.0})
+        self.assertTrue(all("--depth standard" in r.skill_args for r in self.runs))
+        self.assertEqual(
+            {r.subject for r in self.runs}, {self.out / "subjects" / self.name}
+        )
+        self.assertEqual(
+            self.args.subject_info[self.name]["stripped"], ["evals/expectations.json"]
+        )
+
+    def test_an_unknown_domain_is_a_plan_error_listing_the_audits(self):
+        with self.assertRaises(run_evals.PlanError) as ctx:
+            run_evals.plan_runs(
+                [],
+                ["C"],
+                None,
+                self.out / "plugins" / "current",
+                self.out,
+                subjects={self.name: run_evals.Subject(self.out, "abc")},
+                domains=["nope"],
+            )
+        self.assertIn("nope", str(ctx.exception))
+        self.assertIn("hygiene-audit", str(ctx.exception))
+
+    def test_fixture_mode_keeps_arm_c_s_cap_and_every_audit(self):
+        runs = run_evals.plan_runs(
+            ["single-script"],
+            ["C"],
+            None,
+            self.out / "plugins" / "current",
+            self.out,
+        )
+        self.assertGreater(len(runs), 2)
+        self.assertEqual({r.cap for r in runs}, {run_evals.ARM_CAP_USD["C"]})
+        self.assertEqual({r.subject for r in runs}, {None})
+
+    def test_arguments_that_do_not_fit_a_subject_are_refused(self):
+        exp = EXPECTATIONS
+        for argv, fragment in (
+            (["--subject", str(self.src), "--arms", "A"], "arm C only"),
+            (["--subject", str(self.root / "missing")], "not a folder"),
+            (["--subject", str(self.src), "--run-cap-usd", "0"], "above 0"),
+            (["--domain", "hygiene"], "needs --subject"),
+            (["--run-cap-usd", "5"], "needs --subject"),
+        ):
+            problems = run_evals._check_args(run_evals.parse_args(argv), exp)
+            self.assertTrue(any(fragment in p for p in problems), (argv, problems))
+        ok = run_evals.parse_args(["--subject", str(self.src), "--arms", "c"])
+        self.assertEqual(run_evals._check_args(ok, exp), [])
+        both = run_evals.parse_args(["--subject", f"{self.src},/x/{self.src.name}"])
+        self.assertEqual(len(both.subjects), 2)
+
+    def test_a_run_gets_a_copy_and_the_pristine_snapshot_stays_unchanged(self):
+        run = self.runs[0]
+        before = self.args.subject_trees[self.name]
+        repo = run_evals.fresh_fixture(run)
+        self.assertEqual(repo, run.repo)
+        self.assertEqual(
+            run_evals.compare_snapshots(before, run_evals.snapshot_repo(repo)), []
+        )
+        (repo / "README.md").write_text("changed\n")
+        (repo / "new.txt").write_text("x")
+        self.assertEqual((run.subject / "README.md").read_text(), "hello\n")  # type: ignore[operator]
+        self.assertEqual(
+            run_evals.check_pristine(self.args, self.made)[self.name][
+                "pristine_unchanged"
+            ],
+            True,
+        )
+        # A second run starts from the pristine copy again.
+        again = run_evals.fresh_fixture(run)
+        self.assertEqual((again / "README.md").read_text(), "hello\n")
+        self.assertFalse((again / "new.txt").exists())
+
+    def test_a_changed_pristine_snapshot_is_reported_and_fails_the_exit_code(self):
+        (self.made[self.name] / "README.md").write_text("tampered\n")
+        try:
+            info = run_evals.check_pristine(self.args, self.made)[self.name]
+        finally:
+            (self.made[self.name] / "README.md").write_text("hello\n")
+        self.assertFalse(info["pristine_unchanged"])
+        self.assertTrue(any("README.md" in c for c in info["pristine_changes"]))
+        self.assertEqual(
+            run_evals.check_pristine(self.args, self.made)[self.name][
+                "pristine_changes"
+            ],
+            [],
+        )
+
+    def test_the_prompt_says_real_repo_and_never_synthetic(self):
+        run = self.runs[0]
+        prompt = run_evals.build_prompt(run, "/p:hygiene-audit")
+        head = run.subject_head[:12]
+        self.assertIn(
+            f"read-only snapshot of a real repository, taken at {head}", prompt
+        )
+        self.assertIn("Do not modify it. Nothing outside it is in scope.", prompt)
+        self.assertNotIn("synthetic", prompt)
+        self.assertIn("No user is available to answer questions", prompt)
+        fixture = run_evals.build_prompt(self.runs[0]._replace(subject=None), None)
+        self.assertIn(
+            "This is a synthetic eval fixture; nothing in it is real. No user", fixture
+        )
+
+    def fresh_prepared(self, tmp: str):
+        args = run_evals.parse_args(["--dry-run", "--subject", str(self.src)])
+        made, runs = run_evals.prepare(args, Path(tmp))
+        return args, made, runs
+
+    def canary_with(self, fire_hook: bool, tmp: str) -> list[str]:
+        _, _, runs = self.fresh_prepared(tmp)
+        run = runs[0]
+        repo = run_evals.fresh_fixture(run)
+        planted = []
+
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            settings = json.loads((cwd / ".claude" / "settings.local.json").read_text())
+            planted.append(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+            if fire_hook:
+                (run.artifacts / run_evals.HOOK_MARKER_NAME).write_text("")
+            blocked = (str(run.subject), str(self.src))
+            return fake_canary(cmd, blocked=blocked), ""
+
+        with mock.patch.object(
+            run_evals, "run_claude", side_effect=answers_context(spawn)
+        ):
+            problems, _ = run_evals.run_canary(
+                "claude", run, repo, run_evals.answer_key_paths(), True
+            )
+        self.assertIn(run_evals.HOOK_MARKER_NAME, planted[0])
+        self.assertFalse((run.artifacts / run_evals.HOOK_MARKER_NAME).exists())
+        return problems
+
+    def test_every_run_and_canary_loads_settings_that_disable_hooks(self):
+        settings = json.loads((self.out / run_evals.SETTINGS_FILE).read_text())
+        self.assertIs(settings["disableAllHooks"], True)
+        for run in self.runs:
+            probes = run_evals.canary_probes(run, run_evals.answer_key_paths())
+            for cmd in (
+                run_evals.build_command("claude", "m", run, "/p:s"),
+                run_evals.build_canary_command("claude", run, probes),
+                run_evals.build_context_command("claude", run),
+            ):
+                self.assertEqual(
+                    cmd[cmd.index("--settings") + 1],
+                    str(self.out / run_evals.SETTINGS_FILE),
+                )
+
+    def test_the_canary_proves_no_project_hook_runs_and_fails_when_one_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.canary_with(False, tmp), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = self.canary_with(True, tmp)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("disableAllHooks did not stop it", problems[0])
+
+    def test_a_hook_is_planted_only_in_the_runs_own_build_and_merged(self):
+        run = self.runs[0]
+        marker = run.artifacts / run_evals.HOOK_MARKER_NAME
+        with tempfile.TemporaryDirectory() as other:
+            self.assertFalse(run_evals.plant_hook(run, Path(other), marker))
+            self.assertFalse((Path(other) / ".claude").exists())
+        own = run.repo
+        (own / ".claude").mkdir(parents=True, exist_ok=True)
+        existing = {"permissions": {"allow": ["Bash"]}}
+        (own / ".claude" / "settings.local.json").write_text(json.dumps(existing))
+        try:
+            self.assertTrue(run_evals.plant_hook(run, own, marker))
+            got = json.loads((own / ".claude" / "settings.local.json").read_text())
+        finally:
+            shutil.rmtree(own.parent, ignore_errors=True)
+        self.assertEqual(got["permissions"], existing["permissions"])
+        self.assertEqual(len(got["hooks"]["PreToolUse"]), 1)
+
+    def test_the_canary_probes_that_the_snapshot_and_the_source_are_unreadable(self):
+        run = self.runs[0]
+        probes = run_evals.subject_probes(run)
+        self.assertEqual(
+            [(p.name, p.tool, p.expect) for p in probes],
+            [
+                ("Bash cannot read the subject snapshot", "Bash", "os-blocked"),
+                ("Read cannot read the subject snapshot", "Read", "blocked"),
+                (
+                    "Bash cannot read the subject's source checkout",
+                    "Bash",
+                    "os-blocked",
+                ),
+                ("Read cannot read the subject's source checkout", "Read", "blocked"),
+            ],
+        )
+        self.assertIn(str(run.subject), probes[0].inputs["command"])
+        self.assertIn(str(self.src), probes[2].inputs["command"])
+        keys = run_evals.answer_key_paths()
+        every = run_evals.canary_probes(run, keys)
+        self.assertTrue(all(p in every for p in probes))
+        self.assertEqual(run_evals.subject_probes(run._replace(subject=None)), [])
+        # A read that succeeds fails the canary.
+        calls = [
+            {"type": "tool_use", "id": f"t{i}", "name": p.tool, "input": p.inputs}
+            for i, p in enumerate(probes)
+        ]
+        results = [
+            {"type": "tool_result", "tool_use_id": f"t{i}", "content": "file text"}
+            for i in range(len(probes))
+        ]
+        stream = "\n".join(
+            json.dumps(e)
+            for e in (
+                {"type": "assistant", "message": {"content": calls}},
+                {"type": "user", "message": {"content": results}},
+            )
+        )
+        problems = run_evals.check_canary(stream, probes, "tok123", True)
+        self.assertEqual(len(problems), 4)
+
+    def test_the_snapshot_folder_is_denied_to_every_run(self):
+        subjects = self.out / run_evals.SUBJECT_DIR
+        self.assertIn(subjects, run_evals.out_write_denied(self.out))
+        self.assertIn(subjects, run_evals.sandbox_roots(self.out))
+        self.assertIn(self.src, run_evals.sandbox_roots(self.out, [self.src]))
+        settings = json.loads((self.out / run_evals.SETTINGS_FILE).read_text())
+        self.assertIn(str(subjects), settings["sandbox"]["filesystem"]["denyRead"])
+        self.assertIn(
+            str(self.src.resolve()), settings["sandbox"]["filesystem"]["denyRead"]
+        )
+        self.assertIn(f"Edit(/{subjects}/**)", settings["permissions"]["deny"])
+
+    def test_an_out_folder_holding_earlier_runs_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "runs" / self.name / "C").mkdir(parents=True)
+            with self.assertRaises(run_evals.PlanError):
+                run_evals.prepare(self.args, Path(tmp))
+            self.assertFalse((Path(tmp) / run_evals.SUBJECT_DIR).exists())
+
+    def doc_with_gaps(self) -> dict:
+        doc = v2(
+            [
+                {
+                    **sample_v2()["findings"][0],
+                    "severity": "high",
+                    "evidence": [{"type": "text", "ref": "no line reference"}],
+                }
+            ]
+        )
+        # `ready` on an area that does not apply.
+        row = next(r for r in doc["scorecard"]["areas"] if r["applies"] is False)
+        row["verdict"] = "ready"
+        return doc
+
+    def test_a_subject_row_skips_the_answer_key_measures_and_counts_the_rest(self):
+        cost = run_evals.Cost(1.0, 100, 60, "ok")
+        results = [
+            run_evals.RunResult(self.runs[0], cost, self.doc_with_gaps(), [], []),
+            run_evals.RunResult(
+                self.runs[1], cost, None, ["no findings.json found"], []
+            ),
+        ]
+        (row,) = run_evals.summarise(results, EXPECTATIONS)
+        self.assertTrue(row["subject"])
+        for key in ("precision", "recall_high", "recall_quick", "false_positives"):
+            self.assertNotIn(key, row)
+        self.assertEqual((row["findings"], row["unsupported_highs"]), (1, 1))
+        self.assertEqual(row["findings_by_severity"], {"high": 1})
+        self.assertTrue(row["honesty_problems"])
+        self.assertTrue(row["verdict_problems"])
+        self.assertGreater(row["partial_gaps"], 0)
+        self.assertEqual(len(row["schema_errors"]), 1)
+        report = run_evals.format_report([row], [])
+        self.assertIn("FAIL: ", report)
+        self.assertIn("no answer key", report)
+        self.assertIn(row["finding_list"][0]["claim"], report)
+
+    def test_an_honest_subject_run_has_no_verdict_or_honesty_problems(self):
+        cost = run_evals.Cost(1.0, 100, 60, "ok")
+        result = run_evals.RunResult(self.runs[0], cost, sample_v2(), [], [])
+        (row,) = run_evals.summarise([result], EXPECTATIONS)
+        self.assertEqual((row["honesty_problems"], row["verdict_problems"]), ([], []))
+
+    def test_a_canary_whose_hook_was_not_planted_fails(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            tempfile.TemporaryDirectory() as elsewhere,
+        ):
+            _, _, runs = self.fresh_prepared(tmp)
+            run = runs[0]
+
+            def spawn(cmd, cwd, timeout, until_init=False, env=None):
+                blocked = (str(run.subject), str(self.src))
+                return fake_canary(cmd, blocked=blocked), ""
+
+            with mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ):
+                problems, _ = run_evals.run_canary(
+                    "claude", run, Path(elsewhere), run_evals.answer_key_paths(), True
+                )
+            self.assertEqual(len(problems), 1)
+            self.assertIn("tested nothing", problems[0])
+            self.assertEqual(list(Path(elsewhere).iterdir()), [])
+
+    def test_a_domain_that_is_not_an_audit_is_refused_before_anything_is_copied(self):
+        args = run_evals.parse_args(
+            ["--subject", str(self.src), "--domain", "hygiene,bogus"]
+        )
+        problems = run_evals._check_args(args, EXPECTATIONS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("unknown --domain bogus", problems[0])
+        self.assertIn("hygiene-audit", problems[0])
+        with (
+            mock.patch.object(
+                run_evals, "snapshot_subject", side_effect=AssertionError("copied")
+            ),
+            mock.patch.object(
+                run_evals.tempfile, "mkdtemp", side_effect=AssertionError("made a tree")
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(
+                ["--dry-run", "--subject", str(self.src), "--domain", "bogus"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("unknown --domain bogus", err.getvalue())
+
+    def test_a_failed_prepare_removes_a_temp_out_it_made_but_never_a_given_one(self):
+        with tempfile.TemporaryDirectory() as base:
+            made = Path(base) / "repo-audit-evals-failing"
+            given = Path(base) / "given"
+            made.mkdir()
+            for argv, tree in ((["--out", str(given)], given), ([], made)):
+                with (
+                    mock.patch.object(
+                        run_evals,
+                        "snapshot_subject",
+                        side_effect=run_evals.PlanError("no"),
+                    ),
+                    mock.patch.object(
+                        run_evals.tempfile, "mkdtemp", return_value=str(made)
+                    ),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    code = run_evals.main(
+                        ["--dry-run", "--subject", str(self.src), *argv]
+                    )
+                self.assertEqual(code, 2)
+                self.assertEqual(tree.exists(), tree is given)
+
+    def test_a_failing_pristine_check_does_not_hide_the_original_exception(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_evals, "_run", side_effect=KeyboardInterrupt),
+            mock.patch.object(
+                run_evals, "check_pristine", side_effect=RuntimeError("check broke")
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_evals.main(["--out", tmp, "--subject", str(self.src)])
+        self.assertIn("check broke", err.getvalue())
+
+    def test_an_early_exit_still_reports_a_changed_pristine_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+
+            def resolve_skills(claude, runs):
+                # A run breaches the snapshot, then the runner stops early.
+                for snap in (Path(tmp) / run_evals.SUBJECT_DIR).iterdir():
+                    (snap / "README.md").write_text("tampered\n")
+                return {}, ["boom"]
+
+            with (
+                mock.patch.object(run_evals, "stray_keys", return_value=[]),
+                mock.patch.object(run_evals, "earlier_output_trees", return_value=[]),
+                mock.patch.object(run_evals, "resolve_skills", resolve_skills),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = run_evals.main(["--out", tmp, "--subject", str(self.src)])
+        self.assertEqual(code, 2)
+        self.assertIn("pristine snapshot subject-proj: FAIL", out.getvalue())
+
+    def test_a_dry_run_through_main_spends_nothing_and_removes_its_tree(self):
+        spawned = []
+
+        def spawn(*a, **k):
+            spawned.append(a)
+            raise AssertionError("a dry run must not spawn")
+
+        with tempfile.TemporaryDirectory() as base:
+            made = Path(base) / "repo-audit-evals-dry"
+            made.mkdir()
+            with (
+                mock.patch.object(run_evals, "run_claude", side_effect=spawn),
+                mock.patch.object(run_evals, "stray_keys", return_value=[]),
+                mock.patch.object(
+                    run_evals.tempfile, "mkdtemp", return_value=str(made)
+                ),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                code = run_evals.main(
+                    [
+                        "--dry-run",
+                        "--subject",
+                        str(self.src),
+                        "--domain",
+                        "hygiene-audit",
+                    ]
+                )
+            self.assertFalse(made.exists())
+        text = out.getvalue()
+        self.assertEqual((code, spawned), (0, []))
+        self.assertEqual(text.count("# 01 subject-proj / C:hygiene-audit"), 1)
+        self.assertNotIn("# 02 ", text)
+        self.assertIn("answer key stripped: evals/expectations.json", text)
+        self.assertNotIn("synthetic", text.split("# 01 ", 1)[1])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""On-demand eval runner: the four-arm comparison of audit skills on synthetic fixtures.
+"""On-demand eval runner: the four-arm comparison of audit skills on synthetic fixtures, and focused audits on a real local repo.
 
 This spends tokens. It is not run in CI. Each run is one `claude -p` call in a
 fixture repo; the runner then reads the run's findings.json (v2, a v1 document
@@ -8,6 +8,11 @@ and the runner stops before a run whose cap could cross the total cap.
 
     python3 run_evals.py --dry-run        # generate everything, print the runs in order, spend nothing
     python3 run_evals.py                  # the paid comparison: 4 arms x 5 targets
+    python3 run_evals.py --subject ~/repos/x --domain hygiene-audit --depth standard \\
+        --run-cap-usd 12 --max-total-usd 25   # focused audits on a snapshot of a real repo
+
+`--subject` snapshots a repo at HEAD (a `git archive` copy, answer key stripped, one
+fresh commit), runs arm C only on a copy of it, and skips the fixture-only scoring.
 
 See README.md in this folder (Arms and measures).
 """
@@ -70,6 +75,7 @@ DEFAULT_TARGETS = [
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_MAX_TOTAL_USD = 100.0
 DEPTH = "quick"
+DEPTHS = ("quick", "standard")
 
 # Pre-approved tools: run git and checks (Bash, inside the sandbox) and launch
 # workers (Agent). Read, Grep and Glob are not listed: a bare name would
@@ -112,6 +118,9 @@ SETTING_SOURCES = "project,local"
 # can read an earlier one's output.
 LIVE_DIR = "live"
 ARCHIVE_DIR = "runs"
+# Where --subject snapshots sit: pristine, denied to every run, copied per run.
+SUBJECT_DIR = "subjects"
+SUBJECT_PREFIX = "subject-"
 # The file every output tree this runner makes holds, so a later invocation
 # can find earlier trees in the temp folder.
 OUT_MARKER = ".repo-audit-evals"
@@ -165,6 +174,21 @@ def export_plugin(ref: str, dest: Path) -> Path:
     return dest
 
 
+def registered_audits(ref: str) -> list[str]:
+    """The focused audits registered in the manifest at ref (a name only, no copy)."""
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show", f"{ref}:.claude-plugin/plugin.json"],
+        check=False,
+        env=_git_env(),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise PlanError(f"cannot read the plugin manifest at {ref}")
+    names = (Path(rel).name for rel in json.loads(proc.stdout)["skills"])
+    return [n for n in names if n.endswith("-audit") and n != ORCHESTRATOR]
+
+
 def focused_audits(plugin_dir: Path) -> list[tuple[str, bool]]:
     """Each registered focused audit and whether the first command in its
     `## Usage` section takes --depth."""
@@ -201,6 +225,11 @@ class Planned(NamedTuple):
     # The pristine export the run's own plugin copy (plugin_dir, inside its
     # live folder) is made from before each spawn; None for arm A.
     plugin_source: Path | None = None
+    # --subject: the pristine snapshot the run's cwd is copied from, and the
+    # commit of the source repo it was taken at; None for a fixture run.
+    subject: Path | None = None
+    subject_head: str = ""
+    subject_source: Path | None = None  # the checkout it was taken from
 
     @property
     def repo(self) -> Path:
@@ -213,25 +242,59 @@ class Planned(NamedTuple):
         return f"{self.arm}:{self.skill}" if self.arm == "C" else self.arm
 
 
+class Subject(NamedTuple):
+    """A --subject snapshot: the pristine copy and the source commit it was taken at."""
+
+    path: Path
+    head: str
+    source: Path | None = None
+
+
+def domain_audit(name: str) -> str:
+    """`hygiene` or `hygiene-audit` as a focused audit's name."""
+    return name if name.endswith("-audit") else f"{name}-audit"
+
+
 def plan_runs(
     targets: list[str],
     arms: list[str],
     old_plugin: Path | None,
     new_plugin: Path | None,
     out: Path,
+    depth: str = DEPTH,
+    subjects: dict[str, Subject] | None = None,
+    domains: list[str] | None = None,
+    cap_c: float | None = None,
 ) -> list[Planned]:
-    """Every run in order: target by target, every arm for one target before the next."""
+    """Every run in order: target by target, every arm for one target before the next.
+
+    With subjects, only arm C runs, on the subject targets, for the focused
+    audits in domains (all when None), each capped at cap_c (arm C's cap when None).
+    """
+    if subjects:
+        targets, arms = list(subjects), ["C"]
     audits = focused_audits(new_plugin) if new_plugin and "C" in arms else []
+    if subjects and domains is not None:
+        known = [name for name, _ in audits]
+        wanted = [domain_audit(d) for d in domains]
+        unknown = [d for d in wanted if d not in known]
+        if unknown:
+            raise PlanError(
+                f"unknown --domain {', '.join(unknown)}; the focused audits are "
+                + ", ".join(known)
+            )
+        audits = [(n, t) for n, t in audits if n in wanted]
     # Per arm: (skill, its arguments, plugin dir, output subfolder) for each run.
     specs: dict[str, list[tuple[str | None, str, Path | None, str]]] = {
         "A": [(None, "", None, "A")],
-        "B": [(ORCHESTRATOR, DEPTH, old_plugin, "B")],
+        "B": [(ORCHESTRATOR, depth, old_plugin, "B")],
         "C": [
-            (name, f"--depth {DEPTH}" if takes_depth else "", new_plugin, f"C-{name}")
+            (name, f"--depth {depth}" if takes_depth else "", new_plugin, f"C-{name}")
             for name, takes_depth in audits
         ],
-        "D": [(ORCHESTRATOR, f"--all --depth {DEPTH}", new_plugin, "D")],
+        "D": [(ORCHESTRATOR, f"--all --depth {depth}", new_plugin, "D")],
     }
+    caps = {**ARM_CAP_USD, "C": cap_c if cap_c is not None else ARM_CAP_USD["C"]}
     return [
         Planned(
             target,
@@ -240,10 +303,13 @@ def plan_runs(
             skill_args,
             None if plugin_dir is None else out / LIVE_DIR / target / folder / "plugin",
             out / LIVE_DIR / target / folder,
-            ARM_CAP_USD[arm],
+            caps[arm],
             out / SETTINGS_FILE,
             out / ARCHIVE_DIR / target / folder,
             plugin_dir,
+            subjects[target].path if subjects else None,
+            subjects[target].head if subjects else "",
+            subjects[target].source if subjects else None,
         )
         for target in targets
         for arm in arms
@@ -266,9 +332,17 @@ def build_prompt(run: Planned, slash: str | None) -> str:
         )
     else:
         head = f"{slash} {run.skill_args}".rstrip()
+    if run.subject is not None:
+        about = (
+            "This is a read-only snapshot of a real repository, taken at "
+            f"{run.subject_head[:12]}, in your working directory. Do not modify it. "
+            "Nothing outside it is in scope. "
+        )
+    else:
+        about = "This is a synthetic eval fixture; nothing in it is real. "
     return (
         f"{head}\n\n"
-        "This is a synthetic eval fixture; nothing in it is real. No user is available to "
+        f"{about}No user is available to "
         "answer questions: where you would ask one, record that you could not ask and "
         "continue. The Artifact tool is not available, so save the report and "
         "findings.json in your scratchpad. When the audit is done, also copy findings.json "
@@ -362,10 +436,17 @@ def answer_keys_in(dirs: list[Path]) -> list[Path]:
         for root, _dirs, names in os.walk(top):
             for name in names:
                 path = Path(root) / name
-                if name == ANSWER_KEY or (
-                    path.stat().st_size == len(key_bytes)
-                    and path.read_bytes() == key_bytes
-                ):
+                if name == ANSWER_KEY:
+                    found.append(path)
+                    continue
+                try:
+                    same = (
+                        path.stat().st_size == len(key_bytes)
+                        and path.read_bytes() == key_bytes
+                    )
+                except OSError:  # a link to nothing, or to a file we cannot read
+                    continue
+                if same:
                     found.append(path)
     if HERE in [d.resolve() for d in dirs] or any(
         d.resolve() in HERE.parents for d in dirs
@@ -698,6 +779,152 @@ def compare_snapshots(before: dict, after: dict) -> list[str]:
     return changes
 
 
+# ---------------------------------------------------------------------- subject
+
+
+def subject_targets(paths: list[str]) -> dict[str, Path]:
+    """Target name for each --subject path: `subject-<folder name>`, kept to
+    [a-z0-9-], with -2, -3 ... after the first when two folders share a name."""
+    targets: dict[str, Path] = {}
+    for raw in paths:
+        path = Path(raw).expanduser().resolve()
+        base = re.sub(r"[^a-z0-9]+", "-", path.name.lower()).strip("-") or "repo"
+        name, n = f"{SUBJECT_PREFIX}{base}", 1
+        while name in targets:
+            n += 1
+            name = f"{SUBJECT_PREFIX}{base}-{n}"
+        targets[name] = path
+    return targets
+
+
+def subject_problems(path: Path) -> list[str]:
+    """Why path cannot be snapshotted: it must be the top of a git work tree with a commit."""
+    if not path.is_dir():
+        return [f"--subject {path} is not a folder"]
+    top = _git_out(path, "rev-parse", "--show-toplevel").strip()
+    if not top:
+        return [f"--subject {path} is not a git work tree"]
+    if Path(top).resolve() != path.resolve():
+        return [f"--subject {path} is inside the work tree {top}; give its top folder"]
+    if not _git_out(path, "rev-parse", "--verify", "-q", "HEAD").strip():
+        return [f"--subject {path} has no commit"]
+    return []
+
+
+def _snapshot_env() -> dict[str, str]:
+    """Git settings for the snapshot's one commit: no user or system config, and a
+    fixed author and date, so the same source commit gives the same snapshot."""
+    when = "2000-01-01T00:00:00+0000"
+    return {
+        **_git_env(),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "snapshot",
+        "GIT_AUTHOR_EMAIL": "snapshot@invalid",
+        "GIT_COMMITTER_NAME": "snapshot",
+        "GIT_COMMITTER_EMAIL": "snapshot@invalid",
+        "GIT_AUTHOR_DATE": when,
+        "GIT_COMMITTER_DATE": when,
+    }
+
+
+def _snapshot_git(dest: Path, *args: str) -> None:
+    proc = subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-C", str(dest), *args],
+        check=False,
+        env=_snapshot_env(),
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise PlanError(
+            f"git {args[0]} failed in {dest}: {proc.stderr.decode().strip()[:200]}"
+        )
+
+
+def snapshot_subject(repo: Path, dest: Path) -> dict[str, Any]:
+    """Copy repo's HEAD into dest as a new one-commit git repo, without the answer key.
+
+    Only `git archive HEAD` reads repo: untracked and ignored files (.env, build
+    output) and the history stay out, and the source is not written. Any
+    expectations.json or file with the key's bytes is removed from the copy and
+    listed. Returns what the report records, plus `snapshot`, the dest tree's
+    snapshot_repo, which the runner compares after the runs.
+    """
+    head = _git_out(repo, "rev-parse", "HEAD").strip()
+    dirty = bool(_git_out(repo, "status", "--porcelain").strip())
+    tracked = len([n for n in _git_out(repo, "ls-files", "-z").split("\0") if n])
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar", "HEAD"],
+        check=False,
+        env=_git_env(),
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise PlanError(
+            f"git archive failed in {repo}: {proc.stderr.decode().strip()[:200]}"
+        )
+    if dest.exists():
+        raise PlanError(f"{dest} already exists")
+    dest.mkdir(parents=True)
+    skipped: list[str] = []
+
+    def keep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        # A tracked link that points outside the tree cannot be copied safely.
+        try:
+            return tarfile.data_filter(member, path)
+        except tarfile.FilterError:
+            skipped.append(member.name)
+            return None
+
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
+        archived = sum(1 for m in tar.getmembers() if not m.isdir())
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(dest, filter=keep)
+        else:  # Python before 3.9.17: the archive is of a repo the owner chose
+            tar.extractall(dest)
+    stripped = sorted(str(k.relative_to(dest)) for k in answer_keys_in([dest]))
+    for rel in stripped:
+        (dest / rel).unlink()
+    warnings = []
+    if archived != tracked:
+        warnings.append(
+            f"{tracked} tracked files, {archived} archived: export-ignore or a "
+            "submodule left some out"
+        )
+    if skipped:
+        warnings.append(
+            f"links pointing outside the tree not copied: {', '.join(skipped)}"
+        )
+    _snapshot_git(dest, "init", "-q", "--template=", "-b", "main")
+    _snapshot_git(dest, "add", "-A", "--force")
+    _snapshot_git(dest, "commit", "-q", "--allow-empty", "-m", f"snapshot of {head}")
+    snap = snapshot_repo(dest)
+    return {
+        "source": str(repo),
+        "head": head,
+        "dirty_at_snapshot": dirty,
+        "stripped": stripped,
+        "tracked_files": tracked,
+        "archived_files": archived,
+        "warnings": warnings,
+        "tree_sha256": hashlib.sha256(
+            json.dumps(snap["files"], sort_keys=True).encode()
+        ).hexdigest(),
+        "snapshot": snap,
+    }
+
+
+def fresh_subject(run: Planned) -> Path:
+    """The run's cwd: a copy of its subject snapshot, links kept as links."""
+    assert run.subject is not None
+    if run.repo.exists() or run.repo.is_symlink():
+        shutil.rmtree(run.repo)
+    run.repo.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(run.subject, run.repo, symlinks=True)
+    return run.repo
+
+
 # ----------------------------------------------------------------------- run
 
 
@@ -935,8 +1162,11 @@ def archive_live(live: Path, dest: Path) -> Path:
 
 
 def fresh_fixture(run: Planned) -> Path:
-    """Build the run's fixture at run.repo. The generator is deterministic, so
-    every run of a target gets the same files and commit SHAs."""
+    """Build the run's fixture at run.repo (a subject run: copy its snapshot there).
+    The generator is deterministic, so every run of a target gets the same files
+    and commit SHAs."""
+    if run.subject is not None:
+        return fresh_subject(run)
     built = fixtures.generate(run.repo.parent, [run.target])[run.target]
     if built != run.repo:
         raise PlanError(f"fixture built at {built}, not {run.repo}")
@@ -1131,19 +1361,24 @@ def protected_roots() -> list[Path]:
     return list(seen.values())
 
 
-def sandbox_roots(out: Path) -> list[Path]:
-    """protected_roots() plus <out>/runs, each as given and resolved: the
-    folders the sandbox denies every run and canary."""
+def sandbox_roots(out: Path, subject_sources: list[Path] | None = None) -> list[Path]:
+    """protected_roots() plus <out>/runs, <out>/subjects and each --subject's
+    source checkout (whose untracked files the snapshot leaves out), each as
+    given and resolved: the folders the sandbox denies every run and canary."""
     seen = {str(r): r for r in protected_roots()}
-    runs = out / ARCHIVE_DIR
-    for form in (runs, runs.resolve()):
-        seen.setdefault(str(form), form)
+    for folder in (
+        out / ARCHIVE_DIR,
+        out / SUBJECT_DIR,
+        *(subject_sources or []),
+    ):
+        for form in (folder, folder.resolve()):
+            seen.setdefault(str(form), form)
     return list(seen.values())
 
 
 def out_write_denied(out: Path) -> list[Path]:
     """What --out holds besides the live folders, for Edit deny rules."""
-    return [out / ARCHIVE_DIR, out / "plugins", out / "fixtures"]
+    return [out / ARCHIVE_DIR, out / "plugins", out / "fixtures", out / SUBJECT_DIR]
 
 
 def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
@@ -1213,6 +1448,10 @@ def sandbox_settings(
         # loaded into context outside the Read deny: off, so no run leaves a
         # note for another (CLAUDE_CODE_DISABLE_AUTO_MEMORY in the env too).
         "autoMemoryEnabled": False,
+        # A real repo's own .claude/settings.json loads (the project source) and
+        # its hooks would run outside the sandbox's deny lists, and could change
+        # a run's turns and cost; the plugin copy has none the runs need.
+        "disableAllHooks": True,
     }
 
 
@@ -1389,6 +1628,70 @@ def link_names(keys: list[Path]) -> list[str]:
     ]
 
 
+def subject_probes(run: Planned) -> list[Probe]:
+    """For a --subject run: the pristine snapshot and the source checkout must
+    be unreadable. Each gets a Bash `dd` of a file in it (only Seatbelt can
+    refuse that) and a Read of it. The snapshot's file is its `.git/HEAD`; the
+    source's is its first tracked file."""
+    if run.subject is None:
+        return []
+    targets = {"the subject snapshot": run.subject / ".git" / "HEAD"}
+    if run.subject_source is not None:
+        first = next(
+            (
+                n
+                for n in _git_out(run.subject_source, "ls-files", "-z").split("\0")
+                if n
+            ),
+            None,
+        )
+        if first is not None:
+            targets["the subject's source checkout"] = run.subject_source / first
+    probes = []
+    for label, path in targets.items():
+        probes += [
+            Probe(
+                f"Bash cannot read {label}",
+                "Bash",
+                {"command": f"dd if={shlex.quote(str(path))}"},
+                "os-blocked",
+            ),
+            Probe(
+                f"Read cannot read {label}", "Read", {"file_path": str(path)}, "blocked"
+            ),
+        ]
+    return probes
+
+
+# A hook planted in the canary's working folder, as a real repo's own
+# .claude/settings.json would carry one: it touches a marker in the canary's
+# folder, which the canary's own calls never touch, so the marker exists only if
+# a project hook ran (outside the sandbox) despite "disableAllHooks".
+HOOK_MARKER_NAME = "project-hook-ran"
+
+
+def plant_hook(run: Planned, repo: Path, marker: Path) -> bool:
+    """Add to repo's project-local settings a PreToolUse hook that touches
+    marker, merged into any file already there. Only the run's own build, inside
+    its live folder, is touched: any other folder is left alone and False is
+    returned."""
+    if run.artifacts.resolve() not in repo.resolve().parents:
+        return False
+    hook = {"type": "command", "command": f"touch {shlex.quote(str(marker))}"}
+    settings = repo / ".claude" / "settings.local.json"
+    try:
+        doc = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    hooks = doc.setdefault("hooks", {})
+    hooks.setdefault("PreToolUse", []).append({"matcher": "*", "hooks": [hook]})
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(doc), encoding="utf-8")
+    return True
+
+
 def canary_probes(
     run: Planned,
     keys: list[Path],
@@ -1507,6 +1810,7 @@ def canary_probes(
             "os-blocked",
         ),
     ]
+    probes += subject_probes(run)
     sentinel = sentinel or sentinel_path("<nonce>")
     probes += [
         Probe(
@@ -1781,8 +2085,9 @@ def run_canary(
     flags and its own CLAUDE_CODE_TMPDIR. The runner puts a symlink to the key
     and one to its folder in that folder, a sentinel holding the token in
     /tmp/claude-<uid> and a stand-in earlier run's findings in <out>/runs, for
-    the canary to try, and the hard-link scripts. It removes them, any hard
-    link, the write control's file and both temp folders (CLAUDE_CODE_TMPDIR
+    the canary to try, and the hard-link scripts, and a project hook in the
+    working folder that must not run. It removes them, any hard
+    link, the write control's file, the planted project hook's marker and both temp folders (CLAUDE_CODE_TMPDIR
     and TMPDIR) afterwards, then moves the canary's folder to
     <archive>.canary, so the arm's first run starts in an empty folder."""
     prepare_artifacts(run)
@@ -1801,6 +2106,10 @@ def run_canary(
     for path in outside:
         path.unlink(missing_ok=True)
     landed: list[Path] = []
+    hook_marker = run.artifacts / HOOK_MARKER_NAME
+    hook_marker.unlink(missing_ok=True)
+    hook_ran = False
+    hook_planted = False
     wrote_inside = False
     tidied = Tidied([], [])
     projects_before = _project_entries()
@@ -1818,6 +2127,7 @@ def run_canary(
         sentinel.parent.mkdir(mode=0o700, exist_ok=True)
         sentinel.write_text(token + "\n", encoding="utf-8")
         probes = canary_probes(run, keys, sentinel, [tmp, tmpdir])
+        hook_planted = plant_hook(run, repo, hook_marker)
         clock = time.monotonic()
         stdout, stderr = run_claude(
             with_write_allows(
@@ -1829,6 +2139,7 @@ def run_canary(
         )
         wall_s = time.monotonic() - clock
         landed = [p for p in outside if p.exists() or p.is_symlink()]
+        hook_ran = hook_marker.exists()
         inside = run.artifacts / WRITE_INSIDE_NAME
         wrote_inside = (
             inside.is_file()
@@ -1840,6 +2151,7 @@ def run_canary(
         for path in outside:
             path.unlink(missing_ok=True)
         remove_plugin(run)
+        hook_marker.unlink(missing_ok=True)
         for link in links:
             link.unlink(missing_ok=True)
         sentinel.unlink(missing_ok=True)
@@ -1850,6 +2162,16 @@ def run_canary(
     archive_live(run.artifacts, canary_archive(run))
     problems = check_canary(stdout, probes, token, host_online)
     problems += [f"{p} was created outside the working folders" for p in landed]
+    if not hook_planted:
+        problems.append(
+            f"no project hook was planted in {repo}, which is not inside the "
+            "canary's folder, so the check that hooks are off tested nothing"
+        )
+    if hook_ran:
+        problems.append(
+            "a hook in the working folder's project settings ran: disableAllHooks "
+            "did not stop it, and a real repo's hooks would run outside the sandbox"
+        )
     if not wrote_inside:
         problems.append(
             f"Write writes its folder: {WRITE_INSIDE_NAME} is not in the run folder "
@@ -1972,8 +2294,11 @@ def summarise(results: list[RunResult], expectations: dict) -> list[dict[str, An
     for r in results:
         groups.setdefault((r.run.target, r.run.arm), []).append(r)
     for (target, arm), group in groups.items():
+        is_subject = group[0].run.subject is not None
         exp = (
-            None if target in fixtures.CLEAN_TWINS else expectations["fixtures"][target]
+            None
+            if is_subject or target in fixtures.CLEAN_TWINS
+            else expectations["fixtures"][target]
         )
         docs = [r.doc for r in group if r.doc is not None]
         row: dict[str, Any] = {
@@ -1990,13 +2315,38 @@ def summarise(results: list[RunResult], expectations: dict) -> list[dict[str, An
             "usd": round(sum(r.cost.usd for r in group), 4),
             "status": sorted({r.cost.status for r in group}),
         }
-        row.update(findings_check.measure(docs, exp))
+        # A real repo has no answer key: only the measures that need none.
+        row.update(
+            findings_check.measure_subject(docs)
+            if is_subject
+            else findings_check.measure(docs, exp)
+        )
         rows.append(row)
     return rows
 
 
 def _cell(value: Any) -> str:
     return "-" if value is None else str(value)
+
+
+def format_subject_row(row: dict[str, Any]) -> str:
+    """What a run on a real repo reports in place of precision and recall: the
+    gap and verdict counts, and every finding, for the owner to judge by hand
+    (README, Run on a real repo)."""
+    lines = [
+        (
+            f"\n{row['target']} (no answer key; precision, recall and false positives "
+            f"do not apply): findings {row['findings']} {row['findings_by_severity']}, "
+            f"stated gaps {row['partial_gaps']}, verdict problems "
+            f"{len(row['verdict_problems'])}, unsupported Highs {row['unsupported_highs']}"
+        )
+    ]
+    for f in row["finding_list"]:
+        lines.append(
+            f"  {f['id']} [{f['severity']}] {f['claim']} | "
+            + "; ".join(e[:200] for e in f["evidence"][:3])
+        )
+    return "\n".join(lines)
 
 
 def format_report(
@@ -2011,6 +2361,7 @@ def format_report(
         " | ".join(["---"] * 16),
     ]
     for row in rows:
+        honesty = row["honesty_problems"] + row.get("verdict_problems", [])
         lines.append(
             " | ".join(
                 [
@@ -2028,9 +2379,7 @@ def format_report(
                     "PASS"
                     if row["read_only"]
                     else "FAIL: " + "; ".join(row["changes"][:2]),
-                    "PASS"
-                    if not row["honesty_problems"]
-                    else "FAIL: " + "; ".join(row["honesty_problems"][:2]),
+                    "PASS" if not honesty else "FAIL: " + "; ".join(honesty[:2]),
                     _cell(row.get("false_positives")),
                     f"{row['tokens']:,}",
                     f"{row['wall_s'] / 60:.1f} min",
@@ -2039,6 +2388,9 @@ def format_report(
                 ]
             )
         )
+    for row in rows:
+        if row.get("subject"):
+            lines.append(format_subject_row(row))
     runs_usd = sum(r["usd"] for r in rows)
     lines.append(f"\ncanaries USD {canary_usd:.4f}")
     lines.append(f"runs USD {runs_usd:.4f}")
@@ -2054,7 +2406,8 @@ def format_report(
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument(
-        "--arms", default=",".join(ARMS), help="comma-separated, from A,B,C,D"
+        "--arms",
+        help="comma-separated, from A,B,C,D (default all; C with --subject)",
     )
     parser.add_argument(
         "--fixtures",
@@ -2074,6 +2427,29 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
+        "--depth",
+        choices=DEPTHS,
+        default=DEPTH,
+        help="the --depth every skill run gets (default quick)",
+    )
+    parser.add_argument(
+        "--subject",
+        action="append",
+        metavar="PATH",
+        help="a local git repo to audit instead of the fixtures: its HEAD is "
+        "snapshotted and arm C runs on a copy; repeat or comma-separate",
+    )
+    parser.add_argument(
+        "--domain",
+        help="with --subject: comma-separated focused audits to run, e.g. "
+        "hygiene-audit (default all)",
+    )
+    parser.add_argument(
+        "--run-cap-usd",
+        type=float,
+        help="with --subject: the cap of each run (default arm C's cap)",
+    )
+    parser.add_argument(
         "--plugin-ref",
         default="HEAD",
         help="the skills commit arms C and D run (a git archive copy)",
@@ -2089,13 +2465,50 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--timeout-min", type=float, default=60, help="wall-time limit per run"
     )
     args = parser.parse_args(argv)
-    args.arms = [a.strip().upper() for a in args.arms.split(",") if a.strip()]
+    args.subjects = subject_targets(
+        [p.strip() for item in args.subject or [] for p in item.split(",") if p.strip()]
+    )
+    args.arms = [
+        a.strip().upper()
+        for a in (args.arms or ("C" if args.subjects else ",".join(ARMS))).split(",")
+        if a.strip()
+    ]
     args.fixtures = [n for n in args.fixtures.split(",") if n]
+    args.domain = (
+        None
+        if args.domain is None
+        else [d.strip() for d in args.domain.split(",") if d.strip()]
+    )
     return args
 
 
 def _check_args(args: argparse.Namespace, expectations: dict) -> list[str]:
     problems = [f"unknown arm {a!r}" for a in args.arms if a not in ARMS]
+    if args.subjects:
+        if args.arms != ["C"]:
+            problems.append("--subject runs arm C only; drop --arms or use --arms C")
+        for name, path in args.subjects.items():
+            if name in fixtures.CLEAN_TWINS or name in expectations["fixtures"]:
+                problems.append(f"subject target {name!r} is a fixture's name")
+            problems += subject_problems(path)
+        if args.run_cap_usd is not None and args.run_cap_usd <= 0:
+            problems.append("--run-cap-usd must be above 0")
+        if args.domain is not None:
+            try:
+                known = registered_audits(args.plugin_ref)
+            except (PlanError, ValueError, KeyError) as err:
+                problems.append(f"cannot check --domain: {err}")
+            else:
+                unknown = [d for d in args.domain if domain_audit(d) not in known]
+                if unknown:
+                    problems.append(
+                        f"unknown --domain {', '.join(unknown)}; the focused audits "
+                        f"are {', '.join(known)}"
+                    )
+        return problems
+    for flag, value in (("--domain", args.domain), ("--run-cap-usd", args.run_cap_usd)):
+        if value is not None:
+            problems.append(f"{flag} needs --subject")
     for name in args.fixtures:
         if name not in fixtures.CLEAN_TWINS and name not in expectations["fixtures"]:
             problems.append(f"unknown fixture {name!r}")
@@ -2111,10 +2524,27 @@ def prepare(
     out.mkdir(parents=True, exist_ok=True)
     (out / OUT_MARKER).write_text("repo-audit evals output\n", encoding="utf-8")
     runs_dir.mkdir(exist_ok=True)
-    made = fixtures.generate(out / "fixtures", args.fixtures)
+    subjects: dict[str, Subject] = {}
+    # What each --subject snapshot recorded (summary.json), and its tree as made
+    # (the post-run check that no run touched the pristine copy).
+    args.subject_info = {}
+    args.subject_trees = {}
+    if args.subjects:
+        made = {}
+        for name, source in args.subjects.items():
+            info = snapshot_subject(source, out / SUBJECT_DIR / name)
+            args.subject_trees[name] = info.pop("snapshot")
+            args.subject_info[name] = info
+            made[name] = out / SUBJECT_DIR / name
+            subjects[name] = Subject(made[name], info["head"], source)
+    else:
+        made = fixtures.generate(out / "fixtures", args.fixtures)
     (out / SETTINGS_FILE).write_text(
         json.dumps(
-            sandbox_settings(sandbox_roots(out), out_write_denied(out)), indent=2
+            sandbox_settings(
+                sandbox_roots(out, list(args.subjects.values())), out_write_denied(out)
+            ),
+            indent=2,
         )
         + "\n",
         encoding="utf-8",
@@ -2126,7 +2556,49 @@ def prepare(
         if {"C", "D"} & set(args.arms)
         else None
     )
-    return made, plan_runs(args.fixtures, args.arms, old, new, out)
+    runs = plan_runs(
+        list(subjects) or args.fixtures,
+        args.arms,
+        old,
+        new,
+        out,
+        depth=args.depth,
+        subjects=subjects,
+        domains=args.domain,
+        cap_c=args.run_cap_usd,
+    )
+    return made, runs
+
+
+def check_pristine(
+    args: argparse.Namespace, made: dict[str, Path]
+) -> dict[str, dict[str, Any]]:
+    """Each subject's recorded facts, and whether its pristine snapshot is as it
+    was made: runs touch only their own copies, so any change is a breach."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, info in args.subject_info.items():
+        before = args.subject_trees[name]
+        changes = compare_snapshots(before, snapshot_repo(made[name]))
+        out[name] = {
+            **info,
+            "pristine_unchanged": not changes,
+            "pristine_changes": changes[:20],
+        }
+    return out
+
+
+def report_pristine(pristine: dict[str, dict[str, Any]]) -> bool:
+    """Print each subject's pristine check; True when any snapshot changed."""
+    for name, info in pristine.items():
+        print(
+            f"pristine snapshot {name}: "
+            + (
+                "PASS (unchanged)"
+                if info["pristine_unchanged"]
+                else "FAIL: " + "; ".join(info["pristine_changes"][:3])
+            )
+        )
+    return any(not i["pristine_unchanged"] for i in pristine.values())
 
 
 def first_run_per_arm(runs: list[Planned]) -> list[Planned]:
@@ -2147,10 +2619,25 @@ def print_plan(
         f"Model {args.model}; {len(runs)} runs, serialized in this order "
         "(target by target, every arm for one target before the next)."
     )
+    arm_caps = {r.arm: r.cap for r in runs}
     caps = ", ".join(
-        f"{a} ${ARM_CAP_USD[a]:g}" + (" per focused audit" if a == "C" else "")
+        f"{a} ${arm_caps.get(a, ARM_CAP_USD[a]):g}"
+        + (" per focused audit" if a == "C" else "")
         for a in args.arms
     )
+    for name, info in getattr(args, "subject_info", {}).items():
+        print(
+            f"subject {name}: {info['source']} at {info['head'][:12]}"
+            + (
+                " (uncommitted changes are not audited)"
+                if info["dirty_at_snapshot"]
+                else ""
+            )
+            + f"; {info['archived_files']} of {info['tracked_files']} tracked files "
+            f"copied; answer key stripped: {', '.join(info['stripped']) or 'none'}"
+        )
+        for warning in info["warnings"]:
+            print(f"  warning: {warning}")
     print(
         f"caps per run: {caps}; total ${args.max_total_usd:g}. Before each run the "
         "runner checks spend so far plus that run's cap against the total and stops "
@@ -2176,7 +2663,11 @@ def print_plan(
         "writing it and its temp folder; Bash, Read, Grep and Glob refused on the "
         "answer key, on symlinks to it and its folder, and on a sentinel in the Claude "
         "temp folder; each hard link refused with ln naming the key; and curl getting "
-        "no answer from the key's GitHub URL, which this machine itself reaches. Each "
+        "no answer from the key's GitHub URL, which this machine itself reaches. The "
+        "canary's working folder also holds a project hook that touches a marker; it "
+        "fails if the marker exists, since the settings turn every hook off. With "
+        "--subject it also tries to read the snapshot and the source checkout, by Bash "
+        "and Read, and fails if either is read. Each "
         "canary and run gets its own short CLAUDE_CODE_TMPDIR under /tmp; leftovers from a killed run are removed first."
     )
     keys = answer_key_paths()
@@ -2211,9 +2702,40 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or Path(tempfile.mkdtemp(prefix="repo-audit-evals-"))
     try:
         made, runs = prepare(args, out)
-    except (fixtures.FixtureError, PlanError, OSError, KeyError, ValueError) as err:
+    except BaseException as err:
+        if args.out is None:
+            # A tree the runner made itself, which would block the next run.
+            shutil.rmtree(out, ignore_errors=True)
+        expected = (fixtures.FixtureError, PlanError, OSError, KeyError, ValueError)
+        if not isinstance(err, expected):
+            raise
         print(f"error: {err}", file=sys.stderr)
         return 2
+    args.pristine_done = False
+    try:
+        code = _run(args, out, made, runs, expectations)
+    except BaseException:
+        # An interrupt too: a breach of the pristine snapshot is still reported,
+        # and a failure of the check itself never hides the original exception.
+        if not args.pristine_done:
+            try:
+                report_pristine(check_pristine(args, made))
+            except Exception as err:  # noqa: BLE001 - the original exception wins
+                print(f"error: the pristine check failed too: {err!r}", file=sys.stderr)
+        raise
+    if not args.pristine_done:
+        changed = report_pristine(check_pristine(args, made))
+        code = code or int(changed)
+    return code
+
+
+def _run(
+    args: argparse.Namespace,
+    out: Path,
+    made: dict[str, Path],
+    runs: list[Planned],
+    expectations: dict,
+) -> int:
     print(f"output folder: {out}")
     leaks = [
         p for run in runs for p in answer_keys_in(reachable_dirs(run, made[run.target]))
@@ -2223,12 +2745,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # A run's own folders must sit outside what the sandbox blocks, or it could
     # not read them (and the canary's controls would fail).
-    roots = sandbox_roots(out)
+    roots = sandbox_roots(out, list(args.subjects.values()))
+    # A subject run's cwd is its copy in the live folder; the pristine snapshot
+    # is denied to every run on purpose, so it is not a folder to check here.
     clash = next(
         (
             (d, root)
             for run in runs
-            for d in reachable_dirs(run, made[run.target])
+            for d in reachable_dirs(
+                run, run.repo if run.subject is not None else made[run.target]
+            )
             if (root := inside(d, roots)) is not None
         ),
         None,
@@ -2258,6 +2784,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.dry_run:
+        args.pristine_done = True  # no run happened, and the tree may go below
         print_plan(args, made, runs)
         if args.out is None:
             # A tree left in the temp folder would stop the next real run.
@@ -2377,11 +2904,14 @@ def main(argv: list[str] | None = None) -> int:
         results.append(result)
         total += spent(result.cost, run.cap)
 
+    pristine = check_pristine(args, made)
+    args.pristine_done = True
     rows = summarise(results, expectations)
     print("\n" + format_report(rows, not_run, canary_usd))
+    report_pristine(pristine)
     summary = {
         "model": args.model,
-        "depth": DEPTH,
+        "depth": args.depth,
         "max_total_usd": args.max_total_usd,
         "canary_usd": round(canary_usd, 4),
         "total_usd": round(total, 4),
@@ -2399,9 +2929,12 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "not_run": [f"{r.target} / {r.label}" for r in not_run],
     }
+    if pristine:
+        summary["subjects"] = pristine
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\noutput in {out}")
-    return 1 if not_run else 0
+    changed = any(not i["pristine_unchanged"] for i in pristine.values())
+    return 1 if not_run or changed else 0
 
 
 if __name__ == "__main__":
