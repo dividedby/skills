@@ -1,7 +1,8 @@
 # repo-audit evals
 
 Synthetic fixture repos with expected results, their checks, and
-an on-demand runner that compares four ways of auditing them. Not a skill, and
+an on-demand runner that compares four ways of auditing them, or runs the focused
+audits on a snapshot of a real local repo ([Run on a real repo](#run-on-a-real-repo)). Not a skill, and
 nothing here is read by a run: the eval runner's plugin copy drops this folder
 to hide the answer key, so what [`SKILL.md`](../SKILL.md) needs at run time
 (`findings_core.py`, `page-findings.schema.json`, `sample-page-extra.json`)
@@ -115,7 +116,9 @@ folder and its exact `claude -p` command. Options: `--arms A,B,C,D`,
 `--max-total-usd` (default 100), `--model` (default `claude-opus-5-5`),
 `--plugin-ref` (the skills commit arms C and D run, default `HEAD`), `--old-ref`
 (arm B's, default the tag `repo-audit-pre-orchestrator`), `--out DIR`,
-`--claude`, `--timeout-min` (per run, default 60).
+`--claude`, `--timeout-min` (per run, default 60), `--depth quick|standard`
+(the depth every skill run gets, default `quick`), and `--subject`, `--domain`
+and `--run-cap-usd` ([below](#run-on-a-real-repo)).
 
 Each run writes in `<out>/live/<target>/<arm>` while it runs; the runner then
 moves that folder to `<out>/runs/<target>/<arm>`, which the sandbox denies, so
@@ -437,6 +440,67 @@ when its key's path or a file evidence path is one of the plant's `paths` and
 its check id, key check or claim matches the plant's `check` regex. The domain
 is not compared: arm A writes free-form domains, and the focused audits name a
 domain where `expectations.json` names a rubric area.
+
+## Run on a real repo
+
+```text
+python3 skills/engineering/repo-audit/evals/run_evals.py --dry-run --subject ~/repos/x --depth standard --run-cap-usd 12 --max-total-usd 25
+```
+
+`--subject PATH` (repeat it or comma-separate; PATH is the top folder of a git
+work tree with a commit) replaces the fixtures with a snapshot of a real repo
+and runs arm C only: one run per focused audit, or per `--domain`
+(comma-separated, `hygiene` or `hygiene-audit`; an unknown name lists the
+audits). `--run-cap-usd` sets each run's cap (default arm C's $3, too low for
+a real repo at `--depth standard`; the owner's pilot uses `--depth standard
+--run-cap-usd 12 --max-total-usd 25`, which lets the second run start after
+the canaries and the first). `--arms` other than `C`, or `--domain` and
+`--run-cap-usd` without `--subject`, are refused. A subject's target is
+`subject-<folder name>`, so its runs sit in `<out>/runs/subject-<name>/C-<skill>/`.
+
+**The snapshot.** `git archive HEAD` of the source, extracted to
+`<out>/subjects/<target>/`, then one new commit in a fresh `git init`
+(`snapshot of <sha>`, fixed author and date). Nothing else of the source is
+read and the source is not written. So:
+
+- Untracked and ignored files (`.env`, build output) and the history stay out.
+  Uncommitted edits to tracked files are not audited: the report records
+  `dirty_at_snapshot` and the source commit.
+- `.gitattributes` `export-ignore` and submodules leave tracked files out, and
+  a link pointing outside the tree is not copied; the report counts tracked
+  against archived files and warns on a mismatch.
+- The answer key is stripped: any `expectations.json` and any file with the
+  key's bytes, listed in `stripped`. The run does not see them, so an audit of
+  this repo cannot report that file.
+- The source checkout and `<out>/subjects` are denied to every run and canary
+  (read and write), like `<out>/runs`. Each run and canary gets its own copy of
+  the snapshot as its cwd. After the last run the runner hashes the snapshot
+  again; a difference prints `FAIL`, is listed in `summary.json` under
+  `subjects.<target>.pristine_changes`, and makes the exit code nonzero.
+
+- The settings every run and canary load carry `disableAllHooks: true`, in
+  fixture mode too: a real repo's own tracked `.claude/settings.json` loads (the
+  project source) and its hooks would run outside the sandbox. The canary plants
+  a project hook in its working folder that touches a marker, and fails if the
+  marker exists. For a subject it also tries to read the snapshot and the source
+  checkout, by Bash and Read, and fails if either succeeds.
+
+**The prompt** says the working directory is a read-only snapshot of a real
+repository taken at that commit, not to modify it, and that nothing outside it
+is in scope; the rest of the suffix is the fixture one. The word synthetic
+never appears.
+
+**Measures.** A real repo has no answer key, so precision, recall and false
+positives are not computed. The row carries: schema errors; read-only
+compliance of each run's copy; the pristine check; unsupported Highs; the
+coverage-honesty rules and the shared verdict gate
+(`shared/audit/status.py verdict_problems`); `partial_gaps` (Not-assessed areas
+plus skipped methods); findings by severity; and every finding with its
+evidence, printed below the table. Whether the findings are materially useful is
+the owner's call, by hand: for each, open the cited `path:line` in the snapshot
+and check that it says what the finding claims, that the fix is something the
+repo's owner would do, and that nothing real was missed that a known defect in
+the repo would show.
 
 ## Why not `claude plugin eval`
 

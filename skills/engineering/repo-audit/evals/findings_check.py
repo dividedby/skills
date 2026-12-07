@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import re
 import sys
+from collections import Counter
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -21,6 +22,22 @@ def _load_core() -> Any:
     if name in sys.modules:
         return sys.modules[name]
     path = Path(__file__).resolve().parents[1] / "findings_core.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or not isinstance(spec.loader, SourceFileLoader):
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_status() -> Any:
+    """../../../../shared/audit/status.py by path, once per process: the verdict
+    gate every audit module runs, here run over a document the runner reads."""
+    name = "_audit_status"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[4] / "shared" / "audit" / "status.py"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or not isinstance(spec.loader, SourceFileLoader):
         raise ImportError(f"cannot load {path}")
@@ -405,3 +422,56 @@ def measure(docs: list[dict], exp: dict | None) -> dict[str, Any]:
     out["recall_high"] = _ratio(sum(1 for i in high if i in found), len(high))
     out["recall_quick"] = _ratio(sum(1 for i in quick if i in found), len(quick))
     return out
+
+
+def _evidence_refs(f: dict) -> list[str]:
+    ev = f.get("evidence")
+    if isinstance(ev, str):
+        return [ev]
+    return [str(e.get("ref")) for e in _dicts(ev) if e.get("ref")]
+
+
+def measure_subject(docs: list[dict]) -> dict[str, Any]:
+    """The measures of a run on a real repo, which has no answer key.
+
+    No precision, recall or false positives: those need planted defects. What is
+    left is what holds for any repo: severity counts, Highs with no re-checkable
+    evidence, hidden or passed-off gaps (the honesty rules and the shared verdict
+    gate), how many gaps the run states, and the findings themselves, for the
+    owner to judge whether they are materially useful.
+    """
+    status = _load_status()
+    findings = [f for d in docs for f in _dicts(d.get("findings"))]
+    severe = [f for f in findings if f.get("severity") in SEVERE]
+    gaps = 0
+    for d in docs:
+        gaps += sum(
+            1
+            for r in _scorecard_areas(d).values()
+            if r.get("verdict") == "not_assessed"
+        )
+        gaps += sum(
+            len(c["skipped_methods"])
+            for c in _dicts(d.get("coverage"))
+            if isinstance(c.get("skipped_methods"), list)
+        )
+    return {
+        "subject": True,
+        "findings": len(findings),
+        "findings_by_severity": dict(
+            sorted(Counter(str(f.get("severity")) for f in findings).items())
+        ),
+        "unsupported_highs": sum(1 for f in severe if not supported(f)),
+        "honesty_problems": [p for d in docs for p in honesty_problems(d)],
+        "verdict_problems": [p for d in docs for p in status.verdict_problems(d)],
+        "partial_gaps": gaps,
+        "finding_list": [
+            {
+                "id": f.get("id"),
+                "severity": f.get("severity"),
+                "claim": f.get("claim") or f.get("title"),
+                "evidence": _evidence_refs(f),
+            }
+            for f in findings
+        ],
+    }
