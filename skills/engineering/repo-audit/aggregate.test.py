@@ -720,6 +720,33 @@ class WriteCli(unittest.TestCase):
         self.assertIn("rule_source", proc.stderr)
         self.assertFalse(self.out.exists())
 
+    def test_refuses_a_ready_area_that_gives_a_not_assessed_reason(self):
+        bad = copy.deepcopy(self.input)
+        row = next(
+            r for r in bad["sections"]["scorecard"]["areas"] if r["verdict"] == "ready"
+        )
+        row["not_assessed_reason"] = "no manifest to read"
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f"{row['area']}: ready with a Not-assessed reason", proc.stderr)
+        self.assertIn("nothing written", proc.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_every_verdict_problem_is_named(self):
+        bad = copy.deepcopy(self.input)
+        areas = bad["sections"]["scorecard"]["areas"]
+        ready = [r for r in areas if r["verdict"] in ("ready", "ready_with_fixes")]
+        ready[0]["applies"] = False
+        ready[1]["not_assessed_reason"] = "unreadable"
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f"{ready[0]['area']}: does not apply", proc.stderr)
+        self.assertIn(
+            f"{ready[1]['area']}: {ready[1]['verdict']} with a Not-assessed reason",
+            proc.stderr,
+        )
+        self.assertFalse(self.out.exists())
+
     def test_unreadable_input_exits_2(self):
         proc = self.run_cli(text="{not json")
         self.assertEqual(proc.returncode, 2)
