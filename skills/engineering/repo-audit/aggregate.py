@@ -503,7 +503,8 @@ def combined_document(
     included), each with its page `id`. `sections` holds `profile`,
     `lens_coverage`, `go_public`, `scorecard`, `coverage` and, when there is
     one, `diff`; nothing else. `validate` is the findings v2 validator
-    (`validate` in `migrate_findings.py`). Inputs are copied. Raises ValueError
+    (`validate` in `migrate_findings.py`; `main` composes the verdict gate into
+    it). Inputs are copied. Raises ValueError
     naming every problem; the document is returned only when it is valid v2.
     """
     if not isinstance(run_id, str) or not run_id.strip():
@@ -541,26 +542,38 @@ def combined_document(
     return doc
 
 
-def _migrator_candidates() -> list[Path]:
+def _shared_candidates(name: str) -> list[Path]:
     """The skill's own `shared/` bundle, then the checkout's `shared/audit/`."""
     here = Path(__file__).resolve()
     return [
-        here.parent / "shared" / "migrate_findings.py",
-        here.parents[3] / "shared" / "audit" / "migrate_findings.py",
+        here.parent / "shared" / name,
+        here.parents[3] / "shared" / "audit" / name,
     ]
 
 
-def _load_validator() -> Callable[[Any], list[str]] | None:
-    for path in _migrator_candidates():
+def _load_shared(name: str, attr: str) -> Callable[[Any], list[str]] | None:
+    """`attr` from the shared helper file `name`, or None when no copy exists."""
+    for path in _shared_candidates(name):
         if not path.is_file():
             continue
-        spec = importlib.util.spec_from_file_location("_agg_migrate_findings", path)
+        mod_name = f"_agg_{path.stem}"
+        spec = importlib.util.spec_from_file_location(mod_name, path)
         if spec is None or not isinstance(spec.loader, SourceFileLoader):
             continue
         module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module  # status.py's dataclasses look themselves up
         spec.loader.exec_module(module)
-        return module.validate
+        return getattr(module, attr)
     return None
+
+
+def _load_validator() -> Callable[[Any], list[str]] | None:
+    """Schema validity, then the verdict gate: one callable listing every problem."""
+    schema = _load_shared("migrate_findings.py", "validate")
+    verdicts = _load_shared("status.py", "verdict_problems")
+    if schema is None or verdicts is None:
+        return None
+    return lambda doc: [*schema(doc), *(f"verdict gate: {p}" for p in verdicts(doc))]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -568,7 +581,8 @@ def main(argv: list[str] | None = None) -> int:
 
     INPUT is one JSON object: `run_id`, `skill_commit`, `subject_commit`,
     `findings` and `sections`, as `combined_document` takes them. Nothing is
-    written unless the document is valid v2.
+    written unless the document is valid v2 and `status.verdict_problems` finds
+    no verdict that claims more than its coverage shows.
     """
     ap = argparse.ArgumentParser(
         description="Write repo-audit's combined findings.json (v2)."
@@ -586,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
     validate = _load_validator()
     if validate is None:
         print(
-            "aggregate: migrate_findings.py not found; nothing written", file=sys.stderr
+            "aggregate: migrate_findings.py or status.py not found; nothing written",
+            file=sys.stderr,
         )
         return 2
     if not isinstance(data, dict):
