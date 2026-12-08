@@ -812,12 +812,29 @@ def subject_problems(path: Path) -> list[str]:
     return []
 
 
+# Git starts a detached `maintenance run --auto` after a commit once a repo has
+# enough loose objects. It repacks and writes .git/info/refs a moment later, so a
+# hash taken at once differs from one taken after the runs (#870). Off for every
+# git command on a snapshot, and in the snapshot's .git/config for its copies.
+NO_AUTO_MAINTENANCE = (
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
+    ("gc.autoDetach", "false"),
+)
+
+
 def _snapshot_env() -> dict[str, str]:
-    """Git settings for the snapshot's one commit: no user or system config, and a
-    fixed author and date, so the same source commit gives the same snapshot."""
+    """Git settings for the snapshot's one commit: no user or system config, no
+    auto-maintenance, and a fixed author and date, so the same source commit gives
+    the same snapshot."""
     when = "2000-01-01T00:00:00+0000"
+    maintenance = {"GIT_CONFIG_COUNT": str(len(NO_AUTO_MAINTENANCE))}
+    for i, (key, value) in enumerate(NO_AUTO_MAINTENANCE):
+        maintenance[f"GIT_CONFIG_KEY_{i}"] = key
+        maintenance[f"GIT_CONFIG_VALUE_{i}"] = value
     return {
         **_git_env(),
+        **maintenance,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -922,6 +939,8 @@ def snapshot_subject(repo: Path, dest: Path) -> dict[str, Any]:
             f"links pointing outside the tree not copied: {', '.join(skipped)}"
         )
     _snapshot_git(dest, "init", "-q", "--template=", "-b", "main")
+    for key, value in NO_AUTO_MAINTENANCE:
+        _snapshot_git(dest, "config", key, value)
     _snapshot_git(dest, "add", "-A", "--force")
     _snapshot_git(dest, "commit", "-q", "--allow-empty", "-m", f"snapshot of {head}")
     origin = source_origin(repo)
