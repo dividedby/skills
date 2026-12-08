@@ -7,7 +7,10 @@ failure of the scanner itself is `error`.
 
 It also holds the verdict gate every module runs on its `findings.json` before
 writing it: an area or package verdict never claims readiness its own coverage
-does not support (`verdict_problems`, or `status.py check-verdicts <file>`).
+does not support (`verdict_problems`, or `status.py check-verdicts
+[--require-planned] <file>`). The counting helpers the gate shares with the
+modules that print a coverage row's `planned_methods` and `skipped_methods` are
+here too (`method_coverage`, `mostly_skipped`, `settle_verdict`).
 
 Import: from status import validate_check_status, check_status_from_scanner
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -106,7 +110,117 @@ def _reason(row: dict | None) -> str:
     return value if isinstance(value, str) else ""
 
 
-def verdict_problems(doc: Any) -> list[str]:
+# A check that was planned but produced no result.
+GAP_STATUSES = frozenset({NOT_ASSESSED, ERROR, BLOCKED})
+# A pass verdict holds only while skipped methods are at most this share of the
+# planned ones: a tie passes.
+MAX_SKIPPED_SHARE = 0.5
+OVERALL_SEVERITIES = ("blocker", "high", "med")
+
+
+def mostly_skipped(planned: int, skipped: int) -> bool:
+    """True when more than half the planned methods were skipped (a tie is not)."""
+    return skipped > planned * MAX_SKIPPED_SHARE
+
+
+def method_coverage(
+    rows: Iterable[tuple[str, str, str | None]],
+) -> tuple[list[str], list[dict[str, str]]]:
+    """`(planned_methods, skipped_methods)` from `(method id, check status, reason)` rows.
+
+    Planned is every method with a row that is not `not-applicable`. Skipped is a
+    planned method none of whose rows is `pass` or `fail` (so a skipped method is
+    always planned); a status in `GAP_STATUSES` is such a gap. An id counts once,
+    in first-seen order. A gap with no reason gets "no reason given". Raises
+    ValueError on an unknown status.
+    """
+    order: list[str] = []
+    ran: set[str] = set()
+    reasons: dict[str, str] = {}
+    for method, status, reason in rows:
+        validate_check_status(status)
+        if status == NOT_APPLICABLE:
+            continue
+        if method not in order:
+            order.append(method)
+        if status in GAP_STATUSES:
+            reasons.setdefault(method, reason or "no reason given")
+        else:
+            ran.add(method)
+    skipped = [{"method": m, "reason": reasons[m]} for m in order if m not in ran]
+    return order, skipped
+
+
+def skipped_reason(planned: Sequence[str], skipped: Sequence[Mapping[str, str]]) -> str:
+    """The Not-assessed reason for an area whose methods were mostly skipped."""
+    first = (skipped[0].get("reason") if skipped else None) or "no reason given"
+    return f"{len(skipped)} of {len(planned)} planned methods not run: {first}"
+
+
+def settle_verdict(
+    verdict: str,
+    reason: str | None,
+    planned: Sequence[str],
+    skipped: Sequence[Mapping[str, str]],
+) -> tuple[str, str | None]:
+    """A pass verdict that is mostly skipped becomes `not_assessed` with its reason.
+
+    Any other verdict and its reason are returned as given, so a `not_ready` area
+    stays `not_ready` and an area already Not assessed keeps its own reason.
+    """
+    if verdict in PASS_VERDICTS and mostly_skipped(len(planned), len(skipped)):
+        return "not_assessed", skipped_reason(planned, skipped)
+    return verdict, reason
+
+
+def _names(value: Any) -> list[str]:
+    """The distinct strings of a list, in order."""
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, str) and item not in out:
+            out.append(item)
+    return out
+
+
+def _planned_problems(
+    area: str, verdict: str, cov: dict | None, require_planned: bool
+) -> list[str]:
+    """The planned-methods rules for one area that holds a pass verdict."""
+    planned = _names(cov.get("planned_methods")) if cov else []
+    if not planned:
+        return [f"{area}: {verdict} with no planned_methods"] if require_planned else []
+    problems = []
+    skipped = []
+    asked = _names([r.get("method") for r in _rows((cov or {}).get("skipped_methods"))])
+    for method in asked:
+        if method in planned:
+            skipped.append(method)
+        else:
+            problems.append(
+                f"{area}: skipped method {method} is not in planned_methods"
+            )
+    if mostly_skipped(len(planned), len(skipped)):
+        problems.append(
+            f"{area}: {verdict} with {len(skipped)} of {len(planned)} planned methods skipped"
+        )
+    return problems
+
+
+def _overall_problems(doc: dict, card: dict) -> list[str]:
+    """An overall `ready` while a Med or higher finding is listed."""
+    if card.get("overall") != "ready":
+        return []
+    listed = _rows(doc.get("findings"))
+    for severity in OVERALL_SEVERITIES:
+        for found in listed:
+            if found.get("severity") == severity:
+                return [
+                    f"overall: ready with a {severity} finding listed ({found.get('id')})"
+                ]
+    return []
+
+
+def verdict_problems(doc: Any, require_planned: bool = False) -> list[str]:
     """Where a findings v2 document's verdicts claim more than its coverage shows.
 
     A `ready` or `ready_with_fixes` area is refused when the area does not apply,
@@ -116,6 +230,14 @@ def verdict_problems(doc: Any) -> list[str]:
     `not_assessed` area or package with no reason. A gap in an area that was
     otherwise judged belongs under the coverage row's `skipped_methods`; an
     area-level reason says the area itself could not be judged.
+
+    A coverage row that carries `planned_methods` is also held to them: a skipped
+    method outside the planned list is refused, and so is a pass verdict with more
+    than half the planned methods skipped (a tie passes). By default an area with
+    no `planned_methods` (field absent, empty list or no coverage row) is not
+    checked, so a document written before the field existed still passes. With
+    `require_planned` such an area is refused, and so is an overall `ready` while a
+    Med, High or Blocker finding is listed.
     """
     if not isinstance(doc, dict):
         return ["not a findings document (expected a JSON object)"]
@@ -136,28 +258,41 @@ def verdict_problems(doc: Any) -> list[str]:
             problems.append(f"{area}: {verdict} with a Not-assessed reason")
         elif cov is not None and not any(cov.get(m) is True for m in COVERAGE_METHODS):
             problems.append(f"{area}: {verdict} with no method recorded")
+        else:
+            problems += _planned_problems(area, verdict, cov, require_planned)
     for pkg in _rows(card.get("packages")):
         name, verdict = str(pkg.get("package")), pkg.get("verdict")
         if verdict in PASS_VERDICTS and _reason(pkg):
             problems.append(f"package {name}: {verdict} with a Not-assessed reason")
         if verdict == "not_assessed" and not _reason(pkg):
             problems.append(f"package {name}: not_assessed with no reason")
+    if require_planned:
+        problems += _overall_problems(doc, card)
     return problems
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`check-verdicts <findings.json>`: 0 when honest, 1 with problems, 2 unreadable."""
+    """`check-verdicts [--require-planned] <findings.json>`: 0 when honest, 1 with problems, 2 unreadable.
+
+    The flag may come before or after the path.
+    """
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 2 or args[0] != "check-verdicts":
-        print("usage: status.py check-verdicts <findings.json>", file=sys.stderr)
+    strict = "--require-planned" in args
+    rest = [a for a in args if a != "--require-planned"]
+    if len(rest) != 2 or rest[0] != "check-verdicts":
+        print(
+            "usage: status.py check-verdicts [--require-planned] <findings.json>",
+            file=sys.stderr,
+        )
         return 2
+    path = rest[1]
     try:
-        with open(args[1], encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             doc = json.load(handle)
     except (OSError, ValueError) as err:
-        print(f"cannot read {args[1]}: {err}", file=sys.stderr)
+        print(f"cannot read {path}: {err}", file=sys.stderr)
         return 2
-    problems = verdict_problems(doc)
+    problems = verdict_problems(doc, require_planned=strict)
     for problem in problems:
         print(problem)
     return 1 if problems else 0

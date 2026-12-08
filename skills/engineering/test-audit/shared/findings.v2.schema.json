@@ -327,6 +327,12 @@
           "not_assessed_reason": {
             "type": ["string", "null"]
           },
+          "planned_methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "skipped_methods": {
             "type": "array",
             "items": {

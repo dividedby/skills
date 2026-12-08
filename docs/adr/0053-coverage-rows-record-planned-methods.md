@@ -1,0 +1,86 @@
+# Coverage rows record planned methods, and a pass verdict cannot rest mostly on skipped ones
+
+> **Status: Accepted** — maintainer decision (2026-12-08), [#872](https://github.com/dividedby/skills/issues/872). The shared gate and the schema field ship first; the modules emit the field and `repo-audit`'s aggregator turns strict in later changes under the same issue. **Extends [ADR 0051](./0051-focused-audits-share-a-contract-and-playbooks.md).**
+
+## Context
+
+The verdict gate (`status.py check-verdicts`) refuses a pass verdict that its own
+coverage row contradicts: an area that does not apply, a Not-assessed reason, or no
+method recorded. It does not look at how much of the area was skipped. A pilot
+`ux-audit` run rated `accessibility` Ready with fixes while 15 of its 16 methods sat
+under `skipped_methods` (Chromium probe missing, manual checks and real-device checks
+not run). The row was honest; the verdict was not.
+
+The coverage row lists what was skipped but not what was planned, so no one can say
+what share of an area was skipped.
+
+## Decision
+
+- **`planned_methods` on a coverage row.** An array of method ids, optional in
+  findings schema version 2 and additive: no version bump, and `migrate_findings.py`
+  needs no change (v1 documents never carry it; a v2 document's field survives
+  `downgrade` and `migrate`).
+- **Counting rule.** Planned is every check of the area whose status is not
+  `not-applicable`. Skipped is a planned check whose status is `not-assessed`,
+  `error` or `blocked`, with no `pass` or `fail` row for the same id. An id counts
+  once. There is no "listed but not counted" class, so `skipped ⊆ planned` holds for
+  every document that carries the field. A not-applicable check is in neither list.
+  `status.method_coverage` is the one implementation.
+- **Majority rule.** A pass verdict (`ready`, `ready_with_fixes`) with more than half
+  the planned methods skipped is refused (`MAX_SKIPPED_SHARE = 0.5`; a tie passes).
+  The area reads `not_assessed` with the reason "`<n>` of `<m>` planned methods not
+  run: `<first skipped reason>`" (`status.settle_verdict`). `not_ready` is never
+  downgraded: a Blocker is not hidden by skipped methods.
+- **A skipped method outside `planned_methods` is refused**, in both gate modes.
+- **Lenient by default, strict on request.** `verdict_problems(doc)` checks the rules
+  above only for a coverage row that carries `planned_methods`, so every document
+  written before the field existed still passes. `verdict_problems(doc,
+require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
+  before or after the path) also refuses a pass-verdict area with no `planned_methods`
+  (field absent, empty list or no coverage row) and applies the overall rule below.
+  Modules adopt the strict gate when they emit the field; `repo-audit`'s aggregator
+  does so last, because it reads every module's output.
+- **Overall rule (strict only).** `scorecard.overall` cannot be `ready` while a Med,
+  High or Blocker finding is listed. Downgrading an area to `not_assessed` removes it
+  from the overall verdict (the rubric rates the worst verdict among the areas that
+  have one), so without this rule a Med finding in a downgraded area could leave the
+  report Ready.
+- **A Not-assessed area can have findings.** `repo-audit`'s `render.py` renders a
+  section for a `not_assessed` area that has findings, and still refuses an intro for
+  one with none. The scorecard row keeps showing the reason.
+- **Code prints the lists.** A module's `checks.py` produces `planned_methods` and
+  `skipped_methods` from a catalogue held in code, and a catalogue id with no result
+  is planned and skipped, so the model copies the lists and does not author them.
+
+## Options rejected
+
+- **A skipped-share threshold as a field on the document.** Rejected: a threshold
+  chosen by the writer is not a gate.
+- **Derive planned from `CHECK_IDS` alone.** Rejected: it counts only the
+  deterministic checks and misses the model-judged ones in several modules.
+- **Exclude short-history, not-requested or no-live-data rows from planned.**
+  Rejected: it needs a second class ("listed, not counted") that breaks
+  `skipped ⊆ planned`, and the rows were the evidence that the area was not fully
+  checked. A row that is truly not applicable (a perf field-data row with no field
+  data source) is `not-applicable` instead.
+- **Strict by default in this change.** Rejected: every existing module and eval
+  document would fail until it emits the field.
+- **Downgrade in the gate.** Rejected: the gate refuses; the module that writes the
+  verdict settles it, so the page and the gate agree.
+
+## Consequences
+
+- A document that carries `planned_methods` can no longer present a mostly-skipped
+  pass. Documents without it pass the default gate unchanged.
+- The threshold sits on small denominators (2 to 7 checks per area), so one row moves
+  a verdict, and a tie at exactly half still passes. An area can read Not assessed on
+  one run and Ready with fixes on the next when a tool is present.
+- `status.py` is bundled into every audit skill folder; the committed copies are
+  rebuilt with the shared change (`scripts/build-audit-bundles.py`).
+
+## Open
+
+- Modules emit and settle the field, and `repo-audit`'s aggregator calls the strict
+  gate: follow-up changes under #872.
+- Binding the written document to what `checks.py` printed (a check that each area's
+  verdict and both lists equal the printed ones) is not decided here.

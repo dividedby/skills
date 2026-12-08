@@ -268,7 +268,7 @@ class AreaSections(unittest.TestCase):
                 lambda f, x: x["intros"].pop("security"),
                 "no intro",
             ),
-            "intro for a Not-assessed area": (
+            "intro for a Not-assessed area with no findings": (
                 lambda f, x: x["intros"].update({"tech-stack": "Words."}),
                 "Not-assessed area has no section",
             ),
@@ -278,6 +278,25 @@ class AreaSections(unittest.TestCase):
                 f, x = docs()
                 mutate(f, x)
                 self.assertIn(expected, failures(f, x))
+
+    def test_a_not_assessed_area_with_findings_gets_a_section_and_needs_an_intro(self):
+        # A verdict downgraded for skipped methods still lists the findings it holds.
+        def downgrade(f, x):
+            row = next(r for r in f["scorecard"]["areas"] if r["area"] == "tests")
+            row.update(
+                verdict="not_assessed",
+                not_assessed_reason="3 of 4 planned methods not run: Needs X",
+            )
+
+        f, x = docs()
+        downgrade(f, x)
+        page = build(f, x)
+        self.assertIn("tests-1", section(page, "tests"))
+        self.assertIn("3 of 4 planned methods not run: Needs X", page)
+        f, x = docs()
+        downgrade(f, x)
+        x["intros"].pop("tests")
+        self.assertIn("the area has findings but no intro", failures(f, x))
 
     def test_an_intro_keeps_a_section_with_no_findings_and_drops_its_empty_table(self):
         f, x = docs()

@@ -835,12 +835,16 @@ class _Build:
     # -- selection
 
     def area_ids(self) -> list[str]:
-        """Areas with a section: a finding row, or an intro written for it."""
+        """Areas with a section: a finding row, or an intro written for it.
+
+        A Not-assessed area has a section only when it has findings (a verdict
+        downgraded for skipped methods can still hold a measured finding).
+        """
         out = []
         for area in AREAS:
             has_rows, intro = bool(self.rows[area]), area in self.intros
             verdict = self.card_areas.get(area, {}).get("verdict")
-            if intro and verdict == "not_assessed":
+            if intro and not has_rows and verdict == "not_assessed":
                 self.err(f"intros.{area}: a Not-assessed area has no section")
             elif has_rows or intro:
                 out.append(area)
