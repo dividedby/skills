@@ -45,7 +45,7 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
 
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" <repo> [--exempt <ids>] \
-     [--gate-table <file>] [--fleet <file>] [--gate-job <name>]
+     [--gate-table <file>] [--fleet <file>] [--gate-job <name> ...]
    ```
 
    It prints one JSON document: `run_state`, the finding `keys`, and per check
@@ -137,14 +137,28 @@ checklist's CI rows. A repo that declares no tests or CI on purpose is exempt.
 
 ### `ci-gate-wiring`
 
-Area `repo-hygiene`, `process`. Deterministic. The aggregate job a branch rule
-requires (`ci-ok` by default; name another with `--gate-job`) must wait
-on every job that gates a merge: each job with steps or a reusable workflow is in
-its `needs`, directly or through another job, except jobs that run after it.
-A job outside it can fail without failing the required check. `needs` reaches
-only jobs in the same workflow file, so a `format:check` step in any other
-workflow file than the one holding the aggregate job is a `fail`. No aggregate job is
-`not-applicable`.
+Area `repo-hygiene`, `process`, severity `med` (fixed in `checks.py`; do not
+change it). Deterministic. The aggregate job a branch rule requires (`ci-ok` by
+default) must wait on every job that gates a merge: each job with steps or a
+reusable workflow is in its `needs`, directly or through another job, except jobs
+that run after it. A job outside it can fail without failing the required check.
+`needs` reaches only jobs in the same workflow file, so a `format:check` step in
+any other workflow file than the one holding the aggregate job is a `fail`,
+except in a job named `format`: the branch policy's second required check, which
+the default-branch ruleset requires beside `ci-ok`. A `format` job in the same
+file as the aggregate job and outside its `needs` stays a `fail`, since adding it
+to `needs` is possible. No aggregate job is `not-applicable`.
+
+The script has no network, so the ruleset reaches it only through `--gate-job`,
+repeated once per required check. Read the ruleset's required checks when you
+can (`gh api repos/<owner>/<repo>/rules/branches/<default branch>`, for a repo
+with a remote) and pass each, for example `--gate-job ci-ok --gate-job format`.
+Then `format` is required only if listed: a separate `format` job under a ruleset
+that lists `ci-ok` alone is a `fail`, and one the ruleset lists beside `ci-ok` is
+not a gap wherever it sits. When you cannot read it, pass nothing: the script
+assumes the policy's pair (`ci-ok` and `format`) and says so in `detail`
+("assumed: ..."), so a pass that rests on the assumption is visible in the
+report. Name another aggregate job the same way.
 
 ### `workflow-parse`
 

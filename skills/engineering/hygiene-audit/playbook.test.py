@@ -203,15 +203,90 @@ FORMAT_WORKFLOW = "name: format\n\non: [push]\n\njobs:\n" + job(
 class CrossFileGateTests(unittest.TestCase):
     """`needs` cannot reach across workflow files."""
 
-    def test_a_format_check_in_another_workflow_file_fails(self):
+    def gate_and_other_file(self, other: str) -> dict[str, str]:
         files = workflow(job("build", "pnpm test"), GATE.format(needs="[build]"))
-        files[".github/workflows/format.yml"] = FORMAT_WORKFLOW
+        files[".github/workflows/format.yml"] = other
+        return files
+
+    def test_a_format_check_in_another_workflow_file_under_another_name_fails(self):
+        files = self.gate_and_other_file(
+            FORMAT_WORKFLOW.replace("  format:\n", "  fmt:\n")
+        )
         got = result_for(files, "ci-gate-wiring")
         self.assertEqual(got.status, checks.FAIL)
         self.assertEqual(
             got.finding_keys(), ["hygiene:ci-gate-wiring:.github/workflows/format.yml"]
         )
         self.assertIn("ci.yml", got.detail or "")
+        self.assertIn("fmt", got.detail or "")
+
+    def test_a_job_named_format_in_its_own_file_is_the_two_check_shape(self):
+        got = result_for(self.gate_and_other_file(FORMAT_WORKFLOW), "ci-gate-wiring")
+        self.assertEqual(got.status, checks.PASS)
+        self.assertEqual(got.finding_keys(), [])
+
+    def test_the_two_check_pass_records_that_the_ruleset_was_assumed(self):
+        got = result_for(self.gate_and_other_file(FORMAT_WORKFLOW), "ci-gate-wiring")
+        self.assertIn("assumed", got.detail or "")
+        self.assertIn("format.yml:format", got.detail or "")
+
+    def test_a_job_whose_name_is_format_is_the_required_check(self):
+        other = FORMAT_WORKFLOW.replace("  format:\n", "  fmt:\n    name: format\n")
+        got = result_for(self.gate_and_other_file(other), "ci-gate-wiring")
+        self.assertEqual(got.status, checks.PASS)
+
+    def test_the_ruleset_requiring_both_checks_passes(self):
+        got = result_for(
+            self.gate_and_other_file(FORMAT_WORKFLOW),
+            "ci-gate-wiring",
+            gate_jobs=["ci-ok", "format"],
+        )
+        self.assertEqual(got.status, checks.PASS)
+        self.assertNotIn("assumed", got.detail or "")
+
+    def test_a_ruleset_requiring_only_ci_ok_makes_a_separate_format_job_a_finding(
+        self,
+    ):
+        got = result_for(
+            self.gate_and_other_file(FORMAT_WORKFLOW),
+            "ci-gate-wiring",
+            gate_jobs=["ci-ok"],
+        )
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertEqual(
+            got.finding_keys(), ["hygiene:ci-gate-wiring:.github/workflows/format.yml"]
+        )
+        self.assertIn("not among the required checks", got.detail or "")
+
+    def test_a_format_job_beside_the_gate_is_a_gap_unless_the_ruleset_requires_it(self):
+        files = workflow(
+            job("build", "pnpm test"),
+            job("format", "pnpm format:check"),
+            GATE.format(needs="[build]"),
+        )
+        self.assertEqual(result_for(files, "ci-gate-wiring").status, checks.FAIL)
+        self.assertEqual(
+            result_for(files, "ci-gate-wiring", gate_jobs=["ci-ok"]).status,
+            checks.FAIL,
+        )
+        self.assertEqual(
+            result_for(files, "ci-gate-wiring", gate_jobs=["ci-ok", "format"]).status,
+            checks.PASS,
+        )
+
+    def test_the_finding_severity_is_fixed_by_the_check(self):
+        other = FORMAT_WORKFLOW.replace("  format:\n", "  fmt:\n")
+        got = result_for(self.gate_and_other_file(other), "ci-gate-wiring")
+        self.assertEqual(got.severity, "med")
+        self.assertEqual(got.as_dict()["severity"], "med")
+        same_file = workflow(
+            job("build", "pnpm test"),
+            job("format", "pnpm format:check"),
+            GATE.format(needs="[build]"),
+        )
+        self.assertEqual(result_for(same_file, "ci-gate-wiring").severity, "med")
+        passing = self.gate_and_other_file(FORMAT_WORKFLOW)
+        self.assertIsNone(result_for(passing, "ci-gate-wiring").as_dict()["severity"])
 
     def test_a_format_check_in_the_gate_file_and_covered_passes(self):
         files = workflow(
@@ -622,6 +697,15 @@ class FixtureResultTests(FixtureCase):
             for c in cmds
         }
 
+    def test_the_expected_gate_wiring_findings_carry_the_fixed_severity(self):
+        severities = {
+            f["severity"]
+            for fx in FIXTURE_EXPECTATIONS.values()
+            for f in fx["findings_json"]["findings"]
+            if f["check_id"] == "ci-gate-wiring"
+        }
+        self.assertEqual(severities, {checks.GATE_WIRING_SEVERITY})
+
     def test_the_deterministic_checks_are_a_subset_of_the_catalog(self):
         self.assertTrue(set(checks.CHECK_IDS) <= set(CATALOG))
         self.assertEqual(
@@ -969,6 +1053,35 @@ class InstalledSkillTests(FixtureCase):
             ],
         )
         self.assertEqual(report["run_state"], "complete")
+
+    def test_the_cli_reads_the_rulesets_required_checks_from_repeated_gate_jobs(self):
+        repo = self.root / "two-check"
+        files = workflow(job("build", "pnpm test"), GATE.format(needs="[build]"))
+        files[".github/workflows/format.yml"] = FORMAT_WORKFLOW
+        for path, text in files.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+        def gate_wiring(*flags: str) -> dict[str, Any]:
+            done = subprocess.run(
+                [sys.executable, "-B", str(HERE / "checks.py"), str(repo), *flags],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return {c["check_id"]: c for c in json.loads(done.stdout)["checks"]}[
+                "ci-gate-wiring"
+            ]
+
+        self.assertEqual(gate_wiring()["status"], "pass")
+        self.assertEqual(
+            gate_wiring("--gate-job", "ci-ok", "--gate-job", "format")["status"], "pass"
+        )
+        got = gate_wiring("--gate-job", "ci-ok")
+        self.assertEqual(got["status"], "fail")
+        self.assertEqual(got["severity"], "med")
 
     def test_the_cli_takes_a_gate_table_and_the_fleet_input(self):
         table = self.root / "table.json"
