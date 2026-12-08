@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a ux-audit run on each fixture, read statically plus the Chromium probe (skills/engineering/repo-audit/probe.js: axe and the keyboard pass; Chromium only, ADR 0048), with no browser run and no network call by the generator or its test. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, and the evidence kinds behind it. Success criteria cite WCAG 2.2 by number only (S11 in shared/audit/sources.md), with no WCAG text. Per-platform defaults (#745 Q09-2): for a web page, criteria probe or axe can decide are automated and the rest are manual-required; automation alone never yields a pass, so a pass needs a manual review or a real-device check behind it, and a manual-required criterion seen only by the probe is Not assessed, never pass. No audit output claims WCAG conformance from automation. Real-device rows (#745 Q09-1) need the owner present with the iPhone ready; without that they are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. Chromium evidence never stands in for a real-Safari row. The fixtures cover the accessibility area only. The check ids and the two real-device rows are these fixtures' mapping; the playbook re-checks each against the source.",
+  "note": "Expected result of a ux-audit run on each fixture, read statically plus the Chromium probe (skills/engineering/repo-audit/probe.js: axe and the keyboard pass; Chromium only, ADR 0048), with no browser run and no network call by the generator or its test. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field, and the evidence kinds behind it. Success criteria cite WCAG 2.2 by number only (S11 in shared/audit/sources.md), with no WCAG text. Per-platform defaults (#745 Q09-2): for a web page, criteria probe or axe can decide are automated and the rest are manual-required; automation alone never yields a pass, so a pass needs a manual review or a real-device check behind it, and a manual-required criterion seen only by the probe is Not assessed, never pass. No audit output claims WCAG conformance from automation. Real-device rows (#745 Q09-1) need the owner present with the iPhone ready; without that they are Not assessed, reason 'Needs real-device check', with the steps to run later, and the run is partial. Chromium evidence never stands in for a real-Safari row. The fixtures cover the accessibility area only. The check ids and the two real-device rows are these fixtures' mapping; the playbook re-checks each against the source. planned_methods is every check that applies (shared/audit/status.py method_coverage); the fixtures list all six accessibility checks, and no fixture has more than half its planned methods skipped except no-safari, which is not_assessed already.",
   "wcag": {
     "source": "S11 in shared/audit/sources.md",
     "url": "https://www.w3.org/TR/WCAG22/",
@@ -286,6 +286,14 @@
             "measured": true,
             "browsed": true,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "contrast-minimum",
+              "no-keyboard-trap",
+              "focus-visible",
+              "focus-visible-real-device",
+              "reflow",
+              "reflow-real-device"
+            ],
             "skipped_methods": []
           }
         ]
@@ -493,6 +501,14 @@
             "measured": true,
             "browsed": true,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "contrast-minimum",
+              "no-keyboard-trap",
+              "focus-visible",
+              "focus-visible-real-device",
+              "reflow",
+              "reflow-real-device"
+            ],
             "skipped_methods": [
               {
                 "method": "focus-visible-real-device",
@@ -667,6 +683,14 @@
             "measured": true,
             "browsed": true,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "contrast-minimum",
+              "no-keyboard-trap",
+              "focus-visible",
+              "focus-visible-real-device",
+              "reflow",
+              "reflow-real-device"
+            ],
             "skipped_methods": []
           }
         ]
@@ -810,6 +834,14 @@
             "measured": true,
             "browsed": true,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "contrast-minimum",
+              "no-keyboard-trap",
+              "focus-visible",
+              "focus-visible-real-device",
+              "reflow",
+              "reflow-real-device"
+            ],
             "skipped_methods": [
               {
                 "method": "contrast-minimum",

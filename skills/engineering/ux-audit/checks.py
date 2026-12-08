@@ -13,6 +13,10 @@ prose in playbook.md; the rules that must not drift between runs are here:
 - `device_plan`: whether the real-device rows run, from the one question the
   playbook asks per run, and what a skipped row reports.
 - `run_state`, `area_verdict`: roll-ups, one verdict per area. A gap is never rolled up into "ready".
+  `evaluate` also prints each area's `planned_methods` and `skipped_methods`, from
+  the catalogue in code plus the rows given (a floor check with no row is planned
+  and skipped), and a pass verdict with more than half of them skipped is
+  `not_assessed` with the count.
 - `finding_class`, `validate_finding`: objective findings name a WCAG 2.2
   success criterion and level; heuristic findings never pose as one.
 - `conformance_claims`: the string test for a report.
@@ -26,9 +30,9 @@ Run: python3 checks.py evaluate FILE   # rows -> statuses, run state, verdict
      python3 checks.py findings FILE   # findings.json -> problems
      python3 checks.py report FILE     # Markdown report -> conformance claims
 Each prints one JSON document. `evaluate` reads
-{"checks": [{"check_id", "evidence", "defect", "missing"?, "error"?, "criterion"?}],
- "device_answer", "attended", "findings"?}; `findings` and `report` exit 1 when
-they list a problem.
+{"checks": [{"check_id", "evidence", "defect", "missing"?, "error"?, "criterion"?,
+ "applicable"?: false with "reason"}], "device_answer", "attended", "findings"?};
+`findings` and `report` exit 1 when they list a problem.
 """
 
 from __future__ import annotations
@@ -159,6 +163,18 @@ ACCESSIBILITY_CHECKS = {
 # Heuristic checks (usability and visual design) have no criterion. Their ids
 # carry one of these prefixes.
 HEURISTIC_PREFIXES = ("usability-", "visual-")
+# The heuristic checks the playbook names, by area: the floor of planned methods
+# for usability and for visual design (content-branding), like ACCESSIBILITY_CHECKS
+# for accessibility. A check beyond a floor counts when a row is given for it.
+HEURISTIC_CHECKS = (
+    "usability-task-flow",
+    "usability-system-status",
+    "usability-error-recovery",
+    "visual-hierarchy",
+    "visual-consistency",
+)
+NO_ROW_REASON = "Needs evidence: no row reported"
+NOTHING_PLANNED_REASON = "No check applies: every check was not applicable"
 # A heuristic row passes or fails only on a read of the source or a judgement.
 HEURISTIC_EVIDENCE = ("static", "manual-review")
 
@@ -436,10 +452,20 @@ def run_state(statuses: Iterable[str]) -> str:
     )
 
 
+def floor_checks(area: str) -> list[str]:
+    """The checks an area plans for whatever rows a run gives: the catalogue's
+    accessibility checks, or the heuristic checks of that area."""
+    if area == "accessibility":
+        return list(ACCESSIBILITY_CHECKS)
+    return [c for c in HEURISTIC_CHECKS if area_of(c) == area]
+
+
 def area_verdict(
     severities: Sequence[str],
     gap_reasons: Sequence[str],
     failures: int = 0,
+    planned: Sequence[str] | None = None,
+    skipped: Sequence[Mapping[str, str]] = (),
 ) -> tuple[str, str | None]:
     """An area's (verdict, not_assessed_reason).
 
@@ -449,6 +475,12 @@ def area_verdict(
     the first gap's reason; only then does a low finding or nothing at all give
     `ready`. A gap or a failed check therefore always outranks a low finding, and
     a failed check never leaves an area `ready`.
+
+    `planned` and `skipped` are the area's coverage lists. A `ready` or
+    `ready_with_fixes` verdict with more than half of the planned methods skipped
+    becomes `not_assessed` with the count in its reason (`status.settle_verdict`),
+    and a `ready` verdict with nothing planned (every row not applicable) is
+    `not_assessed` too; `not_ready` is never downgraded.
     """
     verdicts = {
         "blocker": "not_ready",
@@ -466,7 +498,9 @@ def area_verdict(
         verdict = "ready_with_fixes"
     if verdict == "ready" and gap_reasons:
         return "not_assessed", gap_reasons[0]
-    return verdict, None
+    if verdict == "ready" and planned is not None and not planned:
+        return "not_assessed", NOTHING_PLANNED_REASON
+    return _status.settle_verdict(verdict, None, planned or (), skipped)
 
 
 # ---------------------------------------------------------------- real device
@@ -651,9 +685,17 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     A row is {"check_id", "evidence", "defect", "missing"?, "error"?, "criterion"?}:
     `missing` is the reason for a tool that never ran (not-assessed), `error` the
     message of a tool that ran and failed (status `error`); `criterion` is for an
-    objective check outside the catalog. Each area
+    objective check outside the catalog. `"applicable": false` with a `reason`
+    marks a check the surface does not have (status `not-applicable`); a defect or
+    a missing reason there is an error. Each area
     (accessibility, usability, content-branding) gets its own verdict from its own
     findings and gaps, and appears when it has a row or a finding.
+
+    An area that appears also plans its floor checks (`floor_checks`): one with no
+    row is added as `not-assessed` ("Needs evidence: no row reported"). `coverage`
+    gives each area's `planned_methods` (every check that applies) and
+    `skipped_methods` (each planned check with no pass or fail); the run state and
+    the area's gap rule read the rows given only.
     """
     plan = device_plan(doc.get("device_answer"), bool(doc.get("attended")))
     rows = []
@@ -665,14 +707,26 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
             evidence = [k for k in evidence if k != "real-device"]
         if not doc.get("attended"):
             evidence = [k for k in evidence if k != "manual-review"]
-        status, reason = decide(
-            row["check_id"],
-            evidence,
-            bool(row.get("defect")),
-            row.get("missing"),
-            row.get("criterion"),
-            row.get("error"),
-        )
+        if row.get("applicable", True) is False:
+            check_spec(row["check_id"], row.get("criterion"))
+            if row.get("defect"):
+                raise ValueError(
+                    f"{row['check_id']}: a defect on a check that does not apply"
+                )
+            if not str(row.get("reason") or "").strip():
+                raise ValueError(
+                    f"{row['check_id']}: a not-applicable row needs its reason"
+                )
+            status, reason = NOT_APPLICABLE, str(row["reason"])
+        else:
+            status, reason = decide(
+                row["check_id"],
+                evidence,
+                bool(row.get("defect")),
+                row.get("missing"),
+                row.get("criterion"),
+                row.get("error"),
+            )
         rows.append(
             {
                 "check_id": row["check_id"],
@@ -684,6 +738,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         )
     findings = doc.get("findings", [])
     areas: dict[str, dict[str, Any]] = {}
+    coverage: dict[str, dict[str, Any]] = {}
+    state = run_state(r["status"] for r in rows)
     for area in AREAS:
         mine = [r for r in rows if r["area"] == area]
         severities = [f["severity"] for f in findings if area_of(f["check_id"]) == area]
@@ -692,20 +748,39 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         found = {f["check_id"] for f in findings}
         failed = [r["check_id"] for r in mine if r["status"] == FAIL]
         unmatched = [c for c in failed if c not in found]
+        given = {r["check_id"] for r in mine}
+        counted = mine + [
+            {
+                "check_id": c,
+                "area": area,
+                "status": NOT_ASSESSED,
+                "reason": NO_ROW_REASON,
+                "evidence": [],
+            }
+            for c in floor_checks(area)
+            if c not in given
+        ]
+        planned, skipped = _status.method_coverage(
+            (r["check_id"], r["status"], r["reason"]) for r in counted
+        )
         verdict, why = area_verdict(
             severities,
             [r["reason"] for r in mine if r["status"] in _GAP_STATUSES],
             len(failed),
+            planned,
+            skipped,
         )
         areas[area] = {
             "verdict": verdict,
             "not_assessed_reason": why,
             "unmatched_failures": unmatched,
         }
+        coverage[area] = {"planned_methods": planned, "skipped_methods": skipped}
     return {
-        "run_state": run_state(r["status"] for r in rows),
+        "run_state": state,
         "checks": rows,
         "areas": areas,
+        "coverage": coverage,
         "device": plan,
     }
 

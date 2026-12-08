@@ -272,6 +272,14 @@ class FixtureTests(unittest.TestCase):
 
 
 class ExpectationTests(unittest.TestCase):
+    def test_each_findings_json_passes_the_strict_verdict_gate(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.verdict_problems(exp["findings_json"], require_planned=True),
+                    [],
+                )
+
     def test_each_findings_json_is_a_valid_v2_document(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             with self.subTest(name):
@@ -558,6 +566,10 @@ class ExpectationTests(unittest.TestCase):
         self.assertEqual(
             cover["skipped_methods"],
             [{"method": r["check_id"], "reason": r["reason"]} for r in gaps],
+        )
+        self.assertEqual(
+            cover["planned_methods"],
+            [c["check_id"] for c in exp["checks"] if c["status"] != "not-applicable"],
         )
 
 

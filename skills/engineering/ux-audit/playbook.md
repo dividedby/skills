@@ -97,7 +97,12 @@ draft and is never cited as a requirement.
 5. **Decide each check.** Put each check's evidence kinds and whether they show a
    defect into a JSON file and run
    `python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>`; it prints the
-   status and reason per check, the run state and the area verdict. A manual
+   status and reason per check, the run state, the area verdict and each area's
+   coverage (`planned_methods` and `skipped_methods`). Give a check the surface
+   does not have as `"applicable": false` with a `reason` (status `not-applicable`,
+   in neither list); a check of an area's floor (the six accessibility checks, the
+   usability and visual checks named below) that you give no row is added as
+   `not-assessed` ("Needs evidence: no row reported"), so report every one. A manual
    review is the owner's or the session's, with the owner present to review the
    report: an unattended or orchestrated run has no reviewer, and its
    manual-required rows are Not assessed.
@@ -107,13 +112,15 @@ draft and is never cited as a requirement.
    [Report](#report)). Fixes are written down, never applied; mockups are an
    optional follow-up, never an edit.
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ## Accessibility checks
 
@@ -310,9 +317,16 @@ Scorecard and coverage follow the checks. The `accessibility`, `usability` and
 findings and gaps (worst first: a blocker is `not_ready`; a high or med finding, or any failed
 check, is `ready_with_fixes`; a gap is `not_assessed` with its reason; only a low
 finding or nothing is `ready`, so a gap or a failed check always outranks a low
-finding; a failed check with no finding yet is listed under `unmatched_failures`). Usability and visual checks go
+finding; a failed check with no finding yet is listed under `unmatched_failures`).
+When more than half of an area's planned methods are skipped (a tie passes), a
+`ready` or `ready_with_fixes` verdict becomes `not_assessed` with the reason "`<n>`
+of `<m>` planned methods not run: `<first skipped reason>`", the findings still
+listed; `evaluate` prints it that way, and a `not_ready` verdict is never
+downgraded. Usability and visual checks go
 into `evaluate` as rows too, so their area has a verdict; an area with no row and
-no finding is left out. Coverage's `skipped_methods` lists each gap's check id and reason.
+no finding is left out. Coverage's `planned_methods` lists every check of the area
+that applies and `skipped_methods` each planned check with no pass or fail, with its
+reason; copy both as `evaluate` prints them.
 `ran`, `measured` and `browsed` are true when a probe or axe result is behind a
 row.
 
