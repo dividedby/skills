@@ -2093,7 +2093,7 @@ class PlannedMethodsTests(unittest.TestCase):
         self.assertEqual(result["area"]["verdict"], "ready")
 
     def test_the_printed_coverage_passes_the_strict_gate(self):
-        for skipped in range(0, 8):
+        for skipped in range(8):
             with self.subTest(skipped=skipped):
                 result = self.verdict(
                     skipped,

@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Sequence
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
@@ -412,7 +413,7 @@ class AddedCriterionTests(unittest.TestCase):
         )
 
 
-def with_floor(rows: list[dict], findings: list[dict] = ()) -> list[dict]:
+def with_floor(rows: list[dict], findings: Sequence[dict] = ()) -> list[dict]:
     """The rows and every other floor check of the areas they touch as not
     applicable, so a test sees only the rows it gives."""
     given = {r["check_id"] for r in rows}

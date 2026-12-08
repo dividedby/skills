@@ -1478,7 +1478,7 @@ class PlannedMethodsTests(unittest.TestCase):
             ["object-authorization"],
         ]
         for raw in bad:
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
+            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 checks.judged_rows(raw, results)
 
     def test_the_printed_coverage_passes_the_strict_gate(self):

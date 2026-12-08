@@ -1361,19 +1361,19 @@ def judged_rows(raw: Any, results: Iterable[CheckResult]) -> list[CheckResult]:
     if raw is None:
         raw = []
     if not isinstance(raw, list):
-        raise ValueError("judged results must be a JSON list")
+        raise TypeError("judged results must be a JSON list")
     by_id = {r.check_id: r for r in results}
     given: dict[str, CheckResult] = {}
     for item in raw:
         if not isinstance(item, dict):
-            raise ValueError("a judged result must be an object")
-        check = item.get("check_id")
+            raise TypeError("a judged result must be an object")
+        check = str(item.get("check_id"))
         leads = check in by_id and by_id[check].model_reads
         if check not in MODEL_CHECK_IDS and not leads:
             raise ValueError(f"{check!r} is not a model-judged check")
         if check in given:
             raise ValueError(f"judged check {check} is listed twice")
-        given[check] = CheckResult(check, item.get("status"), item.get("reason"))
+        given[check] = CheckResult(check, str(item.get("status")), item.get("reason"))
     rows = [
         given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
         for c in MODEL_CHECK_IDS

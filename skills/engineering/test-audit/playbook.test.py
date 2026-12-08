@@ -1371,7 +1371,7 @@ class PlannedMethodsTests(unittest.TestCase):
     """Planned methods are the code's catalogue; a majority skipped is Not assessed."""
 
     def test_a_med_finding_with_most_methods_skipped_is_not_assessed(self):
-        found = [finding(severity="med")]
+        found: list[Any] = [finding(severity="med")]
         cases = {
             "3 of 5 skipped": ({c: "not-assessed" for c in GAPS}, "not_assessed"),
             "2 of 4 skipped is a tie": (

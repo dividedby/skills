@@ -1319,7 +1319,7 @@ class PlannedMethodsTests(unittest.TestCase):
             ["onboarding"],
         ]
         for raw in bad:
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
+            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 checks.judged_rows(raw)
 
     def test_the_printed_coverage_passes_the_strict_gate(self):

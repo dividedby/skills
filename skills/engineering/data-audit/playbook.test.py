@@ -1202,7 +1202,7 @@ class PlannedMethodsTests(unittest.TestCase):
             ["schema-drift"],
         ]
         for raw in bad:
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
+            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 checks.judged_rows(raw)
 
     def test_the_code_catalogue_is_the_expectations_catalogue(self):
