@@ -325,8 +325,8 @@ decided check rests on a removal run or a finished mutation run), and `measured`
 and `browsed` false. `rollup` prints `planned_methods` (every check with a row that
 is not `not-applicable`) and `skipped_methods` (each planned check with no passing
 or failing row, with its reason); copy both as printed. A check you sent no row for
-is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the area is never `ready`, and the run
-stays `complete`), so send a row for
+is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the area is never `ready`, and the row
+does not by itself make the run `partial`), so send a row for
 every check.
 
 ## Evidence and the verify step

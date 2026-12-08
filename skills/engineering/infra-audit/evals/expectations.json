@@ -370,7 +370,7 @@
       }
     },
     "iac-no-collector": {
-      "description": "OpenTofu repo with an S3 backend, a managed certificate and server backups switched on; the runbook says a restore was never rehearsed. No live collector, so drift, deployed TLS, backup history and restore evidence are Not assessed and nothing is reported.",
+      "description": "OpenTofu repo with an S3 backend, an https load balancer using a managed certificate, a firewall admitting only the load balancer, and server backups switched on; the runbook says a restore was never rehearsed. No live collector, so drift, deployed TLS, backup history and restore evidence are Not assessed and nothing is reported.",
       "run_state": "complete",
       "declared_docker": null,
       "scanner_inputs": {
