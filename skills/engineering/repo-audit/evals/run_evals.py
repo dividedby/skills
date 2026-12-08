@@ -1410,13 +1410,14 @@ def out_write_denied(out: Path) -> list[Path]:
     return [out / ARCHIVE_DIR, out / "plugins", out / "fixtures", out / SUBJECT_DIR]
 
 
-def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
+def earlier_output_trees(current: Path | None, base: Path | None = None) -> list[Path]:
     """Output trees an earlier invocation left in the temp folder: a
     repo-audit-evals-* folder, or one holding OUT_MARKER, other than current.
     Their findings sit outside every deny rule, so the runner will not start
-    while one exists; it never deletes them itself."""
+    while one exists; it never deletes them itself. `current` None (no output
+    folder made yet) excludes nothing."""
     bases = [Path(base)] if base else [Path(tempfile.gettempdir()), *TEMP_BASES]
-    here = current.resolve()
+    here = current.resolve() if current is not None else None
     seen: set[Path] = set()
     found = []
     for top in bases:
@@ -1433,7 +1434,7 @@ def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
                     continue
                 # The current tree, or a folder holding it, is not an earlier one.
                 real = path.resolve()
-                if real == here or real in here.parents:
+                if here is not None and (real == here or real in here.parents):
                     continue
                 if path.name.startswith(OUT_PREFIX) or (path / OUT_MARKER).exists():
                     found.append(path)
@@ -2722,6 +2723,19 @@ def print_plan(
         )
 
 
+def _refuse_earlier_trees(current: Path | None) -> bool:
+    """Print the refusal and return True when an earlier output tree exists."""
+    earlier = earlier_output_trees(current)
+    if earlier:
+        print(
+            "error: earlier output trees sit in the temp folder, outside every "
+            "deny rule, so a run could read their findings; delete them first: "
+            + ", ".join(str(p) for p in earlier),
+            file=sys.stderr,
+        )
+    return bool(earlier)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     expectations = json.loads((HERE / ANSWER_KEY).read_text(encoding="utf-8"))
@@ -2729,22 +2743,17 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print(f"error: {'; '.join(problems)}", file=sys.stderr)
         return 2
-    if not args.dry_run:
-        # Before anything is made, so a refusal leaves no tree of its own behind.
-        earlier = earlier_output_trees(
-            args.out or Path(tempfile.gettempdir()) / f"{OUT_PREFIX}new"
-        )
-        if earlier:
-            print(
-                "error: earlier output trees sit in the temp folder, outside every "
-                "deny rule, so a run could read their findings; delete them first: "
-                + ", ".join(str(p) for p in earlier),
-                file=sys.stderr,
-            )
-            return 2
+    # Before anything is made, so a refusal leaves no tree of its own behind;
+    # with no --out yet there is no current tree to exclude.
+    if not args.dry_run and _refuse_earlier_trees(args.out):
+        return 2
     out = args.out or Path(tempfile.mkdtemp(prefix=OUT_PREFIX))
     args.keep_out = False
     try:
+        # Again against the real folder, in case a tree appeared meanwhile; the
+        # temp folder just made is the current one and is removed below.
+        if not args.dry_run and args.out is None and _refuse_earlier_trees(out):
+            return 2
         return _main(args, out, expectations)
     finally:
         # A tree the runner made itself holds nothing to keep until the first run

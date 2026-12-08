@@ -2289,6 +2289,53 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(f"delete them first: {old}", err.getvalue())
 
+    def main_over_a_temp_base(self, base: Path, mkdtemp) -> tuple[int, str]:
+        """main() with the real earlier-tree check over `base` as the temp folder."""
+        with (
+            mock.patch.object(run_evals, "earlier_output_trees", REAL_EARLIER_TREES),
+            mock.patch.object(run_evals, "TEMP_BASES", ()),
+            mock.patch.object(run_evals.tempfile, "gettempdir", return_value=str(base)),
+            mock.patch.object(run_evals.tempfile, "mkdtemp", mkdtemp),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(["--arms", "A", "--fixtures", "single-script"])
+        return code, err.getvalue()
+
+    def test_a_leftover_tree_named_like_the_next_one_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            left = base / f"{run_evals.OUT_PREFIX}new"
+            left.mkdir()
+            self.assertEqual(REAL_EARLIER_TREES(None, base), [left])
+            self.assertEqual(REAL_EARLIER_TREES(left, base), [])  # the current one
+            code, err = self.main_over_a_temp_base(
+                base, mock.Mock(side_effect=AssertionError("made a tree"))
+            )
+            self.assertEqual(code, 2)
+            self.assertIn(f"delete them first: {left}", err)
+            self.assertTrue(left.is_dir())
+
+    def test_a_tree_that_appears_after_the_temp_out_is_made_is_refused_and_it_is_removed(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            made = base / f"{run_evals.OUT_PREFIX}made"
+            late = base / f"{run_evals.OUT_PREFIX}late"
+
+            def mkdtemp(*args, **kwargs):
+                made.mkdir()
+                late.mkdir()  # another runner's tree, there by the second check
+                return str(made)
+
+            code, err = self.main_over_a_temp_base(base, mkdtemp)
+            self.assertEqual(code, 2)
+            self.assertIn(f"delete them first: {late}", err)
+            self.assertNotIn(str(made), err)
+            self.assertFalse(made.exists())
+            self.assertTrue(late.is_dir())
+
     def main_in_a_made_tree(
         self, spawn, argv: list[str], given: bool
     ) -> tuple[int, bool, bool]:

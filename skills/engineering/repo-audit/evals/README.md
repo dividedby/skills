@@ -150,7 +150,7 @@ earlier output tree (a `repo-audit-evals-*` folder, or one marked with
 sit outside every deny rule. A folder holding the current `--out` does not
 count. It lists
 those trees and leaves deleting them to you. The check runs before the runner
-makes its own temp `--out`. A temp `--out` the runner made is removed on a dry
+makes its own temp `--out` (with no folder excluded) and again once it exists. A temp `--out` the runner made is removed on a dry
 run and on every refusal or early exit before the first run starts (a failed
 argument or preflight, a canary that fails), so it never blocks the next run; a
 tree from the first run on is kept, and an `--out` you passed is never removed.
