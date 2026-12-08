@@ -3385,9 +3385,10 @@ class SubjectTests(unittest.TestCase):
 
     def test_no_background_git_job_writes_into_the_snapshot_after_it_is_hashed(self):
         # `git commit` starts a detached `maintenance run --auto` that repacks
-        # loose objects and writes info/refs a moment later (#870). A big enough
-        # tree makes it run (about 700 files with git 2.54; 1000 here); the
-        # pristine hash must not see its writes.
+        # loose objects and writes info/refs a moment later (#870). Git 2.54
+        # estimates loose objects from `objects/17/` and repacks once it holds
+        # two or more; these fixed 1000 files put enough there. The pristine
+        # hash must not see its writes.
         with tempfile.TemporaryDirectory() as tmp:
             files = {
                 f"src/mod{i // 10}/f{i}.txt": f"file {i}\n" * 20 for i in range(1000)
