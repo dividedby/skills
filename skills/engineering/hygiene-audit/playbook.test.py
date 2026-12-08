@@ -1241,7 +1241,164 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
+        self.assertIn("--judged", playbook)
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods come from the code's catalogue plus the model's `--judged`
+    results; an area with most of them skipped carries a Not-assessed reason."""
+
+    def results(self, **states: str) -> list[checks.CheckResult]:
+        ids = [c for c in checks.AREA_OF if c not in checks.MODEL_CHECK_IDS]
+        return [
+            checks.CheckResult(c, states.get(c.replace("-", "_"), "pass"), "no tool")
+            for c in ids
+        ]
+
+    def judged(self, **states: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "check_id": c,
+                "status": states.get(c.replace("-", "_"), "pass"),
+                "reason": "no tool",
+            }
+            for c in checks.MODEL_CHECK_IDS
+        ]
+
+    def area(self, results, judged, name: str) -> dict[str, Any]:
+        cover = checks.area_coverage(results, judged)
+        return next(a for a in cover if a["area"] == name)
+
+    def test_a_model_check_with_no_entry_is_planned_and_skipped(self):
+        cover = self.area(self.results(), None, "feature-completeness")
+        self.assertEqual(cover["planned_methods"], ["docs-command-drift"])
+        self.assertEqual(
+            cover["skipped_methods"],
+            [{"method": "docs-command-drift", "reason": checks.NO_JUDGMENT}],
+        )
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            f"1 of 1 planned methods not run: {checks.NO_JUDGMENT}",
+        )
+
+    def test_a_tie_passes_and_a_majority_does_not(self):
+        both = self.area(
+            self.results(gate_rows="not-assessed"),
+            self.judged(agent_instructions="not-assessed"),
+            "agent-readiness",
+        )
+        self.assertTrue(both["mostly_skipped"])
+        self.assertEqual(
+            both["not_assessed_reason"], "2 of 2 planned methods not run: no tool"
+        )
+        one = self.area(
+            self.results(gate_rows="not-assessed"), self.judged(), "agent-readiness"
+        )
+        self.assertFalse(one["mostly_skipped"])
+        self.assertIsNone(one["not_assessed_reason"])
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        cover = self.area(
+            self.results(gate_rows="not-applicable"),
+            self.judged(agent_instructions="not-applicable"),
+            "agent-readiness",
+        )
+        self.assertEqual(cover["planned_methods"], [])
+        self.assertEqual(cover["skipped_methods"], [])
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
+        bad = [
+            [{"check_id": "lockfile", "status": "pass"}],
+            [{"check_id": "nope", "status": "pass"}],
+            self.judged()[:1] * 2,
+            [{"check_id": "onboarding", "status": "green"}],
+            {"check_id": "onboarding"},
+            ["onboarding"],
+        ]
+        for raw in bad:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                checks.judged_rows(raw)
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        cases = {
+            "all passing": (self.results(), self.judged()),
+            "no judged results": (self.results(), None),
+            "checks erroring": (
+                self.results(gate_rows="error", fleet_standards="error"),
+                self.judged(onboarding="error"),
+            ),
+        }
+        for label, (results, judged) in cases.items():
+            with self.subTest(label):
+                for cover in checks.area_coverage(results, judged):
+                    verdict = (
+                        "not_assessed"
+                        if cover["mostly_skipped"] or not cover["planned_methods"]
+                        else "ready"
+                    )
+                    reason = cover["not_assessed_reason"] or (
+                        "Not applicable" if verdict == "not_assessed" else None
+                    )
+                    doc = {
+                        "scorecard": {
+                            "areas": [
+                                {
+                                    "area": cover["area"],
+                                    "applies": bool(cover["planned_methods"]),
+                                    "verdict": verdict,
+                                    "not_assessed_reason": reason,
+                                }
+                            ],
+                            "packages": [],
+                        },
+                        "coverage": [
+                            {
+                                "area": cover["area"],
+                                "read": True,
+                                "ran": False,
+                                "measured": False,
+                                "browsed": False,
+                                "not_assessed_reason": reason,
+                                "planned_methods": cover["planned_methods"],
+                                "skipped_methods": cover["skipped_methods"],
+                            }
+                        ],
+                    }
+                    self.assertEqual(
+                        VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                    )
+
+    def test_the_code_areas_are_the_expectations_areas(self):
+        self.assertEqual(checks.AREA_OF, {k: v["area"] for k, v in CATALOG.items()})
+        self.assertEqual(sorted(checks.AREAS), sorted(set(checks.AREA_OF.values())))
+
+    def test_the_cli_takes_judged_results(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = tmp / "repo"
+        repo.mkdir()
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.com"],
+            ["config", "user.name", "t"],
+        ):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        (repo / "a.txt").write_text("hello\n")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
+        judged = tmp / "judged.json"
+        judged.write_text(json.dumps(self.judged(onboarding="not-applicable")))
+        done = subprocess.run(
+            [sys.executable, "-B", str(HERE / "checks.py"), str(repo), "--judged", str(judged)],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        cover = {c["area"]: c for c in json.loads(done.stdout)["coverage"]}
+        self.assertNotIn("onboarding", cover["repo-hygiene"]["planned_methods"])
+        self.assertIn("agent-instructions", cover["agent-readiness"]["planned_methods"])
 
 
 if __name__ == "__main__":

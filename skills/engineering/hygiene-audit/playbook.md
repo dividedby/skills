@@ -45,12 +45,14 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
 
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" <repo> [--exempt <ids>] \
-     [--gate-table <file>] [--fleet <file>] [--gate-job <name> ...]
+     [--gate-table <file>] [--fleet <file>] [--gate-job <name> ...] \
+     [--judged <file>]
    ```
 
-   It prints one JSON document: `run_state`, the finding `keys`, and per check
+   It prints one JSON document: `run_state`, the finding `keys`, per check
    the status, reason, evidence `detail`, `model_reads`, `partial` and, for a
-   failed check that fixes one, `severity` (use it as given).
+   failed check that fixes one, `severity` (use it as given), and `coverage`, one
+   entry per area (see step 3).
    `--exempt` adds exemptions you read beyond the ones the script finds.
    Workflow YAML is read only through `yaml_subset.py`, resolved from
    `${CLAUDE_SKILL_DIR}/shared`; if that folder is missing the three workflow
@@ -59,7 +61,16 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
 
 3. **Judge the model checks** (next section) and, for any check with
    `model_reads`, read the workflow file yourself and decide it by the same
-   definition.
+   definition. Write your result for `onboarding`, `docs-command-drift` and
+   `agent-instructions` as a JSON list of `{"check_id", "status", "reason"}`
+   (statuses as in `shared/status.py`; any other id is refused) and run step 2
+   again with `--judged <file>`. Each area's `coverage` entry then lists, as
+   `planned_methods`, every check of the area that applies and, as
+   `skipped_methods`, each of those with no pass or fail; a model check with no
+   entry is planned and skipped ("Needs the model's result for this check"). Copy
+   both lists as printed. When an area's `mostly_skipped` is true the area is
+   `not_assessed` with the printed `not_assessed_reason`, unless a Blocker makes it
+   `not_ready`; the findings stay listed.
 4. **Fleet standards**, for a fleet repo (see `fleet-standards`).
 5. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad. One finding per failed check and path:
@@ -68,13 +79,15 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    plus the model checks' own with the path of the file the claim is about).
    Fixes are written down, never applied.
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ## Checks
 

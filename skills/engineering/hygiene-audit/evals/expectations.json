@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a hygiene-audit run on each fixture, with hygiene run alone and no GitHub remote. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Gate rows are not-assessed with 'Needs test-audit gate results' because test-audit runs the gates (#732 Q06-1). Workflow files outside the vendored parser's subset are 'not parsed' and the model reads them (#732 Q06-2).",
+  "note": "Expected result of a hygiene-audit run on each fixture, with hygiene run alone and no GitHub remote. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Gate rows are not-assessed with 'Needs test-audit gate results' because test-audit runs the gates (#732 Q06-1). Workflow files outside the vendored parser's subset are 'not parsed' and the model reads them (#732 Q06-2). planned_methods is each area's checks that apply (shared/audit/status.py method_coverage); no fixture area has more than half its planned methods skipped.",
   "checks": {
     "onboarding": {
       "area": "repo-hygiene",
@@ -214,6 +214,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "fleet-standards",
@@ -228,6 +233,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+            "planned_methods": [],
             "skipped_methods": []
           },
           {
@@ -237,6 +243,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
@@ -411,6 +418,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "fleet-standards",
@@ -425,6 +437,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["agent-instructions"],
             "skipped_methods": []
           },
           {
@@ -434,6 +447,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": "Not applicable: no commands documented",
+            "planned_methods": [],
             "skipped_methods": []
           }
         ]
@@ -650,6 +664,15 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "ci-tests-wired",
+              "ci-gate-wiring",
+              "workflow-parse",
+              "lockfile",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "fleet-standards",
@@ -664,6 +687,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["agent-instructions", "gate-rows"],
             "skipped_methods": [
               {
                 "method": "gate-rows",
@@ -678,6 +702,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
@@ -859,6 +884,15 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "ci-tests-wired",
+              "ci-gate-wiring",
+              "workflow-parse",
+              "lockfile",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "ci-tests-wired",
@@ -877,6 +911,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["agent-instructions", "gate-rows"],
             "skipped_methods": [
               {
                 "method": "gate-rows",
@@ -891,6 +926,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
@@ -1067,6 +1103,14 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "ci-tests-wired",
+              "workflow-parse",
+              "lockfile",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "workflow-parse",
@@ -1085,6 +1129,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["agent-instructions", "gate-rows"],
             "skipped_methods": [
               {
                 "method": "gate-rows",
@@ -1099,6 +1144,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
@@ -1231,6 +1277,14 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "ci-tests-wired",
+              "ci-gate-wiring",
+              "workflow-parse",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "fleet-standards",
@@ -1245,6 +1299,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["agent-instructions", "gate-rows"],
             "skipped_methods": [
               {
                 "method": "gate-rows",
@@ -1259,6 +1314,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
@@ -1392,6 +1448,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "onboarding",
+              "duplicate-file",
+              "fleet-standards"
+            ],
             "skipped_methods": [
               {
                 "method": "fleet-standards",
@@ -1406,6 +1467,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": "Not applicable: no agent instruction file; no agent file documents a gate",
+            "planned_methods": [],
             "skipped_methods": []
           },
           {
@@ -1415,6 +1477,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["docs-command-drift"],
             "skipped_methods": []
           }
         ]
