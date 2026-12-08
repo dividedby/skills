@@ -65,8 +65,9 @@ Two kinds of check, one catalog:
   stopped a measurement short of its floor. Statuses and run states are those of
   `shared/audit/status.py`.
 - **Lab is not field.** The web adapter measures in a lab. Field rows (LCP, INP
-  and CLS at the 75th percentile of real users) need field data; with none they
-  are Not assessed, reason "No field data", never failed. Total blocking time
+  and CLS at the 75th percentile of real users) need field data; with none the
+  repo has no field-data source and the rows are Not applicable, reason "No field
+  data", never failed and never counted as planned or skipped. Total blocking time
   (TBT) is a lab proxy and is not INP: it never fills the INP row.
 - **Isolated or not assessed.** A lab row is measured only inside a session whose
   probe passed. When that cannot be proved the row is `not-assessed`, never a
@@ -110,11 +111,11 @@ fill one of these in is not run.
 
 Per measurement class (#747 Q10-1), as `FLOORS` in `checks.py`:
 
-| Class     | Floor                                             | Summary     | Notes                                  |
-| --------- | ------------------------------------------------- | ----------- | -------------------------------------- |
-| Micro     | 3 warm-ups, then at least 10 measured runs        | median, IQR |                                        |
-| Request   | a warm-up, then at least 30 requests per scenario | p50 and p95 | p99 only at 1000 or more samples       |
-| Page load | at least 5 lab runs                               | median, IQR | no field data: field rows Not assessed |
+| Class     | Floor                                             | Summary     | Notes                                    |
+| --------- | ------------------------------------------------- | ----------- | ---------------------------------------- |
+| Micro     | 3 warm-ups, then at least 10 measured runs        | median, IQR |                                          |
+| Request   | a warm-up, then at least 30 requests per scenario | p50 and p95 | p99 only at 1000 or more samples         |
+| Page load | at least 5 lab runs                               | median, IQR | no field data: field rows Not applicable |
 
 The web adapter measures page loads; micro and request measurements use the same
 records and the same noise rule when a repo's own benchmark or request scenario
@@ -201,13 +202,15 @@ checks a file of finished records, for a repo that commits its own.
    short Markdown report in the scratchpad ([Findings](#findings),
    [Report](#report)). Fixes are written down, never applied.
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ## Metrics
 
@@ -471,20 +474,26 @@ schema.
   unless a run isolates it, and says so in limitations.
 - **Limitations.** Lab only, localhost (no network latency), the throttling
   preset, the isolation the run measured under and its known limits, and each
-  field row that is Not assessed ("No field data").
+  field row that is Not applicable ("No field data").
 
 Scorecard and coverage follow the checks: the `performance` area's verdict comes
 from `evaluate` (a gap or an inconclusive row is `not_assessed` with its reason,
 never `ready`; a failed row is `ready_with_fixes` even when its finding is `low`,
 and only a low finding with no failed check is `ready`), `ran`, `measured` and `browsed` are true when a lab run is
-behind a row, and `skipped_methods` lists each gap's check id and reason.
+behind a row, `planned_methods` lists every check that applies (a field row with no
+field data is `not-applicable` and is in neither list), and `skipped_methods` lists
+each planned check with no pass or fail, with its reason; copy both as `evaluate`
+prints them. A `ready` or `ready_with_fixes` verdict with more than half of the
+planned methods skipped (a tie passes) is `not_assessed` with the reason "`<n>` of
+`<m>` planned methods not run: `<first skipped reason>`", the findings still listed;
+`evaluate` prints it that way, and a `not_ready` verdict is never downgraded.
 
 ## Report
 
 Short. The measured rows first, each with its numbers, the band and the verdict;
 then what was not assessed and why: each `not-assessed` row with its reason
 ("Inconclusive: delta within the A/A noise band", "Below the page-load floor of
-5 lab runs", "No field data"), each `error` row with the tool's message. State the
+5 lab runs"), each `error` row with the tool's message. State the
 workload, oracle, budget and environment the run defined, the tools and versions,
 the isolation the probe reported and its known limits, and the revision or date of
 each source read. Close with the scope in plain
