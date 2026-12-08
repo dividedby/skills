@@ -1046,7 +1046,7 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
 
     def test_area_verdict_passes_the_gate(self):
         import itertools
@@ -1067,6 +1067,225 @@ class VerdictGateTests(unittest.TestCase):
             with self.subTest(rows=(first, second), severities=sev, card=card):
                 doc = verdict_doc("external-facts", card, card["not_assessed_reason"])
                 self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+
+
+def area(out: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(a for a in out["coverage"] if a["area"] == name)
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods come from the code's catalogue and the model's `--judged`
+    list; an area with most of them skipped carries a Not-assessed reason."""
+
+    def rows(self, states: dict[str, str]) -> list[checks.CheckResult]:
+        return checks.judged_rows(
+            [
+                {"check_id": c, "status": states.get(c, "pass"), "reason": "no tool"}
+                for c in checks.MODEL_CHECK_IDS
+            ]
+        )
+
+    def test_a_check_with_no_judged_entry_is_planned_and_skipped(self):
+        cover = area(checks.run([]), "data-integrity")
+        self.assertEqual(cover["planned_methods"], list(checks.MODEL_CHECK_IDS))
+        self.assertEqual(
+            [m["method"] for m in cover["skipped_methods"]],
+            list(checks.MODEL_CHECK_IDS),
+        )
+        self.assertEqual(cover["skipped_methods"][0]["reason"], checks.NO_JUDGMENT)
+        self.assertTrue(cover["mostly_skipped"])
+
+    def test_a_majority_skipped_gives_the_reason_and_a_tie_does_not(self):
+        ids = list(checks.MODEL_CHECK_IDS)
+        cases = {
+            "4 of 7": ({c: "not-assessed" for c in ids[:4]}, True),
+            "3 of 7": ({c: "not-assessed" for c in ids[:3]}, False),
+        }
+        for label, (gaps, most) in cases.items():
+            with self.subTest(label):
+                given = [
+                    {"check_id": c, "status": gaps.get(c, "pass"), "reason": "no tool"}
+                    for c in ids
+                ]
+                cover = area(checks.run([], None, 30, given), "data-integrity")
+                self.assertEqual(cover["mostly_skipped"], most)
+                self.assertEqual(
+                    cover["not_assessed_reason"],
+                    f"{len(gaps)} of 7 planned methods not run: no tool"
+                    if most
+                    else None,
+                )
+
+    def test_a_not_applicable_judged_check_is_in_neither_list(self):
+        given = [
+            {
+                "check_id": c,
+                "status": "not-applicable",
+                "reason": checks.NA_REASONS[c][0],
+            }
+            for c in checks.MODEL_CHECK_IDS
+        ]
+        given[0]["status"] = "pass"
+        cover = area(checks.run([], None, 30, given), "data-integrity")
+        self.assertEqual(cover["planned_methods"], [checks.MODEL_CHECK_IDS[0]])
+        self.assertEqual(cover["skipped_methods"], [])
+
+    def test_a_mostly_skipped_pass_verdict_is_not_assessed_but_not_ready_stays(self):
+        ids = list(checks.MODEL_CHECK_IDS)
+        rows = self.rows({c: "not-assessed" for c in ids[:5]})
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        out = checks.area_verdict(rows, ["med"], planned, skipped)
+        self.assertEqual(out["verdict"], "not_assessed")
+        self.assertEqual(
+            out["not_assessed_reason"], "5 of 7 planned methods not run: no tool"
+        )
+        rows = self.rows({**{c: "not-assessed" for c in ids[:5]}, ids[5]: "fail"})
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        self.assertEqual(
+            checks.area_verdict(rows, ["blocker"], planned, skipped)["verdict"],
+            "not_ready",
+        )
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        for gaps in range(8):
+            ids = list(checks.MODEL_CHECK_IDS)
+            given = [
+                {
+                    "check_id": c,
+                    "status": "not-assessed" if i < gaps else "pass",
+                    "reason": "no tool",
+                }
+                for i, c in enumerate(ids)
+            ]
+            cover = area(checks.run([], None, 30, given), "data-integrity")
+            verdict = "not_assessed" if cover["mostly_skipped"] else "ready"
+            with self.subTest(gaps=gaps):
+                doc = {
+                    "scorecard": {
+                        "areas": [
+                            {
+                                "area": "data-integrity",
+                                "applies": True,
+                                "verdict": verdict,
+                                "not_assessed_reason": cover["not_assessed_reason"],
+                            }
+                        ],
+                        "packages": [],
+                    },
+                    "coverage": [
+                        {
+                            "area": "data-integrity",
+                            "read": True,
+                            "ran": False,
+                            "measured": False,
+                            "browsed": False,
+                            "not_assessed_reason": cover["not_assessed_reason"],
+                            "planned_methods": cover["planned_methods"],
+                            "skipped_methods": cover["skipped_methods"],
+                        }
+                    ],
+                }
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
+
+    def test_a_judged_gap_or_not_applicable_result_needs_a_reason_the_code_allows(self):
+        for check in checks.MODEL_CHECK_IDS:
+            allowed = checks.NA_REASONS.get(check, ())
+            for status in ("not-assessed", "error", "blocked"):
+                for reason in (None, "", "  "):
+                    with (
+                        self.subTest(check=check, status=status, reason=reason),
+                        self.assertRaises(ValueError),
+                    ):
+                        checks.judged_rows(
+                            [
+                                {
+                                    "check_id": check,
+                                    "status": status,
+                                    "reason": reason,
+                                }
+                            ]
+                        )
+            for reason in (None, "", "not exercised", "no x"):
+                with (
+                    self.subTest(check=check, status="not-applicable", reason=reason),
+                    self.assertRaises(ValueError),
+                ):
+                    checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+            for reason in allowed:
+                with self.subTest(check=check, allowed=reason):
+                    rows = checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+                    self.assertIn(
+                        ("not-applicable", reason), [(r.status, r.reason) for r in rows]
+                    )
+            with self.subTest(check=check, status="pass"):
+                checks.judged_rows(
+                    [{"check_id": check, "status": "pass", "reason": None}]
+                )
+
+    def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
+        bad = [
+            [{"check_id": "uncited-program-value", "status": "pass"}],
+            [{"check_id": "nope", "status": "pass"}],
+            [
+                {"check_id": "schema-drift", "status": "pass"},
+                {"check_id": "schema-drift", "status": "pass"},
+            ],
+            [{"check_id": "schema-drift", "status": "green"}],
+            {"check_id": "schema-drift"},
+            ["schema-drift"],
+        ]
+        for raw in bad:
+            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
+                checks.judged_rows(raw)
+
+    def test_the_code_catalogue_is_the_expectations_catalogue(self):
+        self.assertEqual(checks.AREA_OF, {k: v["area"] for k, v in CATALOG.items()})
+        self.assertEqual(
+            set(checks.MODEL_CHECK_IDS) | set(checks.CHECK_IDS), set(CATALOG)
+        )
+
+    def test_the_cli_takes_judged_results(self):
+        path = Path(tempfile.mkdtemp()) / "judged.json"
+        self.addCleanup(shutil.rmtree, path.parent)
+        path.write_text(
+            json.dumps([{"check_id": "schema-drift", "status": "pass", "reason": None}])
+        )
+        cand = path.parent / "c.json"
+        cand.write_text("[]")
+        done = subprocess.run(
+            [
+                sys.executable, "-B", str(HERE / "checks.py"),
+                "--candidates", str(cand), "--judged", str(path),
+            ],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        cover = area(json.loads(done.stdout), "data-integrity")
+        self.assertEqual(len(cover["planned_methods"]), 7)
+        self.assertEqual(len(cover["skipped_methods"]), 6)
+        self.assertTrue(cover["mostly_skipped"])
 
 
 if __name__ == "__main__":

@@ -93,15 +93,25 @@ something to work around.
 
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" --candidates <candidates.json> \
-     [--reads <reads.json>] [--cap 30]
+     [--reads <reads.json>] [--judged <judged.json>] [--cap 30]
    ```
 
    It prints one JSON document: `run_state`, the finding `keys`, the two
    external-facts checks with status and reason, the `plan` (sources, values to
-   resolve, values not checked with a count, estimates) and one result record per
-   source. Run it once before reading, to get the plan, and again with the reads.
+   resolve, values not checked with a count, estimates), one result record per
+   source and `coverage`, one entry per area. Run it once before reading, to get
+   the plan, and again with the reads.
    `checks.py --validate-facts <records.json>` re-checks a hand-written list of
    result records for the three required fields.
+
+   `--judged` is your result for each of the seven data-integrity checks, a JSON
+   list of `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`;
+   an id outside the seven is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only the reason in the table above for that check, anything else is refused). Run the script once more with it before
+   writing: each area's `coverage` entry then lists, as `planned_methods`, every
+   check of the area that applies, and as `skipped_methods` each of those with no
+   pass or fail. A check you gave no entry is planned and skipped ("Needs the
+   model's result for this check"). Copy both lists as printed, and the area's
+   `mostly_skipped` and `not_assessed_reason` with them.
 
 7. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad. One finding per failed check and
@@ -111,13 +121,15 @@ something to work around.
    areas; for each, the verdict is the one the script's `area_verdict` rule gives
    (below).
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ## Checks
 
@@ -329,12 +341,18 @@ The scorecard has the areas `data-integrity` and `external-facts`. The area verd
 - a check `not-assessed` or `error` and no finding worse than Low: `not_assessed`,
   with that check's reason, the findings still listed. An area with an unread
   check is never `ready`: a fact nobody could read is not a clean one;
-- otherwise `ready`.
+- otherwise `ready`;
+- last, a `ready` or `ready_with_fixes` verdict with more than half of the area's
+  planned methods skipped (a tie passes) becomes `not_assessed` with the reason
+  "`<n>` of `<m>` planned methods not run: `<first skipped reason>`" (printed as
+  the area's `not_assessed_reason` when `mostly_skipped` is true), the findings
+  still listed. `not_ready` is never downgraded.
 
 Coverage records, per area, that it was read and that it was not run (`ran: false`,
 `measured: false`, `browsed: false`; the official pages read are recorded as the
-reads, not as a run of the subject), and each `not-assessed` check as a skipped
-method with its reason.
+reads, not as a run of the subject), the area's `planned_methods` (each check that
+applies, none that is `not-applicable`) and each planned check that is
+`not-assessed`, `error` or `blocked` as a skipped method with its reason.
 
 ## Evidence and the verify step
 

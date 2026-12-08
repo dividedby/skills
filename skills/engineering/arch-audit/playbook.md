@@ -79,13 +79,15 @@ Two kinds of check, one catalog:
 7. **Decide each check** ([Checks](#checks)) and write the findings, the diagram
    and the report ([Findings](#findings), [Diagram](#diagram), [Report](#report)).
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ```sh
 git -C <repo> rev-parse HEAD
@@ -144,6 +146,16 @@ methods with its reason. Only a Low finding or none, with no open gap, gives
 `ready`. The one exception is a change-coupling row skipped for a short history:
 it is listed under skipped methods and does not make the run `partial` or hold the
 area back, because the area is rated from the checks that were decided.
+
+The coverage row's `planned_methods` is every check above that applies, and
+`evaluate` prints it with `skipped_methods`; copy both as printed. A check you
+sent no row for is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the run is `partial`), so
+report every check, `not-applicable` included. A `not-applicable` check is in
+neither list; the short-history co-change skip is in both. When more than half
+of the planned methods are skipped (a tie passes), a `ready` or `ready_with_fixes`
+verdict becomes `not_assessed` with the reason "`<n>` of `<m>` planned methods not
+run: `<first skipped reason>`", and the findings stay listed. A `not_ready` verdict
+is never downgraded.
 
 ## Quality goals
 
@@ -375,8 +387,9 @@ quality goals found (or "none stated") and the revision of each source read.
   history that is squash-merged or short.
 
 Scorecard and coverage follow the checks. `ran` is true when a finding rests on a
-reproduction, since only a run sets it; `skipped_methods` lists each
-`not-assessed` or `error` check with its reason or message.
+reproduction, since only a run sets it; `planned_methods` lists each check that
+applies, and `skipped_methods` each `not-assessed` or `error` one among them with
+its reason or message.
 
 ## Report
 

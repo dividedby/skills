@@ -36,7 +36,7 @@ import importlib.util
 import json
 import re
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -44,6 +44,7 @@ from types import ModuleType
 from typing import Any, cast
 
 MUTATION_ROW = "mutation-run"
+NO_ROW_REASON = "Needs evidence: no row reported"
 # How each check is decided (expectations.json `basis`): a run of the repo's own
 # tests in scratch, or a read. coverage.ran follows it.
 BASIS = {
@@ -353,7 +354,10 @@ def coverage_ran(rows: Iterable[CheckResult]) -> bool:
 
 
 def area_verdict(
-    rows: Iterable[CheckResult], findings: Iterable[Mapping[str, Any]]
+    rows: Iterable[CheckResult],
+    findings: Iterable[Mapping[str, Any]],
+    planned: Sequence[str] = (),
+    skipped: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """The scorecard entry for the `tests` area.
 
@@ -364,6 +368,9 @@ def area_verdict(
     `ready_with_fixes`, low `ready`). Otherwise a decided row that is
     `not-assessed` or `error` makes the area `not_assessed` with that reason: a
     check nobody could run is never `ready`, and a Low finding does not override it.
+    Last, a `ready` or `ready_with_fixes` verdict with more than half of the
+    `planned` methods in `skipped` becomes `not_assessed` with the count in its
+    reason (`status.settle_verdict`); `not_ready` is never downgraded.
     """
     decided = [r for r in rows if r.check_id != MUTATION_ROW]
     found = sorted(
@@ -385,9 +392,10 @@ def area_verdict(
     verdict = SEVERITY_VERDICT[found[0]["severity"]] if found else "ready"
     reason = None
     if verdict == "ready":
-        skipped = [r for r in decided if r.status in (NOT_ASSESSED, ERROR)]
-        if skipped:
-            verdict, reason = "not_assessed", skipped[0].reason
+        gaps = [r for r in decided if r.status in (NOT_ASSESSED, ERROR)]
+        if gaps:
+            verdict, reason = "not_assessed", gaps[0].reason
+    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped)
     return {
         "area": "tests",
         "applies": True,
@@ -400,23 +408,38 @@ def area_verdict(
 def rollup(
     rows: list[CheckResult], findings: list[Mapping[str, Any]]
 ) -> dict[str, Any]:
-    """Run state, the `tests` scorecard entry and its coverage entry."""
-    card = area_verdict(rows, findings)
+    """Run state, the `tests` scorecard entry and its coverage entry.
+
+    A `BASIS` check with no row is a `not-assessed` row ("Needs evidence: no row
+    reported"): planned and skipped, and a gap in the verdict (never `ready`),
+    exactly as if it had been reported so; like any `not-assessed` row it leaves the
+    run `complete`. Leaving a row out never scores better.
+    """
+    given = {r.check_id for r in rows}
+    counted = [
+        *rows,
+        *(
+            CheckResult(check_id, NOT_ASSESSED, NO_ROW_REASON)
+            for check_id in BASIS
+            if check_id not in given
+        ),
+    ]
+    planned, skipped = _status.method_coverage(
+        (r.check_id, r.status, r.reason) for r in counted
+    )
+    card = area_verdict(counted, findings, planned, skipped)
     return {
-        "run_state": run_state(rows),
+        "run_state": run_state(counted),
         "area": card,
         "coverage": {
             "area": "tests",
             "read": True,
-            "ran": coverage_ran(rows),
+            "ran": coverage_ran(counted),
             "measured": False,
             "browsed": False,
             "not_assessed_reason": card["not_assessed_reason"],
-            "skipped_methods": [
-                {"method": r.check_id, "reason": r.reason}
-                for r in rows
-                if r.status == NOT_ASSESSED
-            ],
+            "planned_methods": planned,
+            "skipped_methods": skipped,
         },
     }
 

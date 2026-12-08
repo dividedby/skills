@@ -16,9 +16,13 @@ runs are here:
 - `validate_measurement`: what every measurement record must carry, including the
   run-time isolation (`environment.isolation`) it was measured under; `compare`
   refuses sets that differ in it.
-- `decide_field`: a field row, from p75 field data or none. A lab metric (TBT)
-  never fills a field row.
-- `evaluate`: the rows, run state and area verdict for a run.
+- `decide_field`: a field row, from p75 field data or none. With no field data
+  the row is `not-applicable`: the repo has no field-data source, so the method
+  is neither planned nor skipped. A lab metric (TBT) never fills a field row.
+- `evaluate`: the rows, run state, area verdict and coverage for a run. Coverage
+  lists every check that applies as a planned method and each planned check with
+  no pass or fail as skipped (`status.method_coverage`); a pass verdict with more
+  than half of them skipped is `not_assessed` with the count in its reason.
 - `validate_finding`: the perf finding rules on top of the v2 schema.
 - `is_loopback_host`, `local_only_problems`: every host a command names is
   loopback, everywhere; outside the playbook's Setup section a command runs only
@@ -107,6 +111,9 @@ BELOW_FLOOR_REASON = {
 }
 INCONCLUSIVE_REASON = "Inconclusive: delta within the A/A noise band"
 NO_FIELD_REASON = "No field data"
+NOTHING_PLANNED_REASON = (
+    "No check applies: nothing was measured and there is no field data"
+)
 
 # Every metric a comparison may measure: its unit, the measurement classes that
 # take it and its good threshold (None where Web Vitals define none: TBT is a lab
@@ -200,6 +207,7 @@ _status = load_helper("status.py")
 PASS = _status.PASS
 FAIL = _status.FAIL
 NOT_ASSESSED = _status.NOT_ASSESSED
+NOT_APPLICABLE = _status.NOT_APPLICABLE
 ERROR = _status.ERROR
 
 # Each outcome label and the check status it gives. `inconclusive` is a label on
@@ -210,7 +218,7 @@ STATUS_OF = {
     IMPROVEMENT: PASS,
     INCONCLUSIVE: NOT_ASSESSED,
     BELOW_FLOOR: NOT_ASSESSED,
-    NO_FIELD_DATA: NOT_ASSESSED,
+    NO_FIELD_DATA: NOT_APPLICABLE,
     TOOL_MISSING: NOT_ASSESSED,
     DEPENDENCIES_MISSING: NOT_ASSESSED,
     UNTRUSTED: NOT_ASSESSED,
@@ -1680,15 +1688,17 @@ def check_kind(check_id: str) -> str:
 def decide_field(metric: str, p75: float | None) -> tuple[str, str, str | None]:
     """One field row's (status, outcome, reason) from p75 field data or none.
 
-    No data is Not assessed, never failed. `tbt` and any other lab-only metric is
-    refused: lab TBT is not INP and never fills a field row.
+    No data means no field-data source: `not-applicable`, never failed and never
+    planned or skipped, so a measured lab regression keeps its verdict. `tbt` and
+    any other lab-only metric is refused: lab TBT is not INP and never fills a
+    field row.
     """
     if metric in LAB_ONLY:
         raise ValueError(f"{metric} is a lab metric: TBT is not INP")
     if metric not in VITALS:
         raise ValueError(f"unknown vital {metric!r}: expected one of {list(VITALS)}")
     if p75 is None:
-        return NOT_ASSESSED, NO_FIELD_DATA, NO_FIELD_REASON
+        return NOT_APPLICABLE, NO_FIELD_DATA, NO_FIELD_REASON
     (value,) = _numbers([p75])
     outcome = WITHIN_THRESHOLD if value <= VITALS[metric] else OVER_THRESHOLD
     return STATUS_OF[outcome], outcome, None
@@ -1857,7 +1867,11 @@ def run_state(statuses: Iterable[str], budget: str = "ok") -> str:
 
 
 def area_verdict(
-    severities: Sequence[str], gap_reasons: Sequence[str], failures: int = 0
+    severities: Sequence[str],
+    gap_reasons: Sequence[str],
+    failures: int = 0,
+    planned: Sequence[str] | None = None,
+    skipped: Sequence[Mapping[str, str]] = (),
 ) -> tuple[str, str | None]:
     """The area's (verdict, not_assessed_reason).
 
@@ -1867,6 +1881,12 @@ def area_verdict(
     check, or nothing, gives `ready`. A regression's finding is low only when its
     check failed, so a low regression is `ready_with_fixes`. A gap is never rolled
     up into `ready`.
+
+    `planned` and `skipped` are the coverage lists. A `ready` or
+    `ready_with_fixes` verdict with more than half of the planned methods skipped
+    becomes `not_assessed` with the count in its reason (`status.settle_verdict`),
+    and a `ready` verdict with nothing planned (every row not applicable) is
+    `not_assessed` too; `not_ready` is never downgraded.
     """
     verdicts = {
         "blocker": "not_ready",
@@ -1884,7 +1904,9 @@ def area_verdict(
         verdict = "ready_with_fixes"
     if verdict == "ready" and gap_reasons:
         return "not_assessed", gap_reasons[0]
-    return verdict, None
+    if verdict == "ready" and planned is not None and not planned:
+        return "not_assessed", NOTHING_PLANNED_REASON
+    return _status.settle_verdict(verdict, None, planned or (), skipped)
 
 
 def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
@@ -1915,15 +1937,22 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
                 "status": status,
                 "outcome": outcome,
                 "reason": reason,
-                "evidence": [] if status == NOT_ASSESSED else ["field-data"],
+                "evidence": ["field-data"] if status in (PASS, FAIL) else [],
             }
         )
     findings = doc.get("findings", [])
     found = {f["check_id"] for f in findings}
     failed = [r["check_id"] for r in rows if r["status"] == FAIL]
     gaps = [r for r in rows if r["status"] in _GAP_STATUSES]
+    planned, skipped = _status.method_coverage(
+        (r["check_id"], r["status"], r["reason"]) for r in rows
+    )
     verdict, why = area_verdict(
-        [f["severity"] for f in findings], [r["reason"] for r in gaps], len(failed)
+        [f["severity"] for f in findings],
+        [r["reason"] for r in gaps],
+        len(failed),
+        planned,
+        skipped,
     )
     # Ran, measured and browsed go together: a lab run backs a row, or none did.
     lab_run = any(
@@ -1947,9 +1976,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
             "ran": lab_run,
             "measured": lab_run,
             "browsed": lab_run,
-            "skipped_methods": [
-                {"method": r["check_id"], "reason": r["reason"]} for r in gaps
-            ],
+            "planned_methods": planned,
+            "skipped_methods": skipped,
         },
     }
 

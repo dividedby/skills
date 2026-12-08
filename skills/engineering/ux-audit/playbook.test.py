@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Sequence
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
@@ -288,7 +289,7 @@ class DecideTests(unittest.TestCase):
                 ],
             }
         )
-        (row,) = got["checks"]
+        row = got["checks"][0]
         self.assertEqual(
             (row["status"], row["reason"]),
             ("error", "probe exited 2: navigation error"),
@@ -412,13 +413,36 @@ class AddedCriterionTests(unittest.TestCase):
         )
 
 
+def with_floor(rows: list[dict], findings: Sequence[dict] = ()) -> list[dict]:
+    """The rows and every other floor check of the areas they touch as not
+    applicable, so a test sees only the rows it gives."""
+    given = {r["check_id"] for r in rows}
+    areas = {checks.area_of(r["check_id"]) for r in [*rows, *findings]}
+    return [
+        *rows,
+        *(
+            {
+                "check_id": c,
+                "evidence": [],
+                "defect": False,
+                "applicable": False,
+                "reason": "not under test",
+            }
+            for area in checks.AREAS
+            if area in areas
+            for c in checks.floor_checks(area)
+            if c not in given
+        ),
+    ]
+
+
 class AreaVerdictTests(unittest.TestCase):
     def evaluate(self, rows: list[dict], findings: list[dict], attended: bool = True):
         return checks.evaluate(
             {
                 "attended": attended,
                 "device_answer": "no",
-                "checks": rows,
+                "checks": with_floor(rows, findings),
                 "findings": findings,
             }
         )
@@ -676,7 +700,7 @@ class EvaluateTests(unittest.TestCase):
                 ],
             }
         )
-        (row,) = got["checks"]
+        row = got["checks"][0]
         self.assertEqual(
             (row["status"], row["reason"]), ("not-assessed", "Needs manual check")
         )
@@ -1384,7 +1408,7 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
 
     def test_area_verdict_passes_the_gate(self):
         import itertools
@@ -1401,6 +1425,252 @@ class VerdictGateTests(unittest.TestCase):
                     why,
                 )
                 self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+
+
+PROBE = "Needs X: the repo-audit UI probe (Chromium)"
+
+
+def probe_row(check_id: str, criterion: str | None = None) -> dict[str, Any]:
+    return {
+        "check_id": check_id,
+        "evidence": [],
+        "defect": False,
+        "missing": PROBE,
+        **({"criterion": criterion} if criterion else {}),
+    }
+
+
+def manual_row(check_id: str, criterion: str | None = None) -> dict[str, Any]:
+    return {
+        "check_id": check_id,
+        "evidence": [],
+        "defect": False,
+        **({"criterion": criterion} if criterion else {}),
+    }
+
+
+def failed_row(check_id: str, criterion: str | None = None) -> dict[str, Any]:
+    return {
+        "check_id": check_id,
+        "evidence": ["static"],
+        "defect": True,
+        **({"criterion": criterion} if criterion else {}),
+    }
+
+
+# The rows a real run (the pilot) gave: 16 accessibility checks of which 1 ran,
+# usability 4 of which 2 ran, visual design 3 of which 1 ran.
+PILOT_ROWS = [
+    probe_row("contrast-minimum"),
+    probe_row("no-keyboard-trap"),
+    manual_row("focus-visible"),
+    manual_row("focus-visible-real-device"),
+    manual_row("reflow"),
+    manual_row("reflow-real-device"),
+    probe_row("target-size", "2.5.8"),
+    manual_row("target-size-real-device", "2.5.8"),
+    probe_row("name-role-value", "4.1.2"),
+    probe_row("non-text-content", "1.1.1"),
+    manual_row("non-text-contrast", "1.4.11"),
+    manual_row("text-spacing", "1.4.12"),
+    manual_row("status-messages", "4.1.3"),
+    manual_row("error-identification", "3.3.1"),
+    manual_row("label-in-name", "2.5.3"),
+    failed_row("focus-order", "2.4.3"),
+    manual_row("usability-task-flow"),
+    manual_row("usability-system-status"),
+    failed_row("usability-error-recovery"),
+    failed_row("usability-error-prevention"),
+    manual_row("visual-hierarchy"),
+    manual_row("visual-consistency"),
+    failed_row("visual-type-scale"),
+]
+PILOT_FINDINGS = [
+    {"check_id": "focus-order", "severity": "med"},
+    {"check_id": "usability-error-recovery", "severity": "med"},
+    {"check_id": "usability-error-prevention", "severity": "low"},
+    {"check_id": "visual-type-scale", "severity": "low"},
+]
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods are the area's floor plus the rows given; a majority
+    skipped is Not assessed."""
+
+    def run_rows(self, rows, findings=(), **over):
+        return checks.evaluate(
+            {
+                "attended": False,
+                "device_answer": "no",
+                "checks": rows,
+                "findings": list(findings),
+                **over,
+            }
+        )
+
+    def test_a_run_that_mostly_did_not_run_is_not_assessed_with_the_count(self):
+        out = self.run_rows(PILOT_ROWS, PILOT_FINDINGS)
+        self.assertEqual(
+            {a: v["verdict"] for a, v in out["areas"].items()},
+            {
+                "accessibility": "not_assessed",
+                "usability": "ready_with_fixes",
+                "content-branding": "not_assessed",
+            },
+        )
+        self.assertEqual(
+            out["areas"]["accessibility"]["not_assessed_reason"],
+            f"15 of 16 planned methods not run: {PROBE}",
+        )
+        self.assertEqual(
+            out["areas"]["content-branding"]["not_assessed_reason"],
+            "2 of 3 planned methods not run: Needs manual check",
+        )
+        self.assertEqual(len(out["coverage"]["accessibility"]["planned_methods"]), 16)
+        self.assertEqual(len(out["coverage"]["accessibility"]["skipped_methods"]), 15)
+
+    def test_exactly_half_skipped_keeps_the_verdict(self):
+        out = self.run_rows(PILOT_ROWS, PILOT_FINDINGS)
+        usability = out["coverage"]["usability"]
+        self.assertEqual(len(usability["planned_methods"]), 4)
+        self.assertEqual(len(usability["skipped_methods"]), 2)
+        self.assertEqual(out["areas"]["usability"]["verdict"], "ready_with_fixes")
+
+    def test_a_blocker_stays_not_ready_with_most_methods_skipped(self):
+        out = self.run_rows(
+            [probe_row("contrast-minimum"), failed_row("no-keyboard-trap")],
+            [{"check_id": "no-keyboard-trap", "severity": "blocker"}],
+        )
+        self.assertEqual(out["areas"]["accessibility"]["verdict"], "not_ready")
+
+    def test_leaving_a_check_out_never_scores_better_than_reporting_it(self):
+        for area in checks.AREAS:
+            floor = checks.floor_checks(area)
+            for check_id in floor:
+
+                def passing(c: str) -> dict[str, Any]:
+                    kind = (
+                        "real-device" if c.endswith("-real-device") else "manual-review"
+                    )
+                    return {"check_id": c, "evidence": [kind], "defect": False}
+
+                others = [passing(c) for c in floor if c != check_id]
+                gap = {
+                    "check_id": check_id,
+                    "evidence": [],
+                    "defect": False,
+                    "missing": checks.NO_ROW_REASON,
+                }
+                runs = {
+                    label: checks.evaluate(
+                        {"attended": True, "device_answer": "yes", "checks": rows}
+                    )
+                    for label, rows in (("reported", [*others, gap]), ("left", others))
+                }
+                left, said = runs["left"], runs["reported"]
+                with self.subTest(area=area, check_id=check_id):
+                    self.assertEqual(left["run_state"], said["run_state"])
+                    self.assertEqual(left["run_state"], "partial")
+                    self.assertEqual(
+                        left["areas"][area]["verdict"], said["areas"][area]["verdict"]
+                    )
+                    self.assertEqual(
+                        left["coverage"][area]["planned_methods"],
+                        said["coverage"][area]["planned_methods"],
+                    )
+                    self.assertEqual(
+                        [
+                            m["method"]
+                            for m in left["coverage"][area]["skipped_methods"]
+                        ],
+                        [
+                            m["method"]
+                            for m in said["coverage"][area]["skipped_methods"]
+                        ],
+                    )
+
+    def test_a_floor_check_with_no_row_is_planned_and_skipped(self):
+        out = self.run_rows([manual_row("contrast-minimum")])
+        cover = out["coverage"]["accessibility"]
+        self.assertEqual(cover["planned_methods"], list(checks.ACCESSIBILITY_CHECKS))
+        self.assertEqual(
+            [m["method"] for m in cover["skipped_methods"]],
+            list(checks.ACCESSIBILITY_CHECKS),
+        )
+        self.assertEqual(cover["skipped_methods"][1]["reason"], checks.NO_ROW_REASON)
+        self.assertEqual(out["areas"]["accessibility"]["verdict"], "not_assessed")
+        # An area with no row and no finding is left out, and plans nothing.
+        self.assertNotIn("usability", out["coverage"])
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        rows = [
+            {
+                "check_id": c,
+                "evidence": [],
+                "defect": False,
+                "applicable": False,
+                "reason": "no UI",
+            }
+            for c in checks.ACCESSIBILITY_CHECKS
+        ]
+        out = self.run_rows(rows)
+        cover = out["coverage"]["accessibility"]
+        self.assertEqual((cover["planned_methods"], cover["skipped_methods"]), ([], []))
+        self.assertEqual([r["status"] for r in out["checks"]], ["not-applicable"] * 6)
+        self.assertEqual(out["areas"]["accessibility"]["verdict"], "not_assessed")
+
+    def test_a_defect_or_no_reason_on_a_not_applicable_row_is_an_error(self):
+        base = {"check_id": "reflow", "evidence": ["static"], "applicable": False}
+        for label, row in {
+            "a defect": {**base, "defect": True, "reason": "no UI"},
+            "no reason": {**base, "defect": False},
+        }.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                self.run_rows([row])
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        out = self.run_rows(PILOT_ROWS, PILOT_FINDINGS)
+        for area, v in out["areas"].items():
+            cover = out["coverage"][area]
+            doc = {
+                "scorecard": {
+                    "areas": [
+                        {
+                            "area": area,
+                            "applies": True,
+                            "verdict": v["verdict"],
+                            "not_assessed_reason": v["not_assessed_reason"],
+                        }
+                    ],
+                    "packages": [],
+                },
+                "coverage": [
+                    {
+                        "area": area,
+                        "read": True,
+                        "ran": False,
+                        "measured": False,
+                        "browsed": False,
+                        "not_assessed_reason": v["not_assessed_reason"],
+                        **cover,
+                    }
+                ],
+                "findings": [],
+            }
+            with self.subTest(area):
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
+
+    def test_the_heuristic_floor_is_the_ids_the_playbook_names(self):
+        playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
+        for check_id in checks.HEURISTIC_CHECKS:
+            with self.subTest(check_id):
+                self.assertIn(f"`{check_id}`", playbook)
+        self.assertEqual(
+            sorted(checks.HEURISTIC_CHECKS),
+            sorted(re.findall(r"- `((?:usability|visual)-[a-z-]+)`:", playbook)),
+        )
 
 
 if __name__ == "__main__":

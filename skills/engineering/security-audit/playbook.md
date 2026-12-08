@@ -148,7 +148,7 @@ set, and the control list says so.
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" <repo> [--depth quick|standard] \
      [--profile web_frontend,oauth_oidc,webrtc] [--exclude V<n>=<reason>] \
-     [--scanner-results <file>] [--no-history]
+     [--scanner-results <file>] [--judged <file>] [--no-history]
    ```
 
    `--scanner-results` is a JSON file with one entry per scanner (`osv-scanner`,
@@ -158,11 +158,24 @@ set, and the control list says so.
    check the status, reason, evidence `detail`, `model_reads`, `partial` and the
    advisory rows, per scanner with input files its status, reason, version and
    findings, and the `controls`. A scanner row that is `error` or `not-assessed`,
-   including one with no result supplied, makes the run `partial`. If
+   including one with no result supplied, makes the run `partial`. It also prints
+   `coverage` for the one area, `security`: `planned_methods` (every check that
+   applies, `object-authorization` included), `skipped_methods` (each planned
+   check with no pass or fail, with its reason), `mostly_skipped` and, when that is
+   true, the `not_assessed_reason` to use. If
    `${CLAUDE_SKILL_DIR}/shared` is missing the script stops naming the helper;
    that is the correct reading, not something to work around.
 
 7. **Judge the model parts** (the checks below, the adapters, the threat model).
+   Write your result for `object-authorization`, and for any
+   `untrusted-instructions` lead you confirmed or dropped, as a JSON list of
+   `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`; an id that
+   is not a model-judged check is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only "single-user local tool; no remote exposure" or "no request handlers" for `object-authorization`, anything else is refused), and run step 6 again with
+   `--judged <file>`. A model check with no entry is planned and skipped ("Needs
+   the model's result for this check"). Copy `planned_methods` and
+   `skipped_methods` into the coverage row as printed. When `mostly_skipped` is
+   true the area is `not_assessed` with the printed reason, unless a Blocker makes
+   it `not_ready`; the findings stay listed.
 8. **Re-check every High** (see "Evidence and the verify step").
 9. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad. One finding per failed check and
@@ -173,13 +186,15 @@ set, and the control list says so.
    as `revision`; a finding with no external standard (untrusted instructions)
    says so in its limitations. Fixes are written down, never made.
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ## Threat model
 

@@ -14,9 +14,17 @@ shared/audit/yaml_subset.py, resolved at runtime from ${CLAUDE_SKILL_DIR}/shared
 (this folder's `shared/` when the variable is unset); a file outside the
 parser's subset is "not parsed" and the model reads it (`model_reads`).
 
+The model hands its result for each model-judged check back with `--judged`
+(`check_id`, `status`, `reason`). With them the document's `coverage` lists, per
+area, every check that applies as a planned method and each planned check with no
+pass or fail as skipped, so the model copies both lists and cannot shorten them;
+an area with more than half its planned methods skipped is `mostly_skipped`, with
+the Not-assessed reason to use.
+
 Run: python3 checks.py <repo> [--gate-table FILE] [--fleet FILE] [--exempt IDS]
-     [--gate-job NAME]
-Prints one JSON document: the run state and one entry per check.
+     [--gate-job NAME] [--judged FILE]
+Prints one JSON document: the run state, one entry per check and the per-area
+coverage.
 """
 
 from __future__ import annotations
@@ -48,6 +56,28 @@ CHECK_IDS = (
     "gate-rows",
     "fleet-standards",
 )
+# The checks the model judges and hands in with --judged, and the area of each
+# check (the three areas of the scorecard, in its order).
+MODEL_CHECK_IDS = ("onboarding", "docs-command-drift", "agent-instructions")
+AREAS = ("repo-hygiene", "agent-readiness", "feature-completeness")
+AREA_OF = {
+    "onboarding": "repo-hygiene",
+    "docs-command-drift": "feature-completeness",
+    "agent-instructions": "agent-readiness",
+    "gate-rows": "agent-readiness",
+    "ci-tests-wired": "repo-hygiene",
+    "ci-gate-wiring": "repo-hygiene",
+    "workflow-parse": "repo-hygiene",
+    "lockfile": "repo-hygiene",
+    "duplicate-file": "repo-hygiene",
+    "fleet-standards": "repo-hygiene",
+}
+NO_JUDGMENT = "Needs the model's result for this check"
+# The only reasons a judged check may be `not-applicable` for (the playbook's),
+NA_REASONS: dict[str, tuple[str, ...]] = {
+    "docs-command-drift": ("no commands documented",),
+    "agent-instructions": ("no agent instruction file",),
+}
 DEFAULT_GATE_JOBS = ("ci-ok",)
 # The second required check the branch policy allows: the format check in its
 # own job. Required by default; a --gate-job list that omits it says otherwise.
@@ -1197,11 +1227,83 @@ def finding_keys(results: Iterable[CheckResult]) -> list[str]:
     return sorted(k for r in results for k in r.finding_keys())
 
 
-def report(results: list[CheckResult]) -> dict[str, Any]:
+def _judged_result(check: str, item: Mapping[str, Any]) -> CheckResult:
+    """One judged entry as a row. A gap status needs a reason, and
+    `not-applicable` needs one of the reasons in `NA_REASONS` for that check (the
+    only ones the playbook allows), so a judged check cannot be dropped from the
+    planned list without a reason the code knows."""
+    result = CheckResult(check, str(item.get("status")), item.get("reason"))
+    reason = result.reason.strip() if isinstance(result.reason, str) else ""
+    if result.status == _status.NOT_APPLICABLE:
+        allowed = NA_REASONS.get(check, ())
+        if reason not in allowed:
+            raise ValueError(
+                f"{check}: not-applicable needs one of {list(allowed)}, got {reason!r}"
+            )
+    elif result.status in _status.GAP_STATUSES and not reason:
+        raise ValueError(f"{check}: a {result.status} result needs its reason")
+    return result
+
+
+def judged_rows(raw: Any) -> list[CheckResult]:
+    """One row per model-judged check, from a `--judged` list of `{check_id,
+    status, reason}`. A check with no entry is `not-assessed`: it is planned and
+    skipped, never a pass. An id outside `MODEL_CHECK_IDS`, an id given twice and
+    a status that is not a check status are errors (ValueError)."""
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise TypeError("judged results must be a JSON list")
+    given: dict[str, CheckResult] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TypeError("a judged result must be an object")
+        check = str(item.get("check_id"))
+        if check not in MODEL_CHECK_IDS:
+            raise ValueError(f"unknown judged check id {check!r}")
+        if check in given:
+            raise ValueError(f"judged check {check} is listed twice")
+        given[check] = _judged_result(check, item)
+    return [
+        given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
+        for c in MODEL_CHECK_IDS
+    ]
+
+
+def area_coverage(
+    results: Iterable[CheckResult], judged: Any = None
+) -> list[dict[str, Any]]:
+    """Per area, the planned and skipped methods of its rows (`status.method_coverage`)
+    and, when more than half were skipped, the Not-assessed reason to give the area."""
+    rows = [*judged_rows(judged), *results]
+    out = []
+    for area in AREAS:
+        planned, skipped = _status.method_coverage(
+            (r.check_id, r.status, r.reason)
+            for r in rows
+            if AREA_OF[r.check_id] == area
+        )
+        most = _status.mostly_skipped(len(planned), len(skipped))
+        out.append(
+            {
+                "area": area,
+                "planned_methods": planned,
+                "skipped_methods": skipped,
+                "mostly_skipped": most,
+                "not_assessed_reason": _status.skipped_reason(planned, skipped)
+                if most
+                else None,
+            }
+        )
+    return out
+
+
+def report(results: list[CheckResult], judged: Any = None) -> dict[str, Any]:
     return {
         "run_state": run_state(results),
         "keys": finding_keys(results),
         "checks": [r.as_dict() for r in results],
+        "coverage": area_coverage(results, judged),
     }
 
 
@@ -1228,6 +1330,10 @@ def main(argv: list[str] | None = None) -> int:
             "format are assumed"
         ),
     )
+    parser.add_argument(
+        "--judged",
+        help="JSON file: the model-judged checks' check_id, status, reason",
+    )
     args = parser.parse_args(argv)
     exempt = [c for c in args.exempt.split(",") if c]
     try:
@@ -1239,6 +1345,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         table = _load_json(args.gate_table) if args.gate_table else None
         fleet = FleetInput(**_load_json(args.fleet)) if args.fleet else None
+        judged = _load_json(args.judged) if args.judged else None
+        judged_rows(judged)
     except Exception as err:  # noqa: BLE001  unreadable input is an error, not a pass
         results = [_error(c, err) for c in CHECK_IDS]
         print(json.dumps(report(results), indent=2))
@@ -1252,7 +1360,8 @@ def main(argv: list[str] | None = None) -> int:
                     fleet=fleet,
                     exemptions=exempt,
                     gate_jobs=args.gate_job or None,
-                )
+                ),
+                judged,
             ),
             indent=2,
         )

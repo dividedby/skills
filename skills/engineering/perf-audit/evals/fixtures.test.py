@@ -345,6 +345,20 @@ class ExpectationTests(unittest.TestCase):
         made = fixtures.generate(Path(tmp.name) / "repos")
         cls.samples = {name: planted(repo) for name, repo in made.items()}
 
+    def test_each_findings_json_passes_the_strict_verdict_gate(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.verdict_problems(exp["findings_json"], require_planned=True),
+                    [],
+                )
+
+    def test_a_measured_regression_keeps_its_verdict_with_no_field_data(self):
+        doc = FIXTURE_EXPECTATIONS["lcp-regression"]["findings_json"]
+        self.assertEqual(doc["scorecard"]["areas"][0]["verdict"], "ready_with_fixes")
+        self.assertEqual(doc["coverage"][0]["planned_methods"], ["lab-lcp-regression"])
+        self.assertEqual(doc["coverage"][0]["skipped_methods"], [])
+
     def test_each_findings_json_is_a_valid_v2_document(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             with self.subTest(name):
@@ -540,7 +554,7 @@ class ExpectationTests(unittest.TestCase):
 
     # ---- field rows
 
-    def test_without_field_data_the_field_rows_are_not_assessed_and_never_decided(
+    def test_without_field_data_the_field_rows_are_not_applicable_and_never_decided(
         self,
     ):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -549,7 +563,7 @@ class ExpectationTests(unittest.TestCase):
                 self.assertTrue(rows)
                 if exp["inputs"]["field_data"] == "none":
                     for row in rows:
-                        self.assertEqual(row["status"], "not-assessed")
+                        self.assertEqual(row["status"], "not-applicable")
                         self.assertEqual(row["reason"], REASONS["no-field-data"])
                         self.assertEqual(row["evidence"], [])
                 else:
@@ -724,6 +738,10 @@ class ExpectationTests(unittest.TestCase):
         self.assertEqual(
             cover["skipped_methods"],
             [{"method": r["check_id"], "reason": r["reason"]} for r in gaps],
+        )
+        self.assertEqual(
+            cover["planned_methods"],
+            [c["check_id"] for c in exp["checks"] if c["status"] != "not-applicable"],
         )
 
 

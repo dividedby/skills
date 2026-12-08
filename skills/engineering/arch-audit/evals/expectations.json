@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of an arch-audit run on each fixture, with arch-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. v2 has no candidate field, so a lead is a finding at severity low, confidence low, verification unverified, with a limitation saying so; High needs a reproduced consequence (proof type reproduction, verification verified). A cycle that fails to load is a consequence; a cycle that loads either way is not. Co-change is Not assessed on every fixture: each has 3 commits, under the 30 that #751 Q12-1 needs. An area is not_assessed only when none of its checks was decided; a skipped check is listed in skipped_methods.",
+  "note": "Expected result of an arch-audit run on each fixture, with arch-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. v2 has no candidate field, so a lead is a finding at severity low, confidence low, verification unverified, with a limitation saying so; High needs a reproduced consequence (proof type reproduction, verification verified). A cycle that fails to load is a consequence; a cycle that loads either way is not. Co-change is Not assessed on every fixture: each has 3 commits, under the 30 that #751 Q12-1 needs. An area is not_assessed only when none of its checks was decided; a skipped check is listed in skipped_methods. The five checks the playbook judges are decided from each fixture's files: the adapter fixture passes dependency-direction (orders and the adapter both depend on the Notifier port, as the ADR says), boundary-crossing and failure-isolation (the vendor call sits behind one adapter and a failure raises to the caller of confirm) and test-seam (RecordingNotifier is a second implementation of the port); the initialization-cycle fixture passes state-ownership (registry.FORMATTERS is written only through registry.register); every other judged check is not-applicable with the reason checks.py gives for a repo that lacks what the check needs, which is literally true of that fixture (no layers, no boundary, no external call or background job, no test suite, no shared mutable state). planned_methods is every check that applies (shared/audit/status.py method_coverage); the short-history co-change skip is planned and skipped, and no fixture has more than half its planned methods skipped.",
   "checks": {
     "import-cycle": {
       "area": "architecture",
@@ -17,6 +17,31 @@
       "area": "architecture",
       "summary": "Co-change from git log over 1 year (the whole history when the window holds under 50 commits); a pair counts at 3 or more co-changes and at least 30% of the less-changed file's commits; commits over 20 files, lockfiles, generated files and CHANGELOG.md are excluded; a repo under 30 commits in total is Not assessed; co-change is always a lead until a consequence is shown (#751 Q12-1).",
       "needs": "git history"
+    },
+    "dependency-direction": {
+      "area": "architecture",
+      "summary": "Imports and calls run from the outer layer inward, as the repo's layers or documented boundaries say.",
+      "needs": "layers or boundaries"
+    },
+    "boundary-crossing": {
+      "area": "architecture",
+      "summary": "Data crossing a trust, data or runtime boundary is validated or converted at the boundary.",
+      "needs": "trust, data or runtime boundary"
+    },
+    "state-ownership": {
+      "area": "architecture",
+      "summary": "Shared mutable state has one owner that others reach through its interface.",
+      "needs": "shared mutable state"
+    },
+    "failure-isolation": {
+      "area": "architecture",
+      "summary": "An external call or background job cannot take the rest of the system down with it.",
+      "needs": "external call or background job"
+    },
+    "test-seam": {
+      "area": "architecture",
+      "summary": "A unit can be tested without its collaborators' real implementations.",
+      "needs": "test suite"
     }
   },
   "fixtures": {
@@ -38,6 +63,31 @@
           "check_id": "change-coupling",
           "status": "not-assessed",
           "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        },
+        {
+          "check_id": "dependency-direction",
+          "status": "not-applicable",
+          "reason": "no layers or boundaries"
+        },
+        {
+          "check_id": "boundary-crossing",
+          "status": "not-applicable",
+          "reason": "no trust, data or runtime boundary"
+        },
+        {
+          "check_id": "state-ownership",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-isolation",
+          "status": "not-applicable",
+          "reason": "no external call or background job"
+        },
+        {
+          "check_id": "test-seam",
+          "status": "not-applicable",
+          "reason": "no test suite"
         }
       ],
       "planted": [
@@ -145,6 +195,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "import-cycle",
+              "change-coupling",
+              "state-ownership"
+            ],
             "skipped_methods": [
               {
                 "method": "change-coupling",
@@ -173,6 +228,31 @@
           "check_id": "change-coupling",
           "status": "not-assessed",
           "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        },
+        {
+          "check_id": "dependency-direction",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "boundary-crossing",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "state-ownership",
+          "status": "not-applicable",
+          "reason": "no shared mutable state"
+        },
+        {
+          "check_id": "failure-isolation",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "test-seam",
+          "status": "pass",
+          "reason": null
         }
       ],
       "planted": [],
@@ -239,6 +319,15 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "import-cycle",
+              "pass-through-layer",
+              "change-coupling",
+              "dependency-direction",
+              "boundary-crossing",
+              "failure-isolation",
+              "test-seam"
+            ],
             "skipped_methods": [
               {
                 "method": "change-coupling",
@@ -267,6 +356,31 @@
           "check_id": "change-coupling",
           "status": "not-assessed",
           "reason": "3 commits in total, under the 30 needed to assess co-change (#751 Q12-1)"
+        },
+        {
+          "check_id": "dependency-direction",
+          "status": "not-applicable",
+          "reason": "no layers or boundaries"
+        },
+        {
+          "check_id": "boundary-crossing",
+          "status": "not-applicable",
+          "reason": "no trust, data or runtime boundary"
+        },
+        {
+          "check_id": "state-ownership",
+          "status": "not-applicable",
+          "reason": "no shared mutable state"
+        },
+        {
+          "check_id": "failure-isolation",
+          "status": "not-applicable",
+          "reason": "no external call or background job"
+        },
+        {
+          "check_id": "test-seam",
+          "status": "not-applicable",
+          "reason": "no test suite"
         }
       ],
       "planted": [
@@ -375,6 +489,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["import-cycle", "change-coupling"],
             "skipped_methods": [
               {
                 "method": "change-coupling",

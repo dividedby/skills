@@ -485,12 +485,12 @@ class MeasurementRecordTests(unittest.TestCase):
 
 
 class FieldRowTests(unittest.TestCase):
-    def test_no_field_data_is_not_assessed_and_never_failed(self):
+    def test_no_field_data_is_not_applicable_and_never_failed(self):
         for metric in checks.VITALS:
             with self.subTest(metric):
                 self.assertEqual(
                     checks.decide_field(metric, None),
-                    ("not-assessed", "no-field-data", "No field data"),
+                    ("not-applicable", "no-field-data", "No field data"),
                 )
 
     def test_field_data_is_judged_at_p75_against_the_good_threshold(self):
@@ -525,7 +525,7 @@ class FieldRowTests(unittest.TestCase):
             [
                 ("field-lcp", "pass"),
                 ("field-inp", "fail"),
-                ("field-cls", "not-assessed"),
+                ("field-cls", "not-applicable"),
             ],
         )
 
@@ -619,7 +619,22 @@ class EvaluateTests(unittest.TestCase):
         field = {"lcp": 1, "inp": 1, "cls": 0}
         cases = (
             ("budget", {"budget": "exhausted", "field": field}, "budget-exhausted"),
-            ("a gap", {"field": {}}, "partial"),
+            (
+                "a gap",
+                {
+                    "field": field,
+                    "comparisons": [
+                        base,
+                        {
+                            "check_id": "micro-parse",
+                            "klass": "micro",
+                            "missing": "tool",
+                        },
+                    ],
+                },
+                "partial",
+            ),
+            ("no field data is not a gap", {"field": {}}, "complete"),
             ("all decided", {"field": field}, "complete"),
         )
         for label, over, state in cases:
@@ -3910,7 +3925,7 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
 
     def test_area_verdict_passes_the_gate(self):
         import itertools
@@ -3925,6 +3940,150 @@ class VerdictGateTests(unittest.TestCase):
                     "performance", {"verdict": verdict, "not_assessed_reason": why}, why
                 )
                 self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+
+
+def gapped(*ids: str) -> list[dict[str, Any]]:
+    """Micro comparisons that could not run: the lab tool is missing."""
+    return [{"check_id": c, "klass": "micro", "missing": "tool"} for c in ids]
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods are every check that applies; a field row with no field
+    data is not applicable; a majority skipped is Not assessed."""
+
+    REGRESSION = comparison({**CLEAN, "candidate": [x + 50 for x in FIVE]})
+
+    def finding(self, severity: str = "med") -> dict[str, Any]:
+        return {"id": "perf-1", "check_id": LAB, "severity": severity}
+
+    def area(self, out: dict[str, Any]) -> dict[str, Any]:
+        return out["areas"]["performance"]
+
+    def test_a_measured_regression_keeps_its_verdict_without_field_data(self):
+        for severity in ("med", "high"):
+            with self.subTest(severity):
+                out = checks.evaluate(
+                    {
+                        "comparisons": [self.REGRESSION],
+                        "findings": [self.finding(severity)],
+                    }
+                )
+                self.assertEqual(self.area(out)["verdict"], "ready_with_fixes")
+                self.assertEqual(out["coverage"]["planned_methods"], [LAB])
+                self.assertEqual(out["coverage"]["skipped_methods"], [])
+                self.assertEqual(out["run_state"], "complete")
+
+    def test_a_majority_skipped_is_not_assessed_and_a_tie_is_not(self):
+        cases = {
+            "3 of 4": (gapped("micro-a", "micro-b", "micro-c"), "not_assessed"),
+            "2 of 4": (gapped("micro-a", "micro-b"), "ready_with_fixes"),
+        }
+        for label, (gaps, want) in cases.items():
+            with self.subTest(label):
+                rows = [self.REGRESSION, *gaps]
+                if label == "2 of 4":
+                    rows.append(
+                        comparison(
+                            CLEAN | {"candidate": [x - 100 for x in FIVE]},
+                            check_id="lab-two",
+                        )
+                    )
+                out = checks.evaluate(
+                    {"comparisons": rows, "findings": [self.finding()]}
+                )
+                self.assertEqual(self.area(out)["verdict"], want)
+
+    def test_the_reason_counts_the_planned_and_skipped_methods(self):
+        out = checks.evaluate(
+            {
+                "comparisons": [
+                    self.REGRESSION,
+                    *gapped("micro-a", "micro-b", "micro-c"),
+                ],
+                "findings": [self.finding()],
+            }
+        )
+        self.assertEqual(
+            self.area(out)["not_assessed_reason"],
+            f"3 of 4 planned methods not run: {checks.TOOL_MISSING_REASON}",
+        )
+        self.assertEqual(len(out["coverage"]["planned_methods"]), 4)
+
+    def test_a_blocker_stays_not_ready_with_most_methods_skipped(self):
+        out = checks.evaluate(
+            {
+                "comparisons": [
+                    self.REGRESSION,
+                    *gapped("micro-a", "micro-b", "micro-c"),
+                ],
+                "findings": [self.finding("blocker")],
+            }
+        )
+        self.assertEqual(self.area(out)["verdict"], "not_ready")
+
+    def test_a_field_row_with_data_is_planned_and_one_without_is_in_neither_list(self):
+        out = checks.evaluate({"field": {"lcp": 1000}})
+        self.assertEqual(out["coverage"]["planned_methods"], ["field-lcp"])
+        self.assertEqual(out["coverage"]["skipped_methods"], [])
+        self.assertEqual(self.area(out)["verdict"], "ready")
+
+    def test_nothing_planned_is_not_assessed_never_ready(self):
+        out = checks.evaluate({})
+        self.assertEqual(out["coverage"]["planned_methods"], [])
+        self.assertEqual(self.area(out)["verdict"], "not_assessed")
+        self.assertEqual(
+            self.area(out)["not_assessed_reason"], checks.NOTHING_PLANNED_REASON
+        )
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        cases = {
+            "a regression": {
+                "comparisons": [self.REGRESSION],
+                "findings": [self.finding()],
+            },
+            "field data only": {"field": {"lcp": 1000}},
+            "nothing planned": {},
+            "most skipped": {
+                "comparisons": [
+                    self.REGRESSION,
+                    *gapped("micro-a", "micro-b", "micro-c"),
+                ],
+                "findings": [self.finding()],
+            },
+        }
+        for label, doc in cases.items():
+            out = checks.evaluate(doc)
+            area, cover = self.area(out), out["coverage"]
+            with self.subTest(label):
+                full = {
+                    "scorecard": {
+                        "areas": [
+                            {
+                                "area": "performance",
+                                "applies": True,
+                                "verdict": area["verdict"],
+                                "not_assessed_reason": area["not_assessed_reason"],
+                            }
+                        ],
+                        "packages": [],
+                    },
+                    "coverage": [
+                        {
+                            "area": "performance",
+                            "read": True,
+                            "ran": True,
+                            "measured": True,
+                            "browsed": True,
+                            "not_assessed_reason": area["not_assessed_reason"],
+                            "planned_methods": cover["planned_methods"],
+                            "skipped_methods": cover["skipped_methods"],
+                        }
+                    ],
+                    "findings": [],
+                }
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(full, require_planned=True), []
+                )
 
 
 if __name__ == "__main__":

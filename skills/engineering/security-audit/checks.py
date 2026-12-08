@@ -29,12 +29,19 @@ something that is not its report is `error`, and one that is not installed is
 scanner failed) or `not-assessed` (none was available), and each locked package
 is a `not-assessed` row, "advisory source unavailable"; the run is `partial`.
 
+The model hands its result for `object-authorization`, and for an
+`untrusted-instructions` lead it confirmed or dropped, back with `--judged`
+(`check_id`, `status`, `reason`). With them the document's `coverage` lists every
+check that applies as a planned method and each planned check with no pass or fail
+as skipped, so the model copies both lists and cannot shorten them; more than half
+skipped is `mostly_skipped`, with the Not-assessed reason to use.
+
 Run: python3 checks.py <repo> [--depth quick|standard] [--profile FACT,...]
-     [--exclude CHAPTER=REASON] [--scanner-results FILE] [--no-history]
-     [--verify-findings FILE]
+     [--exclude CHAPTER=REASON] [--scanner-results FILE] [--judged FILE]
+     [--no-history] [--verify-findings FILE]
 Prints one JSON document: the run state, the finding keys, one entry per check,
-the advisory scanner rows with their findings and the assessed ASVS control list
-with exclusions. A scanner row that is `error` or `not-assessed` makes the run
+the advisory scanner rows with their findings, the assessed ASVS control list
+with exclusions and the area's coverage. A scanner row that is `error` or `not-assessed` makes the run
 `partial`. With `--verify-findings` it instead re-checks the High findings of a
 findings.json against the repo and prints what was downgraded or dropped.
 """
@@ -61,6 +68,16 @@ from typing import Any, cast
 ADVISORY_UNAVAILABLE = "advisory source unavailable"
 CHECK_IDS = ("secrets-in-repo", "dependency-advisories", "untrusted-instructions")
 MODEL_CHECK_IDS = ("object-authorization",)
+AREA = "security"
+AREA_OF = {check: AREA for check in (*MODEL_CHECK_IDS, *CHECK_IDS)}
+NO_JUDGMENT = "Needs the model's result for this check"
+# The only reasons a judged check may be `not-applicable` for (the playbook's),
+NA_REASONS: dict[str, tuple[str, ...]] = {
+    "object-authorization": (
+        "single-user local tool; no remote exposure",
+        "no request handlers",
+    ),
+}
 # ASVS requirement each catalog check cites (S1 in shared/audit/sources.md).
 CHECK_ASVS = {
     "object-authorization": "v5.0.0-8.2.2",
@@ -1338,14 +1355,87 @@ def finding_keys(results: Iterable[CheckResult]) -> list[str]:
     return sorted(k for r in results for k in r.finding_keys())
 
 
+def _judged_result(check: str, item: Mapping[str, Any]) -> CheckResult:
+    """One judged entry as a row. A gap status needs a reason, and
+    `not-applicable` needs one of the reasons in `NA_REASONS` for that check (the
+    only ones the playbook allows), so a judged check cannot be dropped from the
+    planned list without a reason the code knows."""
+    result = CheckResult(check, str(item.get("status")), item.get("reason"))
+    reason = result.reason.strip() if isinstance(result.reason, str) else ""
+    if result.status == _status.NOT_APPLICABLE:
+        allowed = NA_REASONS.get(check, ())
+        if reason not in allowed:
+            raise ValueError(
+                f"{check}: not-applicable needs one of {list(allowed)}, got {reason!r}"
+            )
+    elif result.status in _status.GAP_STATUSES and not reason:
+        raise ValueError(f"{check}: a {result.status} result needs its reason")
+    return result
+
+
+def judged_rows(raw: Any, results: Iterable[CheckResult]) -> list[CheckResult]:
+    """The model-judged rows: one per `MODEL_CHECK_IDS` check, and a result in
+    `results` that is `model_reads` and has a judged entry is replaced by it.
+
+    `raw` is a `--judged` list of `{check_id, status, reason}`. A check with no
+    entry is `not-assessed` ("Needs the model's result"): planned and skipped,
+    never a pass. An id that is neither model-judged nor a `model_reads` result,
+    an id given twice and a status that is not a check status are errors
+    (ValueError). A `model_reads` result with no entry keeps its own status.
+    """
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise TypeError("judged results must be a JSON list")
+    by_id = {r.check_id: r for r in results}
+    given: dict[str, CheckResult] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TypeError("a judged result must be an object")
+        check = str(item.get("check_id"))
+        leads = check in by_id and by_id[check].model_reads
+        if check not in MODEL_CHECK_IDS and not leads:
+            raise ValueError(f"{check!r} is not a model-judged check")
+        if check in given:
+            raise ValueError(f"judged check {check} is listed twice")
+        given[check] = _judged_result(check, item)
+    rows = [
+        given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
+        for c in MODEL_CHECK_IDS
+    ]
+    for r in results:
+        rows.append(given.get(r.check_id, r))
+    return rows
+
+
+def coverage(results: Iterable[CheckResult], judged: Any = None) -> dict[str, Any]:
+    """The area's planned and skipped methods (`status.method_coverage`), and,
+    when more than half were skipped, the Not-assessed reason to give the area."""
+    rows = judged_rows(judged, results)
+    planned, skipped = _status.method_coverage(
+        (r.check_id, r.status, r.reason) for r in rows
+    )
+    most = _status.mostly_skipped(len(planned), len(skipped))
+    return {
+        "area": AREA,
+        "planned_methods": planned,
+        "skipped_methods": skipped,
+        "mostly_skipped": most,
+        "not_assessed_reason": _status.skipped_reason(planned, skipped)
+        if most
+        else None,
+    }
+
+
 def report(
     results: list[CheckResult],
     advisories: AdvisoryOutcome | None = None,
     controls: Controls | None = None,
+    judged: Any = None,
 ) -> dict[str, Any]:
     """The run's document. A scanner row that is `error` or `not-assessed` (not
     installed, no result supplied, a failed run) makes the run `partial`: the
-    run was due to complete it."""
+    run was due to complete it. `judged` is the model's `--judged` list."""
     rows = advisories.scanners if advisories else []
     state = run_state(results)
     if state == "complete" and any(r["status"] in (ERROR, NOT_ASSESSED) for r in rows):
@@ -1357,6 +1447,7 @@ def report(
         "checks": [r.as_dict() for r in results],
         "scanners": rows,
         "controls": controls.as_dict() if controls else None,
+        "coverage": coverage(results, judged),
     }
 
 
@@ -1405,6 +1496,10 @@ def main(argv: list[str] | None = None) -> int:
         "--scanner-results",
         help="JSON file: osv-scanner / pnpm audit / pip-audit -> captured exit code and output",
     )
+    parser.add_argument(
+        "--judged",
+        help="JSON list of the model-judged checks' check_id, status, reason",
+    )
     parser.add_argument("--no-history", action="store_true")
     parser.add_argument(
         "--verify-findings",
@@ -1423,10 +1518,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         given = _load_json(args.scanner_results) if args.scanner_results else None
         results, advisories = run(repo, given)
+        judged = _load_json(args.judged) if args.judged else None
+        coverage(results, judged)  # an unreadable judged list is an error row
     except Exception as err:  # noqa: BLE001  unreadable input is an error, not a pass
         print(json.dumps(report([_error(c, err) for c in CHECK_IDS]), indent=2))
         return 0
-    print(json.dumps(report(results, advisories, controls), indent=2))
+    print(json.dumps(report(results, advisories, controls, judged), indent=2))
     return 0
 
 

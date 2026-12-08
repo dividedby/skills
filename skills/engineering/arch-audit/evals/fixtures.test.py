@@ -57,6 +57,19 @@ NETWORK_IMPORT = re.compile(
 MIN_COMMITS_FOR_CO_CHANGE = 30
 # Checks every fixture exercises: Python imports and a git history.
 ALWAYS_APPLICABLE = {"import-cycle", "change-coupling"}
+# The checks checks.py decides from the files; the playbook's other five are
+# judged, and a fixture records a result its files support for each.
+RUN_BY_CODE = {"import-cycle", "pass-through-layer", "change-coupling"}
+JUDGED_PASS = {
+    "initialization-cycle": ["state-ownership"],
+    "deliberate-adapter": [
+        "dependency-direction",
+        "boundary-crossing",
+        "failure-isolation",
+        "test-seam",
+    ],
+    "unproven-cycle": [],
+}
 
 
 def git_out(repo: Path, *args: str) -> str:
@@ -379,6 +392,14 @@ class ExpectationTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(migrate_findings.validate(exp["findings_json"]), [])
 
+    def test_every_expected_document_passes_the_strict_verdict_gate(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.verdict_problems(exp["findings_json"], require_planned=True),
+                    [],
+                )
+
     def test_the_validator_rejects_a_broken_document(self):
         doc = copy.deepcopy(
             FIXTURE_EXPECTATIONS["initialization-cycle"]["findings_json"]
@@ -415,7 +436,9 @@ class ExpectationTests(unittest.TestCase):
             exercised = {i["check_id"] for i in exp["planted"] + exp["guards"]}
             exercised |= ALWAYS_APPLICABLE
             applicable = {
-                c["check_id"] for c in exp["checks"] if c["status"] != "not-applicable"
+                c["check_id"]
+                for c in exp["checks"]
+                if c["status"] != "not-applicable" and c["check_id"] in RUN_BY_CODE
             }
             with self.subTest(name):
                 self.assertEqual(applicable, exercised)
@@ -424,6 +447,19 @@ class ExpectationTests(unittest.TestCase):
                         self.assertEqual(
                             row["reason"], f"no {CATALOG[row['check_id']]['needs']}"
                         )
+
+    def test_each_judged_check_passes_or_is_not_applicable_as_the_files_say(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for row in exp["checks"]:
+                if row["check_id"] in RUN_BY_CODE:
+                    continue
+                with self.subTest(fixture=name, check=row["check_id"]):
+                    want = (
+                        "pass"
+                        if row["check_id"] in JUDGED_PASS[name]
+                        else "not-applicable"
+                    )
+                    self.assertEqual(row["status"], want)
 
     def test_each_failed_check_has_a_finding_and_each_finding_a_failed_check(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -532,6 +568,10 @@ class ExpectationTests(unittest.TestCase):
             if r["status"] == "not-assessed"
         ]
         decided = [r for r in rows if r["status"] in ("pass", "fail")]
+        self.assertEqual(
+            cover["planned_methods"],
+            [r["check_id"] for r in rows if r["status"] != "not-applicable"],
+        )
         self.assertTrue(card["applies"])
         self.assertTrue(cover["read"])
         self.assertEqual(cover["skipped_methods"], skipped)
