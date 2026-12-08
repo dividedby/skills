@@ -127,7 +127,10 @@ class FixtureResultTests(FixtureCase):
     expectations.json."""
 
     def test_the_checks_are_the_catalog(self):
-        self.assertEqual(sorted(checks.CHECK_IDS), sorted(CATALOG))
+        self.assertEqual(
+            sorted([*checks.CHECK_IDS, *checks.MODEL_CHECK_IDS]), sorted(CATALOG)
+        )
+        self.assertEqual({v["area"] for v in CATALOG.values()}, {checks.AREA})
         self.assertEqual(
             sorted(checks.COLLECTOR_CHECKS),
             sorted(c for c, v in CATALOG.items() if v.get("needs_collector")),
@@ -1323,7 +1326,174 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
+        self.assertIn("--judged", playbook)
+
+
+class PlannedMethodsTests(FixtureCase):
+    """Planned methods come from the code's catalogue, the scanner rows and the
+    model's `--judged` results; an area with most skipped carries a reason."""
+
+    def results(self, **states: str) -> list[checks.CheckResult]:
+        return [
+            checks.CheckResult(c, states.get(c.replace("-", "_"), "pass"), "no tool")
+            for c in checks.CHECK_IDS
+        ]
+
+    def judged(self, **states: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "check_id": c,
+                "status": states.get(c.replace("-", "_"), "pass"),
+                "reason": "no tool",
+            }
+            for c in checks.MODEL_CHECK_IDS
+        ]
+
+    def test_a_model_check_with_no_entry_is_planned_and_skipped(self):
+        cover = checks.coverage(self.results())
+        self.assertEqual(
+            cover["planned_methods"], [*checks.CHECK_IDS, *checks.MODEL_CHECK_IDS]
+        )
+        self.assertEqual(
+            cover["skipped_methods"],
+            [
+                {"method": c, "reason": checks.NO_JUDGMENT}
+                for c in checks.MODEL_CHECK_IDS
+            ],
+        )
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_the_live_collector_rows_count_as_planned(self):
+        results = self.results(
+            **{c.replace("-", "_"): "not-assessed" for c in checks.COLLECTOR_CHECKS}
+        )
+        cover = checks.coverage(results, None, self.judged())
+        self.assertEqual(len(cover["planned_methods"]), 9)
+        self.assertEqual(
+            [m["method"] for m in cover["skipped_methods"]],
+            list(checks.COLLECTOR_CHECKS),
+        )
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_a_scanner_with_input_files_is_planned_and_a_missing_result_skipped(self):
+        scanners = [
+            {"check_id": "hadolint", "status": "not-assessed", "reason": "no result"},
+            {"check_id": "trivy-config", "status": "pass", "reason": None},
+        ]
+        cover = checks.coverage(self.results(), scanners, self.judged())
+        self.assertIn("hadolint", cover["planned_methods"])
+        self.assertEqual(
+            cover["skipped_methods"], [{"method": "hadolint", "reason": "no result"}]
+        )
+
+    def test_a_majority_skipped_gives_the_reason_and_a_tie_does_not(self):
+        cases = {
+            "5 of 9": (4, True),
+            "4 of 9": (3, False),
+        }
+        ids = list(checks.COLLECTOR_CHECKS)
+        for label, (count, most) in cases.items():
+            with self.subTest(label):
+                gaps = {c.replace("-", "_"): "not-assessed" for c in ids[:count]}
+                cover = checks.coverage(
+                    self.results(**gaps), None, self.judged(exposure="not-assessed")
+                )
+                self.assertEqual(cover["mostly_skipped"], most)
+                self.assertEqual(
+                    cover["not_assessed_reason"],
+                    f"{count + 1} of 9 planned methods not run: no tool"
+                    if most
+                    else None,
+                )
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        results = self.results(iac_drift="not-applicable")
+        cover = checks.coverage(results, None, self.judged(exposure="not-applicable"))
+        for method in ("iac-drift", "exposure"):
+            self.assertNotIn(method, cover["planned_methods"])
+        self.assertEqual(cover["skipped_methods"], [])
+
+    def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
+        bad = [
+            [{"check_id": "iac-drift", "status": "pass"}],
+            [{"check_id": "nope", "status": "pass"}],
+            self.judged()[:1] * 2,
+            [{"check_id": "exposure", "status": "green"}],
+            {"check_id": "exposure"},
+            ["exposure"],
+        ]
+        for raw in bad:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                checks.judged_rows(raw)
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        collectors = {
+            c.replace("-", "_"): "not-assessed" for c in checks.COLLECTOR_CHECKS
+        }
+        cases = {
+            "all passing": (self.results(), self.judged()),
+            "no judged results": (self.results(), None),
+            "collector rows open": (self.results(**collectors), self.judged()),
+            "most skipped": (self.results(**collectors), None),
+        }
+        for label, (results, judged) in cases.items():
+            cover = checks.coverage(results, None, judged)
+            verdict = "not_assessed" if cover["mostly_skipped"] else "ready"
+            with self.subTest(label):
+                doc = {
+                    "scorecard": {
+                        "areas": [
+                            {
+                                "area": checks.AREA,
+                                "applies": True,
+                                "verdict": verdict,
+                                "not_assessed_reason": cover["not_assessed_reason"],
+                            }
+                        ],
+                        "packages": [],
+                    },
+                    "coverage": [
+                        {
+                            "area": checks.AREA,
+                            "read": True,
+                            "ran": False,
+                            "measured": False,
+                            "browsed": False,
+                            "not_assessed_reason": cover["not_assessed_reason"],
+                            "planned_methods": cover["planned_methods"],
+                            "skipped_methods": cover["skipped_methods"],
+                        }
+                    ],
+                }
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
+
+    def test_a_fixture_run_with_the_collector_rows_open_is_mostly_skipped(self):
+        results = self.run_checks("iac-no-collector", mode="sandboxed", tofu=VALID_TOFU)
+        judged = [
+            {"check_id": c, "status": "not-applicable", "reason": "not exercised"}
+            for c in checks.MODEL_CHECK_IDS
+        ]
+        cover = checks.coverage(results, None, judged)
+        want = FIXTURE_EXPECTATIONS["iac-no-collector"]["findings_json"]["coverage"][0]
+        self.assertEqual(cover["planned_methods"], want["planned_methods"])
+        self.assertEqual(cover["skipped_methods"], want["skipped_methods"])
+        self.assertEqual(cover["not_assessed_reason"], want["not_assessed_reason"])
+
+    def test_the_cli_prints_coverage_and_takes_judged(self):
+        repo = self.repos["compose-justified"]
+        judged = self.root / "judged.json"
+        judged.write_text(json.dumps(self.judged()))
+        done = subprocess.run(
+            [sys.executable, "-B", str(HERE / "checks.py"), str(repo), "--judged", str(judged)],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        cover = json.loads(done.stdout)["coverage"]
+        self.assertIn("exposure", cover["planned_methods"])
+        self.assertNotIn("exposure", [m["method"] for m in cover["skipped_methods"]])
 
 
 if __name__ == "__main__":

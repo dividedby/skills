@@ -127,7 +127,8 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" <repo> [--mode static|sandboxed] \
      [--docker-version <version>] [--cis-benchmark <version>:<docker-major>] \
-     [--cis-row <recommendation>=<predicate>] [--scanner-results <file>]
+     [--cis-row <recommendation>=<predicate>] [--scanner-results <file>] \
+     [--judged <file>]
    ```
 
    `--scanner-results` is a JSON file with one entry per scanner (`hadolint`,
@@ -136,8 +137,8 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    holds `init_exit`, `validate_exit`, `validate_stdout` and `version`. It prints
    one JSON document: `run_state`, the finding `keys` (checks and scanners),
    per check the status, reason, `mode`, evidence `detail`, `model_reads` and
-   `partial`, and per scanner with input files its status, reason, version and
-   findings. A scanner row that is `error` or `not-assessed`, including one with
+   `partial`, per scanner with input files its status, reason, version and
+   findings, and `coverage` for the one area, `ops-release`. A scanner row that is `error` or `not-assessed`, including one with
    no result supplied, makes the run `partial`. Compose YAML is read only through `yaml_subset.py`, resolved
    from `${CLAUDE_SKILL_DIR}/shared`; if that folder is missing the Compose checks
    come back `error`, and if `status.py` is missing the script stops naming it;
@@ -146,6 +147,16 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
 5. **Judge the model parts** (the check sections below) and, for any check with
    `model_reads`, read the Compose file yourself and decide it by the same
    definition. The status stays `not-assessed` unless you settle it.
+   Write your result for `exposure` and `rollout-rollback` as a JSON list of
+   `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`; any other
+   id is refused) and run step 4 again with `--judged <file>`. `coverage` then
+   lists, as `planned_methods`, every check that applies (the live-collector rows
+   and each scanner with input files included, none that is `not-applicable`) and,
+   as `skipped_methods`, each of those with no pass or fail; a model check with no
+   entry is planned and skipped ("Needs the model's result for this check"). Copy
+   both lists as printed. When `mostly_skipped` is true the area is `not_assessed`
+   with the printed `not_assessed_reason`, unless a Blocker makes it `not_ready`;
+   the findings stay listed.
 6. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad. One finding per failed check and
    path: id `infra-<n>`, `domain: infra`, `check_id`, and
@@ -155,13 +166,15 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    and the benchmark URL with its edition as `revision` for `cis-docker`.
    Fixes are written down, never made.
    Before either leaves scratch, run the verdict gate,
-   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts <findings.json>`.
+   `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 ### Provider and module review (sandboxed)
 
@@ -234,6 +247,26 @@ or output that is not a validate report is `error`, a missing `tofu` is
 live. A pass is therefore reported as exactly that, and it is a separate result
 from `iac-drift`: "`tofu validate` passed; live drift not assessed (no approved
 collector)" is two rows, never one line that reads as a clean bill.
+
+### `exposure`
+
+Area `ops-release`. Judged by the model; `checks.py` has no row for it, and a
+check you give no result is planned and skipped. Mode static. What the repo
+publishes (a Compose `ports` mapping, an edge or proxy configuration, a public
+bucket or endpoint in IaC) is meant to be reachable, and is protected as such: the
+service binds where the repo says, TLS or an authenticating proxy sits in front of
+what needs it, and nothing internal is published by accident. `fail` with a finding
+keyed on the file that publishes it; `not-applicable` ("no published service")
+where nothing is published.
+
+### `rollout-rollback`
+
+Area `ops-release`. Judged by the model; a check you give no result is planned and
+skipped. Mode static. The repo says how a release is rolled out in steps and rolled
+back: a documented procedure, a deploy configuration with a health check and a
+previous-version path, a migration that can be undone. `fail` with a finding keyed
+on the file that deploys without a way back; `not-applicable` ("no deployment")
+where the repo deploys nothing.
 
 ### Live evidence: `iac-drift`, `deployed-tls`, `backup-history`, `restore-evidence`
 

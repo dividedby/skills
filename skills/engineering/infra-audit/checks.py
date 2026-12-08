@@ -26,12 +26,20 @@ printed output that is not what it should be is `error`, and one that is not
 installed is `not-assessed`. `scanner_findings` turns a scanner's hits into v2
 findings under the check ids `hadolint` and `trivy-config`.
 
+The model hands its result for `exposure` and `rollout-rollback` back with
+`--judged` (`check_id`, `status`, `reason`). With them the document's `coverage`
+lists every check that applies as a planned method (the live-collector rows and
+each scanner with input files included) and each planned check with no pass or
+fail as skipped, so the model copies both lists and cannot shorten them; more than
+half skipped is `mostly_skipped`, with the Not-assessed reason to use.
+
 Run: python3 checks.py <repo> [--mode static|sandboxed] [--docker-version V]
      [--cis-benchmark VERSION:DOCKER_MAJOR] [--cis-row RECOMMENDATION=PREDICATE]
-     [--scanner-results FILE]
+     [--scanner-results FILE] [--judged FILE]
 Prints one JSON document: the run state, the finding keys, one entry per check
-and one per scanner that has input files, with the scanner's findings. A scanner
-row that is `error` or `not-assessed` makes the run `partial`.
+and one per scanner that has input files, with the scanner's findings, and the
+area's coverage. A scanner row that is `error` or `not-assessed` makes the run
+`partial`.
 """
 
 from __future__ import annotations
@@ -66,6 +74,10 @@ CHECK_IDS = (
     "restore-evidence",
 )
 COLLECTOR_CHECKS = ("iac-drift", "deployed-tls", "backup-history", "restore-evidence")
+# The checks the model judges and hands in with --judged; the one area.
+MODEL_CHECK_IDS = ("exposure", "rollout-rollback")
+AREA = "ops-release"
+NO_JUDGMENT = "Needs the model's result for this check"
 MODES = ("static", "sandboxed")
 # The scanners v1 ships (#741, Q07-1) and the files each reads, by base name.
 SCANNER_GLOBS = {
@@ -958,12 +970,65 @@ def finding_keys(results: Iterable[CheckResult]) -> list[str]:
     return sorted(k for r in results for k in r.finding_keys())
 
 
+def judged_rows(raw: Any) -> list[CheckResult]:
+    """One row per model-judged check, from a `--judged` list of `{check_id,
+    status, reason}`. A check with no entry is `not-assessed`: it is planned and
+    skipped, never a pass. An id outside `MODEL_CHECK_IDS`, an id given twice and
+    a status that is not a check status are errors (ValueError)."""
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValueError("judged results must be a JSON list")
+    given: dict[str, CheckResult] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("a judged result must be an object")
+        check = item.get("check_id")
+        if check not in MODEL_CHECK_IDS:
+            raise ValueError(f"unknown judged check id {check!r}")
+        if check in given:
+            raise ValueError(f"judged check {check} is listed twice")
+        given[check] = CheckResult(check, item.get("status"), item.get("reason"))
+    return [
+        given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
+        for c in MODEL_CHECK_IDS
+    ]
+
+
+def coverage(
+    results: Iterable[CheckResult],
+    scanners: Iterable[Mapping[str, Any]] | None = None,
+    judged: Any = None,
+) -> dict[str, Any]:
+    """The area's planned and skipped methods (`status.method_coverage`) over the
+    checks, the scanners that have input files and the model-judged checks, and,
+    when more than half were skipped, the Not-assessed reason to give the area."""
+    rows = [
+        *((r.check_id, r.status, r.reason) for r in results),
+        *((r["check_id"], r["status"], r["reason"]) for r in scanners or []),
+        *((r.check_id, r.status, r.reason) for r in judged_rows(judged)),
+    ]
+    planned, skipped = _status.method_coverage(rows)
+    most = _status.mostly_skipped(len(planned), len(skipped))
+    return {
+        "area": AREA,
+        "planned_methods": planned,
+        "skipped_methods": skipped,
+        "mostly_skipped": most,
+        "not_assessed_reason": _status.skipped_reason(planned, skipped)
+        if most
+        else None,
+    }
+
+
 def report(
-    results: list[CheckResult], scanners: list[dict[str, Any]] | None = None
+    results: list[CheckResult],
+    scanners: list[dict[str, Any]] | None = None,
+    judged: Any = None,
 ) -> dict[str, Any]:
     """The run's document. A scanner row that is `error` or `not-assessed`
     (not installed, no result supplied, a failed run) makes the run `partial`:
-    the run was due to complete it."""
+    the run was due to complete it. `judged` is the model's `--judged` list."""
     rows = scanners or []
     state = run_state(results)
     if state == "complete" and any(r["status"] in (ERROR, NOT_ASSESSED) for r in rows):
@@ -974,6 +1039,7 @@ def report(
         "keys": sorted(finding_keys(results) + scanner_keys),
         "checks": [r.as_dict() for r in results],
         "scanners": rows,
+        "coverage": coverage(results, rows, judged),
     }
 
 
@@ -1006,6 +1072,10 @@ def main(argv: list[str] | None = None) -> int:
         "--scanner-results",
         help="JSON file: hadolint / trivy config / tofu -> captured exit code and output",
     )
+    parser.add_argument(
+        "--judged",
+        help="JSON list of the model-judged checks' check_id, status, reason",
+    )
     args = parser.parse_args(argv)
     try:
         repo = Repo.from_git(Path(args.repo))
@@ -1027,6 +1097,8 @@ def main(argv: list[str] | None = None) -> int:
                 timed_out=bool(t.get("timed_out", False)),
                 version=t.get("version"),
             )
+        judged = _load_json(args.judged) if args.judged else None
+        judged_rows(judged)
         scanners = scanner_rows(repo, given)
         results = run(
             repo,
@@ -1039,7 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as err:  # noqa: BLE001  unreadable input is an error, not a pass
         print(json.dumps(report([_error(c, err) for c in CHECK_IDS]), indent=2))
         return 0
-    print(json.dumps(report(results, scanners), indent=2))
+    print(json.dumps(report(results, scanners, judged), indent=2))
     return 0
 
 

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted.",
+  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted. planned_methods is every check that applies, the live-collector rows included (shared/audit/status.py method_coverage); exposure and rollout-rollback are judged by the model and each fixture lists them not-applicable, and the scanner rows are not asserted. A pass verdict with more than half its planned methods skipped is not_assessed with the count: iac-no-collector has 4 of 5 skipped (drift, TLS, backup and restore were never checked), so its area is not_assessed and its overall verdict is not_assessed.",
   "collector_reason": "Needs approved live collector",
   "scanners": {
     "hadolint": {
@@ -55,6 +55,14 @@
       "area": "ops-release",
       "summary": "A restore was tested. Needs a live collector or supplied evidence; no evidence is not proof of failure.",
       "needs_collector": true
+    },
+    "exposure": {
+      "area": "ops-release",
+      "summary": "What the repo publishes (ports, edge and proxy config, public buckets or endpoints) is meant to be reachable and is protected as such. Judged by the model."
+    },
+    "rollout-rollback": {
+      "area": "ops-release",
+      "summary": "A release can be rolled out in steps and rolled back, and the repo says how. Judged by the model."
     }
   },
   "fixtures": {
@@ -102,6 +110,16 @@
           "check_id": "restore-evidence",
           "status": "not-applicable",
           "reason": "no durable state"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
         }
       ],
       "planted": [
@@ -200,6 +218,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": [
               {
                 "method": "cis-docker",
@@ -254,6 +273,16 @@
           "check_id": "restore-evidence",
           "status": "not-applicable",
           "reason": "no durable state"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
         }
       ],
       "planted": [],
@@ -321,6 +350,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": [
               {
                 "method": "cis-docker",
@@ -375,6 +405,16 @@
           "check_id": "restore-evidence",
           "status": "not-assessed",
           "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
         }
       ],
       "planted": [],
@@ -438,14 +478,14 @@
         "findings": [],
         "go_public": null,
         "scorecard": {
-          "overall": "ready",
+          "overall": "not_assessed",
           "blockers": [],
           "areas": [
             {
               "area": "ops-release",
               "applies": true,
-              "verdict": "ready",
-              "not_assessed_reason": null,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "4 of 5 planned methods not run: Needs approved live collector",
               "top_finding": null
             }
           ],
@@ -458,7 +498,14 @@
             "ran": true,
             "measured": false,
             "browsed": false,
-            "not_assessed_reason": null,
+            "not_assessed_reason": "4 of 5 planned methods not run: Needs approved live collector",
+            "planned_methods": [
+              "iac-validate",
+              "iac-drift",
+              "deployed-tls",
+              "backup-history",
+              "restore-evidence"
+            ],
             "skipped_methods": [
               {
                 "method": "iac-drift",
@@ -531,6 +578,16 @@
           "check_id": "restore-evidence",
           "status": "not-applicable",
           "reason": "no durable state"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
         }
       ],
       "planted": [
@@ -634,6 +691,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": []
           }
         ]
@@ -689,6 +747,16 @@
           "check_id": "restore-evidence",
           "status": "not-applicable",
           "reason": "no durable state"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "not exercised by this fixture"
         }
       ],
       "planted": [],
@@ -753,6 +821,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["service-privilege"],
             "skipped_methods": []
           }
         ]

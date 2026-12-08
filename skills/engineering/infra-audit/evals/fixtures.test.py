@@ -424,6 +424,14 @@ class ExpectationTests(unittest.TestCase):
                 self.assertEqual(exp["planted"], [])
                 self.assertNotIn("fail", {c["status"] for c in exp["checks"]})
 
+    def test_each_findings_json_passes_the_strict_verdict_gate(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.verdict_problems(exp["findings_json"], require_planned=True),
+                    [],
+                )
+
     def test_scorecard_and_coverage_follow_the_checks_and_findings(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             doc = exp["findings_json"]
@@ -441,7 +449,9 @@ class ExpectationTests(unittest.TestCase):
                 ]
                 self.assertEqual(
                     doc["scorecard"]["overall"],
-                    min(verdicts, key=lambda v: VERDICT_RANK[v]),
+                    min(verdicts, key=lambda v: VERDICT_RANK[v])
+                    if verdicts
+                    else "not_assessed",
                 )
                 self.assertEqual(doc["scorecard"]["blockers"], [])
 
@@ -457,14 +467,27 @@ class ExpectationTests(unittest.TestCase):
             key=lambda f: (SEVERITY_RANK[f["severity"]], f["id"]),
         )
         self.assertTrue(card["applies"])
-        self.assertIsNone(card["not_assessed_reason"])
         want = {
             "blocker": "not_ready",
             "high": "ready_with_fixes",
             "med": "ready_with_fixes",
         }
         worst = findings[0]["severity"] if findings else "low"
-        self.assertEqual(card["verdict"], want.get(worst, "ready"))
+        planned = [r for r in rows if r["status"] != "not-applicable"]
+        gaps = [r for r in planned if r["status"] in ("not-assessed", "error")]
+        self.assertEqual(cover["planned_methods"], [r["check_id"] for r in planned])
+        verdict = want.get(worst, "ready")
+        if verdict != "not_ready" and len(gaps) * 2 > len(planned):
+            # Most planned methods never ran: the area is Not assessed.
+            self.assertEqual(card["verdict"], "not_assessed")
+            self.assertEqual(
+                card["not_assessed_reason"],
+                f"{len(gaps)} of {len(planned)} planned methods not run: {gaps[0]['reason']}",
+            )
+            self.assertEqual(cover["not_assessed_reason"], card["not_assessed_reason"])
+        else:
+            self.assertEqual(card["verdict"], verdict)
+            self.assertIsNone(card["not_assessed_reason"])
         self.assertEqual(card["top_finding"], findings[0]["id"] if findings else None)
         # The scanners and tofu validate read each fixture's files.
         self.assertEqual(cover["ran"], any(exp["scanner_inputs"].values()))
