@@ -44,7 +44,9 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
   High or Blocker finding is listed. Downgrading an area to `not_assessed` removes it
   from the overall verdict (the rubric rates the worst verdict among the areas that
   have one), so without this rule a Med finding in a downgraded area could leave the
-  report Ready.
+  report Ready. The rule covers every listed finding, not only those in downgraded
+  areas: the document cannot tell a downgraded area from any other `not_assessed`
+  one, and the rubric already rules out Ready when a rated area holds a Med finding.
 - **A Not-assessed area can have findings.** `repo-audit`'s `render.py` renders a
   section for a `not_assessed` area that has findings, and still refuses an intro for
   one with none. The scorecard row keeps showing the reason.
