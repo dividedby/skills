@@ -220,19 +220,31 @@ class CrossFileGateTests(unittest.TestCase):
         self.assertIn("ci.yml", got.detail or "")
         self.assertIn("fmt", got.detail or "")
 
-    def test_a_job_named_format_in_its_own_file_is_the_two_check_shape(self):
+    def test_a_job_named_format_in_its_own_file_without_the_ruleset_is_not_assessed(
+        self,
+    ):
         got = result_for(self.gate_and_other_file(FORMAT_WORKFLOW), "ci-gate-wiring")
-        self.assertEqual(got.status, checks.PASS)
+        self.assertEqual(got.status, checks.NOT_ASSESSED)
+        self.assertEqual(got.reason, "Needs X: the ruleset")
         self.assertEqual(got.finding_keys(), [])
+        self.assertFalse(got.model_reads)
+        status.validate_check_status(got.status)
 
-    def test_the_two_check_pass_records_that_the_ruleset_was_assumed(self):
+    def test_the_not_assessed_detail_names_the_assumed_shape(self):
         got = result_for(self.gate_and_other_file(FORMAT_WORKFLOW), "ci-gate-wiring")
-        self.assertIn("assumed", got.detail or "")
+        self.assertIn("ci-ok", got.detail or "")
         self.assertIn("format.yml:format", got.detail or "")
+        self.assertIn("--gate-job", got.detail or "")
 
-    def test_a_job_whose_name_is_format_is_the_required_check(self):
+    def test_a_job_whose_name_is_format_is_the_policys_check(self):
         other = FORMAT_WORKFLOW.replace("  format:\n", "  fmt:\n    name: format\n")
         got = result_for(self.gate_and_other_file(other), "ci-gate-wiring")
+        self.assertEqual(got.status, checks.NOT_ASSESSED)
+        got = result_for(
+            self.gate_and_other_file(other),
+            "ci-gate-wiring",
+            gate_jobs=["ci-ok", "format"],
+        )
         self.assertEqual(got.status, checks.PASS)
 
     def test_the_ruleset_requiring_both_checks_passes(self):
@@ -242,7 +254,7 @@ class CrossFileGateTests(unittest.TestCase):
             gate_jobs=["ci-ok", "format"],
         )
         self.assertEqual(got.status, checks.PASS)
-        self.assertNotIn("assumed", got.detail or "")
+        self.assertIsNone(got.detail)
 
     def test_a_ruleset_requiring_only_ci_ok_makes_a_separate_format_job_a_finding(
         self,
@@ -257,6 +269,33 @@ class CrossFileGateTests(unittest.TestCase):
             got.finding_keys(), ["hygiene:ci-gate-wiring:.github/workflows/format.yml"]
         )
         self.assertIn("not among the required checks", got.detail or "")
+
+    def test_required_jobs_that_are_not_aggregates_are_no_gap(self):
+        files = workflow(job("build", "pnpm test"), job("test", "pnpm test"))
+        got = result_for(files, "ci-gate-wiring", gate_jobs=["build", "test"])
+        self.assertEqual(got.status, checks.NOT_APPLICABLE)
+        self.assertEqual(got.finding_keys(), [])
+
+    def test_an_aggregate_gate_beside_plain_required_jobs_is_still_checked(self):
+        files = workflow(
+            job("build", "pnpm test"),
+            job("lint", "pnpm lint"),
+            job("docs", "pnpm docs"),
+            GATE.format(needs="[build]"),
+        )
+        got = result_for(files, "ci-gate-wiring", gate_jobs=["ci-ok", "lint"])
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertIn("docs", got.detail or "")
+        self.assertNotIn("lint", got.detail or "")
+
+    def test_a_plain_required_job_in_another_file_with_a_format_check_is_no_gap(self):
+        files = self.gate_and_other_file(
+            FORMAT_WORKFLOW.replace("  format:\n", "  lint:\n")
+        )
+        self.assertEqual(
+            result_for(files, "ci-gate-wiring", gate_jobs=["ci-ok", "lint"]).status,
+            checks.PASS,
+        )
 
     def test_a_format_job_beside_the_gate_is_a_gap_unless_the_ruleset_requires_it(self):
         files = workflow(
@@ -1075,7 +1114,7 @@ class InstalledSkillTests(FixtureCase):
                 "ci-gate-wiring"
             ]
 
-        self.assertEqual(gate_wiring()["status"], "pass")
+        self.assertEqual(gate_wiring()["status"], "not-assessed")
         self.assertEqual(
             gate_wiring("--gate-job", "ci-ok", "--gate-job", "format")["status"], "pass"
         )

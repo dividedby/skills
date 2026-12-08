@@ -49,7 +49,8 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    ```
 
    It prints one JSON document: `run_state`, the finding `keys`, and per check
-   the status, reason, evidence `detail`, `model_reads` and `partial`.
+   the status, reason, evidence `detail`, `model_reads`, `partial` and, for a
+   failed check that fixes one, `severity` (use it as given).
    `--exempt` adds exemptions you read beyond the ones the script finds.
    Workflow YAML is read only through `yaml_subset.py`, resolved from
    `${CLAUDE_SKILL_DIR}/shared`; if that folder is missing the three workflow
@@ -144,21 +145,33 @@ reusable workflow is in its `needs`, directly or through another job, except job
 that run after it. A job outside it can fail without failing the required check.
 `needs` reaches only jobs in the same workflow file, so a `format:check` step in
 any other workflow file than the one holding the aggregate job is a `fail`,
-except in a job named `format`: the branch policy's second required check, which
-the default-branch ruleset requires beside `ci-ok`. A `format` job in the same
-file as the aggregate job and outside its `needs` stays a `fail`, since adding it
-to `needs` is possible. No aggregate job is `not-applicable`.
+except in a job the default-branch ruleset requires on its own: the branch
+policy's second check, a job named `format`, beside `ci-ok`. A `format` job in the
+same file as the aggregate job and outside its `needs` stays a `fail` unless the
+ruleset lists it, since adding it to `needs` is possible. No aggregate job is
+`not-applicable`.
 
 The script has no network, so the ruleset reaches it only through `--gate-job`,
-repeated once per required check. Read the ruleset's required checks when you
-can (`gh api repos/<owner>/<repo>/rules/branches/<default branch>`, for a repo
-with a remote) and pass each, for example `--gate-job ci-ok --gate-job format`.
-Then `format` is required only if listed: a separate `format` job under a ruleset
-that lists `ci-ok` alone is a `fail`, and one the ruleset lists beside `ci-ok` is
-not a gap wherever it sits. When you cannot read it, pass nothing: the script
-assumes the policy's pair (`ci-ok` and `format`) and says so in `detail`
-("assumed: ..."), so a pass that rests on the assumption is visible in the
-report. Name another aggregate job the same way.
+repeated once per check the default-branch ruleset requires. Read the required
+checks when you can (`gh api repos/<owner>/<repo>/rules/branches/<default
+branch>`, for a repo with a remote) and pass each, for example
+`--gate-job ci-ok --gate-job format`. A required check that is a job with `needs`
+(and `ci-ok`) is an aggregate gate and is checked as above. Every other required
+check is a job the ruleset requires on its own, so it is no gap outside the gate,
+in the gate's file or another; a `format:check` job that is not among the
+required checks is a `fail`. Pass the names the ruleset lists, not a guess.
+
+When you cannot read the ruleset, pass nothing. The script then takes `ci-ok` as
+the gate, and a separate `format` job in another file (the policy's two-check
+shape) is `not-assessed` with the reason "Needs X: the ruleset": whether the
+ruleset requires `format` is the input it lacks, so it is never a `pass` on an
+assumption. List `ci-gate-wiring` under the area's `skipped_methods` with that
+reason. A `fail` it can already see is still reported.
+
+Record the ruleset you read as the check's source, the way `fleet-standards`
+records its checklist: on each `ci-gate-wiring` finding, `rule_source.source` is
+the ruleset endpoint read and `rule_source.revision` its commit or `updated_at`;
+without a revision, say so in the finding's `limitations`.
 
 ### `workflow-parse`
 

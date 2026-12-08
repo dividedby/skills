@@ -30,7 +30,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -488,9 +488,10 @@ def _has_format_check(job: Mapping[str, Any]) -> bool:
     return any(_FORMAT_CHECK.search(run) for run in _steps_run(job))
 
 
-def _is_format_job(jid: str, job: Mapping[str, Any]) -> bool:
-    """The job reports the check name the branch policy requires."""
-    return FORMAT_JOB in (jid, job.get("name"))
+def _is_named(jid: str, job: Mapping[str, Any], names: Collection[str]) -> bool:
+    """The job reports one of these check names (its id, or its `name:`)."""
+    name = job.get("name")
+    return jid in names or (isinstance(name, str) and name in names)
 
 
 def ci_gate_wiring(
@@ -499,32 +500,37 @@ def ci_gate_wiring(
     """The aggregate gate must wait on every job that gates a merge. `needs`
     reaches only jobs in the same file, so a format check in another workflow
     file is outside the gate unless a covered job calls that file, or unless it
-    is the policy's second required check: a job named `format`.
+    is a check the ruleset requires on its own.
 
-    `gate_jobs` is the ruleset's required checks when the run could read them.
-    Without it the policy's own pair is assumed (`ci-ok` and `format`), and a
-    pass that rests on that says so in `detail`. Names other than `format` are
-    aggregate jobs."""
+    `gate_jobs` is the ruleset's required checks, when the run could read them.
+    A required check is an aggregate gate when it is a job with `needs` (or
+    `ci-ok`); every other required check is a job the ruleset requires itself,
+    so it is not a gap outside the gate. Without `gate_jobs` the ruleset is
+    unread: `ci-ok` is the gate, and a separate `format` job, the branch
+    policy's second check, is `not-assessed` ("Needs X: the ruleset"), never a
+    pass on an assumption."""
     check = "ci-gate-wiring"
     if not workflows:
         return CheckResult(check, NOT_APPLICABLE, "no workflow files")
     explicit = gate_jobs is not None
     required = list(gate_jobs) if gate_jobs is not None else list(DEFAULT_GATE_JOBS)
-    gates = [g for g in required if g != FORMAT_JOB]
-    # Same file as the gate, a `format` job is a gap by default: adding it to
-    # `needs` is possible. A ruleset that lists it as its own check says it is not.
-    format_required_alone = explicit and FORMAT_JOB in required
-    format_required = format_required_alone or not explicit
+    # Checks that stand on their own in a file other than the gate's. Unread
+    # ruleset: only the policy's `format`.
+    own_checks = set(required) if explicit else {FORMAT_JOB}
+
+    def is_gate(jid: str, job: Mapping[str, Any]) -> bool:
+        return jid in required and (jid in DEFAULT_GATE_JOBS or bool(_needs(job)))
+
     local = {w.path for w in workflows}
     parsed = [w for w in workflows if w.parsed]
     failed: list[tuple[str, str]] = []  # (evidence path, detail)
     gate_files: set[str] = set()
+    gates: set[str] = set()
     called: set[str] = set()  # files a covered job calls: inside the gate
     for wf in parsed:
         jobs = _jobs(wf)
-        for gate in gates:
-            if gate not in jobs:
-                continue
+        for gate in (g for g, job in jobs.items() if is_gate(g, job)):
+            gates.add(gate)
             gate_files.add(wf.path)
             covered = _covered(jobs, gate)
             for jid in covered:
@@ -537,7 +543,11 @@ def ci_gate_wiring(
                 if jid != gate
                 and jid not in covered
                 and gate not in _covered(jobs, jid)  # runs after the gate (deploy)
-                and not (format_required_alone and _is_format_job(jid, job))
+                # Same file: a required check of its own is no gap. Unread
+                # ruleset, nothing is assumed: adding the job to `needs` works.
+                and not (
+                    explicit and not is_gate(jid, job) and _is_named(jid, job, required)
+                )
                 and (_steps_run(job) or isinstance(job.get("uses"), str))
             )
             if missing:
@@ -547,7 +557,7 @@ def ci_gate_wiring(
                         f"{wf.path}: jobs outside the gate's needs: {', '.join(missing)}",
                     )
                 )
-    separate: list[str] = []  # separate `format` jobs accepted as the required check
+    separate: list[str] = []  # separate `format` jobs the ruleset was not read for
     if gate_files:
         for wf in parsed:
             if wf.path in gate_files or wf.path in called:
@@ -555,27 +565,23 @@ def ci_gate_wiring(
             checking = {
                 jid: job for jid, job in _jobs(wf).items() if _has_format_check(job)
             }
-            outside = sorted(
-                jid
-                for jid, job in checking.items()
-                if not (format_required and _is_format_job(jid, job))
-            )
-            separate += [
-                f"{wf.path}:{jid}"
-                for jid, job in checking.items()
-                if format_required and _is_format_job(jid, job)
+            own = [
+                jid for jid, job in checking.items() if _is_named(jid, job, own_checks)
             ]
+            outside = sorted(set(checking) - set(own))
+            if not explicit:
+                separate += [f"{wf.path}:{jid}" for jid in own]
             if outside:
                 where = ", ".join(sorted(gate_files))
-                if explicit and FORMAT_JOB not in required:
+                if explicit:
                     why = (
-                        f"`format` is not among the required checks "
+                        f"the job is not among the required checks "
                         f"({', '.join(required)}) and `needs` cannot reach across files"
                     )
                 else:
                     why = (
                         "`needs` cannot reach across files and the job is not "
-                        f"named `{FORMAT_JOB}`, the required check"
+                        f"named `{FORMAT_JOB}`, the policy's second required check"
                     )
                 detail = (
                     f"{wf.path}: format check in job {', '.join(outside)} is in a "
@@ -595,14 +601,16 @@ def ci_gate_wiring(
         return CheckResult(check, NOT_ASSESSED, unparsed, model_reads=True)
     if not gate_files:
         return CheckResult(check, NOT_APPLICABLE, "no aggregate gate job")
-    if separate and not explicit:
+    if separate:
         return CheckResult(
             check,
-            PASS,
+            NOT_ASSESSED,
+            "Needs X: the ruleset",
             detail=(
-                f"assumed: `{FORMAT_JOB}` is a required check beside "
-                f"{', '.join(gates)} (branch policy, no --gate-job list given); "
-                f"the ruleset was not read. Separate format job: {', '.join(separate)}"
+                f"the shape is the policy's two checks, {', '.join(sorted(gates))} "
+                f"and `{FORMAT_JOB}` in its own job ({', '.join(separate)}), but "
+                "whether the ruleset requires `format` was not read; pass the "
+                "ruleset's required checks with --gate-job"
             ),
         )
     return CheckResult(check, PASS)
