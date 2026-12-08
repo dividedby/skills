@@ -1526,11 +1526,7 @@ class PlannedMethodsTests(FixtureCase):
     def test_a_fixture_run_with_the_collector_rows_open_is_mostly_skipped(self):
         results = self.run_checks("iac-no-collector", mode="sandboxed", tofu=VALID_TOFU)
         judged = [
-            {
-                "check_id": c,
-                "status": "not-applicable",
-                "reason": checks.NA_REASONS[c][0],
-            }
+            {"check_id": c, "status": "pass", "reason": None}
             for c in checks.MODEL_CHECK_IDS
         ]
         cover = checks.coverage(results, None, judged)

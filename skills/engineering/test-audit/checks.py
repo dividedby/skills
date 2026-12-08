@@ -411,8 +411,9 @@ def rollup(
     """Run state, the `tests` scorecard entry and its coverage entry.
 
     A `BASIS` check with no row is a `not-assessed` row ("Needs evidence: no row
-    reported"): planned and skipped, a gap in the verdict and the run state, exactly
-    as if it had been reported so. Leaving a row out never scores better.
+    reported"): planned and skipped, and a gap in the verdict (never `ready`),
+    exactly as if it had been reported so; like any `not-assessed` row it leaves the
+    run `complete`. Leaving a row out never scores better.
     """
     given = {r.check_id for r in rows}
     counted = [

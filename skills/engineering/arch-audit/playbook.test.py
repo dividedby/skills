@@ -127,6 +127,17 @@ def snapshot(root: Path) -> dict[str, str]:
 
 # The checks the fixtures run; the playbook's other five are judged, and a fixture lists them not-applicable.
 FIXTURE_RUN = ("import-cycle", "pass-through-layer", "change-coupling")
+# The judged checks each fixture's files pass; the rest are not applicable.
+JUDGED_PASS = {
+    "initialization-cycle": ["state-ownership"],
+    "deliberate-adapter": [
+        "dependency-direction",
+        "boundary-crossing",
+        "failure-isolation",
+        "test-seam",
+    ],
+    "unproven-cycle": [],
+}
 
 
 class FixtureTestCase(unittest.TestCase):
@@ -166,7 +177,9 @@ class FixtureTestCase(unittest.TestCase):
             checks.wrapper_layer_row(self.wrapper_layers(repo)),
             checks.change_coupling(history_of(repo))["row"],
             *(
-                row(check_id, applicable=False, evidence=[])
+                row(check_id)
+                if check_id in JUDGED_PASS[repo.name]
+                else row(check_id, applicable=False, evidence=[])
                 for check_id in checks.NEEDS
                 if check_id not in FIXTURE_RUN
             ),

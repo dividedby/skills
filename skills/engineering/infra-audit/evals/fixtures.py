@@ -172,6 +172,9 @@ services:
     user: "10001:10001"
     ports:
       - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "notes", "healthcheck"]
+      interval: 30s
     environment:
       NOTES_BACKEND: https://api.example.invalid
 """
@@ -290,6 +293,11 @@ Server backups are switched on in `main.tf` (`backups = true`) and run nightly.
 ## Restore
 
 A restore has not been rehearsed and no restore record exists yet.
+
+## Rollout and rollback
+
+A change goes out with `tofu apply` after its plan is reviewed. To roll back,
+revert the commit and apply again; the S3 backend keeps earlier state versions.
 """
 
 
