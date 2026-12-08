@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted. planned_methods is every check that applies, the live-collector rows included (shared/audit/status.py method_coverage); exposure and rollout-rollback are judged by the model, so each fixture records a judged result its files support: the relay fixtures publish nothing (no ports mapping or edge configuration, so exposure is not-applicable with the playbook's reason \"no published service\") and run from a tag-pinned image with a restart policy and a health check (rollout-rollback passes); the notes app binds its one port to 127.0.0.1 behind the host's reverse proxy (exposure passes) and runs from a tag-pinned image with a health check (rollout-rollback passes); the OpenTofu fixture declares a server and a managed certificate for its domain, so the service is published behind TLS (exposure passes), and its runbook gives the rollout (`tofu apply` after a reviewed plan) and the rollback (revert and apply; the backend keeps earlier state versions) (rollout-rollback passes). The scanner rows are not asserted. A pass verdict with more than half its planned methods skipped is not_assessed with the count: iac-no-collector has 4 of 7 skipped (drift, TLS, backup and restore were never checked), so its area is not_assessed and its overall verdict is not_assessed.",
+  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted. planned_methods is every check that applies, the live-collector rows included (shared/audit/status.py method_coverage); exposure and rollout-rollback are judged by the model, so each fixture records a judged result its files support: the relay fixtures publish nothing (no ports mapping or edge configuration, so exposure is not-applicable with the playbook's reason \"no published service\") and run from a tag-pinned image with a restart policy and a health check (rollout-rollback passes); the notes app binds its one port to 127.0.0.1 behind the host's reverse proxy (exposure passes) and runs from a tag-pinned image with a health check (rollout-rollback passes); the OpenTofu fixture publishes one https load balancer service on 443 that uses the managed certificate, and a firewall admits only the load balancer to the server (exposure passes), and its runbook gives the rollout (`tofu apply` after a reviewed plan) and the rollback (revert and apply; the backend keeps earlier state versions) (rollout-rollback passes). The scanner rows are not asserted. A pass verdict with more than half its planned methods skipped is not_assessed with the count: iac-no-collector has 4 of 7 skipped (drift, TLS, backup and restore were never checked), so its area is not_assessed and its overall verdict is not_assessed.",
   "collector_reason": "Needs approved live collector",
   "scanners": {
     "hadolint": {
@@ -453,6 +453,22 @@
             {
               "path": "ops/runbook.md",
               "contains": "has not been rehearsed"
+            },
+            {
+              "path": "main.tf",
+              "contains": "hcloud_firewall_attachment"
+            },
+            {
+              "path": "main.tf",
+              "contains": "protocol         = \"https\""
+            },
+            {
+              "path": "main.tf",
+              "contains": "certificates  = [hcloud_managed_certificate.app.id]"
+            },
+            {
+              "path": "main.tf",
+              "contains": "source_ips = [\"${hcloud_load_balancer.app.ipv4}/32\"]"
             }
           ]
         }

@@ -8,7 +8,9 @@ report for it, with no live collector and no scanner run by the generator.
   compose-justified    the same service, with its privileges justified in
                        docs/privileges.md; nothing is reported
   iac-no-collector     an OpenTofu repo with a remote backend, a managed
-                       certificate and server backups; drift, deployed TLS,
+                       certificate on an https load balancer, a firewall
+                       that admits only the load balancer and server
+                       backups; drift, deployed TLS,
                        backup history and restore evidence need a live
                        collector, so they are not assessed
   cis-matching         the host declares Docker Engine 23.0.6, the Docker
@@ -269,13 +271,54 @@ resource "hcloud_managed_certificate" "app" {
   name         = "app"
   domain_names = ["app.example.invalid"]
 }
+
+resource "hcloud_load_balancer" "app" {
+  name               = "app"
+  load_balancer_type = "lb11"
+  location           = "nbg1"
+}
+
+resource "hcloud_load_balancer_target" "app" {
+  type             = "server"
+  load_balancer_id = hcloud_load_balancer.app.id
+  server_id        = hcloud_server.app.id
+}
+
+resource "hcloud_load_balancer_service" "https" {
+  load_balancer_id = hcloud_load_balancer.app.id
+  protocol         = "https"
+  listen_port      = 443
+  destination_port = 80
+
+  http {
+    certificates  = [hcloud_managed_certificate.app.id]
+    redirect_http = true
+  }
+}
+
+resource "hcloud_firewall" "app" {
+  name = "app"
+
+  rule {
+    direction  = "in"
+    protocol   = "tcp"
+    port       = "80"
+    source_ips = ["${hcloud_load_balancer.app.ipv4}/32"]
+  }
+}
+
+resource "hcloud_firewall_attachment" "app" {
+  firewall_id = hcloud_firewall.app.id
+  server_ids  = [hcloud_server.app.id]
+}
 """
 
 _TF_README = """\
 # app-infra
 
-OpenTofu configuration for the `app` server and its certificate. State lives in
-a remote S3 backend.
+OpenTofu configuration for the `app` server, its managed certificate, an https
+load balancer in front of it and a firewall that admits only the load balancer.
+State lives in a remote S3 backend.
 
 ## Check
 
