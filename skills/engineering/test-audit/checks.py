@@ -410,9 +410,9 @@ def rollup(
 ) -> dict[str, Any]:
     """Run state, the `tests` scorecard entry and its coverage entry.
 
-    A `BASIS` check with no row is planned and skipped ("Needs evidence: no row
-    reported"), so the lists the gate reads come from the code's catalogue. The run
-    state and the verdict's own gap rule read the rows given.
+    A `BASIS` check with no row is a `not-assessed` row ("Needs evidence: no row
+    reported"): planned and skipped, a gap in the verdict and the run state, exactly
+    as if it had been reported so. Leaving a row out never scores better.
     """
     given = {r.check_id for r in rows}
     counted = [
@@ -426,14 +426,14 @@ def rollup(
     planned, skipped = _status.method_coverage(
         (r.check_id, r.status, r.reason) for r in counted
     )
-    card = area_verdict(rows, findings, planned, skipped)
+    card = area_verdict(counted, findings, planned, skipped)
     return {
-        "run_state": run_state(rows),
+        "run_state": run_state(counted),
         "area": card,
         "coverage": {
             "area": "tests",
             "read": True,
-            "ran": coverage_ran(rows),
+            "ran": coverage_ran(counted),
             "measured": False,
             "browsed": False,
             "not_assessed_reason": card["not_assessed_reason"],

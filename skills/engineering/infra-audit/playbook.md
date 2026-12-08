@@ -149,7 +149,7 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    definition. The status stays `not-assessed` unless you settle it.
    Write your result for `exposure` and `rollout-rollback` as a JSON list of
    `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`; any other
-   id is refused) and run step 4 again with `--judged <file>`. `coverage` then
+   id is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only "no published service" for `exposure` and "no deployment" for `rollout-rollback`, anything else is refused) and run step 4 again with `--judged <file>`. `coverage` then
    lists, as `planned_methods`, every check that applies (the live-collector rows
    and each scanner with input files included, none that is `not-applicable`) and,
    as `skipped_methods`, each of those with no pass or fail; a model check with no

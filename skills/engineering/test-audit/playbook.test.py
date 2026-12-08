@@ -1414,6 +1414,20 @@ class PlannedMethodsTests(unittest.TestCase):
         )
         self.assertEqual(out["area"]["verdict"], "not_assessed")
 
+    def test_leaving_a_check_out_never_scores_better_than_reporting_it(self):
+        found: list[Any] = [finding(severity="low")]
+        for check_id in checks.BASIS:
+            others = [
+                checks.CheckResult(c, "pass") for c in checks.BASIS if c != check_id
+            ]
+            gap = checks.CheckResult(check_id, "not-assessed", checks.NO_ROW_REASON)
+            reported = checks.rollup([*others, gap], found)
+            left_out = checks.rollup(others, found)
+            with self.subTest(check_id):
+                self.assertEqual(left_out["area"], reported["area"])
+                self.assertEqual(left_out["run_state"], reported["run_state"])
+                self.assertEqual(left_out["coverage"], reported["coverage"])
+
     def test_a_not_applicable_row_is_in_neither_list(self):
         rows = [
             checks.CheckResult("assertion-free-test", "pass"),

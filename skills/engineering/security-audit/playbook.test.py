@@ -1412,7 +1412,10 @@ class PlannedMethodsTests(unittest.TestCase):
     )
 
     def judged(self, status: str, check: str = "object-authorization"):
-        return [{"check_id": check, "status": status, "reason": "no tool"}]
+        reason = (
+            checks.NA_REASONS[check][0] if status == "not-applicable" else "no tool"
+        )
+        return [{"check_id": check, "status": status, "reason": reason}]
 
     def test_the_model_check_with_no_entry_is_planned_and_skipped(self):
         cover = checks.coverage(self.results())
@@ -1466,6 +1469,60 @@ class PlannedMethodsTests(unittest.TestCase):
         )
         self.assertEqual(rows[-1].status, "pass")
         self.assertEqual(checks.judged_rows(None, [*rest, lead])[-1].status, "fail")
+
+    def test_a_judged_gap_or_not_applicable_result_needs_a_reason_the_code_allows(self):
+        for check in checks.MODEL_CHECK_IDS:
+            allowed = checks.NA_REASONS.get(check, ())
+            for status in ("not-assessed", "error", "blocked"):
+                for reason in (None, "", "  "):
+                    with (
+                        self.subTest(check=check, status=status, reason=reason),
+                        self.assertRaises(ValueError),
+                    ):
+                        checks.judged_rows(
+                            [
+                                {
+                                    "check_id": check,
+                                    "status": status,
+                                    "reason": reason,
+                                }
+                            ],
+                            [],
+                        )
+            for reason in (None, "", "not exercised", "no x"):
+                with (
+                    self.subTest(check=check, status="not-applicable", reason=reason),
+                    self.assertRaises(ValueError),
+                ):
+                    checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ],
+                        [],
+                    )
+            for reason in allowed:
+                with self.subTest(check=check, allowed=reason):
+                    rows = checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ],
+                        [],
+                    )
+                    self.assertIn(
+                        ("not-applicable", reason), [(r.status, r.reason) for r in rows]
+                    )
+            with self.subTest(check=check, status="pass"):
+                checks.judged_rows(
+                    [{"check_id": check, "status": "pass", "reason": None}], []
+                )
 
     def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
         results = self.results()

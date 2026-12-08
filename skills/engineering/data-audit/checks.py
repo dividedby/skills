@@ -71,6 +71,16 @@ AREA_OF = {
 }
 AREAS = ("data-integrity", "external-facts")
 NO_JUDGMENT = "Needs the model's result for this check"
+# The only reasons a judged check may be `not-applicable` for (the playbook's),
+NA_REASONS: dict[str, tuple[str, ...]] = {
+    "schema-drift": ("no schema-bound input",),
+    "idempotent-ingest": ("no retried writes",),
+    "pagination-complete": ("no paged source",),
+    "time-zone-boundary": ("no day bucketing of timestamps",),
+    "rounding-boundary": ("no rounded money amounts",),
+    "source-unavailable-handling": ("no upstream fetch",),
+    "sync-deletion-safety": ("no sync from a remote list",),
+}
 VERDICTS = ("not_ready", "ready_with_fixes", "ready", "not_assessed")
 UNAVAILABLE = "official source unavailable"
 # The verdict a finding's severity sets for its area, by the worst finding.
@@ -602,6 +612,24 @@ def run_state(results: Iterable[CheckResult]) -> str:
     return "complete"
 
 
+def _judged_result(check: str, item: Mapping[str, Any]) -> CheckResult:
+    """One judged entry as a row. A gap status needs a reason, and
+    `not-applicable` needs one of the reasons in `NA_REASONS` for that check (the
+    only ones the playbook allows), so a judged check cannot be dropped from the
+    planned list without a reason the code knows."""
+    result = CheckResult(check, str(item.get("status")), item.get("reason"))
+    reason = result.reason.strip() if isinstance(result.reason, str) else ""
+    if result.status == _status.NOT_APPLICABLE:
+        allowed = NA_REASONS.get(check, ())
+        if reason not in allowed:
+            raise ValueError(
+                f"{check}: not-applicable needs one of {list(allowed)}, got {reason!r}"
+            )
+    elif result.status in _status.GAP_STATUSES and not reason:
+        raise ValueError(f"{check}: a {result.status} result needs its reason")
+    return result
+
+
 def judged_rows(raw: Any) -> list[CheckResult]:
     """One row per model-judged check, from a `--judged` list of `{check_id,
     status, reason}`. A check with no entry is `not-assessed`: it is planned and
@@ -620,7 +648,7 @@ def judged_rows(raw: Any) -> list[CheckResult]:
             raise ValueError(f"unknown judged check id {check!r}")
         if check in given:
             raise ValueError(f"judged check {check} is listed twice")
-        given[check] = CheckResult(check, str(item.get("status")), item.get("reason"))
+        given[check] = _judged_result(check, item)
     return [
         given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
         for c in MODEL_CHECK_IDS

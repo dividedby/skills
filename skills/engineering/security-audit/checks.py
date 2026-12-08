@@ -71,6 +71,13 @@ MODEL_CHECK_IDS = ("object-authorization",)
 AREA = "security"
 AREA_OF = {check: AREA for check in (*MODEL_CHECK_IDS, *CHECK_IDS)}
 NO_JUDGMENT = "Needs the model's result for this check"
+# The only reasons a judged check may be `not-applicable` for (the playbook's),
+NA_REASONS: dict[str, tuple[str, ...]] = {
+    "object-authorization": (
+        "single-user local tool; no remote exposure",
+        "no request handlers",
+    ),
+}
 # ASVS requirement each catalog check cites (S1 in shared/audit/sources.md).
 CHECK_ASVS = {
     "object-authorization": "v5.0.0-8.2.2",
@@ -1348,6 +1355,24 @@ def finding_keys(results: Iterable[CheckResult]) -> list[str]:
     return sorted(k for r in results for k in r.finding_keys())
 
 
+def _judged_result(check: str, item: Mapping[str, Any]) -> CheckResult:
+    """One judged entry as a row. A gap status needs a reason, and
+    `not-applicable` needs one of the reasons in `NA_REASONS` for that check (the
+    only ones the playbook allows), so a judged check cannot be dropped from the
+    planned list without a reason the code knows."""
+    result = CheckResult(check, str(item.get("status")), item.get("reason"))
+    reason = result.reason.strip() if isinstance(result.reason, str) else ""
+    if result.status == _status.NOT_APPLICABLE:
+        allowed = NA_REASONS.get(check, ())
+        if reason not in allowed:
+            raise ValueError(
+                f"{check}: not-applicable needs one of {list(allowed)}, got {reason!r}"
+            )
+    elif result.status in _status.GAP_STATUSES and not reason:
+        raise ValueError(f"{check}: a {result.status} result needs its reason")
+    return result
+
+
 def judged_rows(raw: Any, results: Iterable[CheckResult]) -> list[CheckResult]:
     """The model-judged rows: one per `MODEL_CHECK_IDS` check, and a result in
     `results` that is `model_reads` and has a judged entry is replaced by it.
@@ -1373,7 +1398,7 @@ def judged_rows(raw: Any, results: Iterable[CheckResult]) -> list[CheckResult]:
             raise ValueError(f"{check!r} is not a model-judged check")
         if check in given:
             raise ValueError(f"judged check {check} is listed twice")
-        given[check] = CheckResult(check, str(item.get("status")), item.get("reason"))
+        given[check] = _judged_result(check, item)
     rows = [
         given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
         for c in MODEL_CHECK_IDS

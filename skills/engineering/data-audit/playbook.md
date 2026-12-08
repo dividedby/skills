@@ -106,7 +106,7 @@ something to work around.
 
    `--judged` is your result for each of the seven data-integrity checks, a JSON
    list of `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`;
-   an id outside the seven is refused). Run the script once more with it before
+   an id outside the seven is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only the reason in the table above for that check, anything else is refused). Run the script once more with it before
    writing: each area's `coverage` entry then lists, as `planned_methods`, every
    check of the area that applies, and as `skipped_methods` each of those with no
    pass or fail. A check you gave no entry is planned and skipped ("Needs the

@@ -1062,21 +1062,22 @@ class EvaluateTests(unittest.TestCase):
         )
         ok = row("import-cycle")
         self.assertEqual(
-            checks.evaluate({"checks": [ok, skipped]})["run_state"], "complete"
+            checks.evaluate({"checks": full(ok, skipped)})["run_state"], "complete"
         )
         other = row("change-coupling", evidence=[], missing="log unreadable")
         self.assertEqual(
-            checks.evaluate({"checks": [ok, other]})["run_state"], "partial"
+            checks.evaluate({"checks": full(ok, other)})["run_state"], "partial"
         )
         failed = row("change-coupling", error="git failed")
         self.assertEqual(
-            checks.evaluate({"checks": [ok, failed]})["run_state"], "partial"
+            checks.evaluate({"checks": full(ok, failed)})["run_state"], "partial"
         )
         unreadable = row(
             "import-cycle", evidence=[], missing="Needs X: an import parser"
         )
         self.assertEqual(
-            checks.evaluate({"checks": [unreadable, skipped]})["run_state"], "partial"
+            checks.evaluate({"checks": full(unreadable, skipped)})["run_state"],
+            "partial",
         )
 
     def test_the_skip_flag_is_only_for_a_change_coupling_row_that_is_not_assessed(self):
@@ -2071,7 +2072,28 @@ class PlannedMethodsTests(unittest.TestCase):
             [m["method"] for m in coverage["skipped_methods"]], list(checks.NEEDS)[1:]
         )
         self.assertEqual(result["area"]["verdict"], "not_assessed")
-        self.assertEqual(result["run_state"], "complete")
+        self.assertEqual(result["run_state"], "partial")
+
+    def test_leaving_a_check_out_never_scores_better_than_reporting_it(self):
+        found = [finding("import-cycle", "low")]
+        for check_id in checks.NEEDS:
+            others = [row(c) for c in checks.NEEDS if c != check_id]
+            reported = checks.evaluate(
+                {
+                    "checks": [
+                        *others,
+                        row(check_id, evidence=[], missing=checks.NO_ROW_REASON),
+                    ],
+                    "findings": found,
+                }
+            )
+            left_out = checks.evaluate({"checks": others, "findings": found})
+            with self.subTest(check_id):
+                self.assertEqual(left_out["area"], reported["area"])
+                self.assertEqual(left_out["run_state"], reported["run_state"])
+                self.assertEqual(left_out["coverage"], reported["coverage"])
+                self.assertEqual(left_out["run_state"], "partial")
+                self.assertEqual(left_out["area"]["verdict"], "ready_with_fixes")
 
     def test_a_not_applicable_row_is_in_neither_list(self):
         result = checks.evaluate({"checks": full(row("import-cycle"))})

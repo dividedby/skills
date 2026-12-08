@@ -692,10 +692,9 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     findings and gaps, and appears when it has a row or a finding.
 
     An area that appears also plans its floor checks (`floor_checks`): one with no
-    row is added as `not-assessed` ("Needs evidence: no row reported"). `coverage`
-    gives each area's `planned_methods` (every check that applies) and
-    `skipped_methods` (each planned check with no pass or fail); the run state and
-    the area's gap rule read the rows given only.
+    row is added as `not-assessed` ("Needs evidence: no row reported"), a gap like
+    any other. `coverage` gives each area's `planned_methods` (every check that
+    applies) and `skipped_methods` (each planned check with no pass or fail).
     """
     plan = device_plan(doc.get("device_answer"), bool(doc.get("attended")))
     rows = []
@@ -737,6 +736,27 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
             }
         )
     findings = doc.get("findings", [])
+    # An area that appears plans its floor checks. One with no row is a
+    # `not-assessed` row, the same as one reported that way: planned and skipped,
+    # a gap in the verdict and a `partial` run. Leaving a row out never scores
+    # better than reporting it.
+    for area in AREAS:
+        if not any(r["area"] == area for r in rows) and not any(
+            area_of(f["check_id"]) == area for f in findings
+        ):
+            continue
+        given = {r["check_id"] for r in rows if r["area"] == area}
+        rows.extend(
+            {
+                "check_id": c,
+                "area": area,
+                "status": NOT_ASSESSED,
+                "reason": NO_ROW_REASON,
+                "evidence": [],
+            }
+            for c in floor_checks(area)
+            if c not in given
+        )
     areas: dict[str, dict[str, Any]] = {}
     coverage: dict[str, dict[str, Any]] = {}
     state = run_state(r["status"] for r in rows)
@@ -748,20 +768,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         found = {f["check_id"] for f in findings}
         failed = [r["check_id"] for r in mine if r["status"] == FAIL]
         unmatched = [c for c in failed if c not in found]
-        given = {r["check_id"] for r in mine}
-        counted = mine + [
-            {
-                "check_id": c,
-                "area": area,
-                "status": NOT_ASSESSED,
-                "reason": NO_ROW_REASON,
-                "evidence": [],
-            }
-            for c in floor_checks(area)
-            if c not in given
-        ]
         planned, skipped = _status.method_coverage(
-            (r["check_id"], r["status"], r["reason"]) for r in counted
+            (r["check_id"], r["status"], r["reason"]) for r in mine
         )
         verdict, why = area_verdict(
             severities,

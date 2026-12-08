@@ -149,7 +149,7 @@ area back, because the area is rated from the checks that were decided.
 
 The coverage row's `planned_methods` is every check above that applies, and
 `evaluate` prints it with `skipped_methods`; copy both as printed. A check you
-sent no row for is added as `not-assessed` ("Needs evidence: no row reported"), so
+sent no row for is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the run is `partial`), so
 report every check, `not-applicable` included. A `not-applicable` check is in
 neither list; the short-history co-change skip is in both. When more than half
 of the planned methods are skipped (a tie passes), a `ready` or `ready_with_fixes`

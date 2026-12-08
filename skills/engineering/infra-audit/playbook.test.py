@@ -1345,7 +1345,9 @@ class PlannedMethodsTests(FixtureCase):
             {
                 "check_id": c,
                 "status": states.get(c.replace("-", "_"), "pass"),
-                "reason": "no tool",
+                "reason": checks.NA_REASONS[c][0]
+                if states.get(c.replace("-", "_")) == "not-applicable"
+                else "no tool",
             }
             for c in checks.MODEL_CHECK_IDS
         ]
@@ -1414,6 +1416,57 @@ class PlannedMethodsTests(FixtureCase):
             self.assertNotIn(method, cover["planned_methods"])
         self.assertEqual(cover["skipped_methods"], [])
 
+    def test_a_judged_gap_or_not_applicable_result_needs_a_reason_the_code_allows(self):
+        for check in checks.MODEL_CHECK_IDS:
+            allowed = checks.NA_REASONS.get(check, ())
+            for status in ("not-assessed", "error", "blocked"):
+                for reason in (None, "", "  "):
+                    with (
+                        self.subTest(check=check, status=status, reason=reason),
+                        self.assertRaises(ValueError),
+                    ):
+                        checks.judged_rows(
+                            [
+                                {
+                                    "check_id": check,
+                                    "status": status,
+                                    "reason": reason,
+                                }
+                            ]
+                        )
+            for reason in (None, "", "not exercised", "no x"):
+                with (
+                    self.subTest(check=check, status="not-applicable", reason=reason),
+                    self.assertRaises(ValueError),
+                ):
+                    checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+            for reason in allowed:
+                with self.subTest(check=check, allowed=reason):
+                    rows = checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+                    self.assertIn(
+                        ("not-applicable", reason), [(r.status, r.reason) for r in rows]
+                    )
+            with self.subTest(check=check, status="pass"):
+                checks.judged_rows(
+                    [{"check_id": check, "status": "pass", "reason": None}]
+                )
+
     def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
         bad = [
             [{"check_id": "iac-drift", "status": "pass"}],
@@ -1473,7 +1526,11 @@ class PlannedMethodsTests(FixtureCase):
     def test_a_fixture_run_with_the_collector_rows_open_is_mostly_skipped(self):
         results = self.run_checks("iac-no-collector", mode="sandboxed", tofu=VALID_TOFU)
         judged = [
-            {"check_id": c, "status": "not-applicable", "reason": "not exercised"}
+            {
+                "check_id": c,
+                "status": "not-applicable",
+                "reason": checks.NA_REASONS[c][0],
+            }
             for c in checks.MODEL_CHECK_IDS
         ]
         cover = checks.coverage(results, None, judged)

@@ -170,7 +170,7 @@ set, and the control list says so.
    Write your result for `object-authorization`, and for any
    `untrusted-instructions` lead you confirmed or dropped, as a JSON list of
    `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`; an id that
-   is not a model-judged check is refused), and run step 6 again with
+   is not a model-judged check is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only "single-user local tool; no remote exposure" or "no request handlers" for `object-authorization`, anything else is refused), and run step 6 again with
    `--judged <file>`. A model check with no entry is planned and skipped ("Needs
    the model's result for this check"). Copy `planned_methods` and
    `skipped_methods` into the coverage row as printed. When `mostly_skipped` is

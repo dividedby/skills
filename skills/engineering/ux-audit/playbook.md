@@ -102,7 +102,7 @@ draft and is never cited as a requirement.
    does not have as `"applicable": false` with a `reason` (status `not-applicable`,
    in neither list); a check of an area's floor (the six accessibility checks, the
    usability and visual checks named below) that you give no row is added as
-   `not-assessed` ("Needs evidence: no row reported"), so report every one. A manual
+   `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the run is `partial`), so report every one. A manual
    review is the owner's or the session's, with the owner present to review the
    report: an unattended or orchestrated run has no reviewer, and its
    manual-required rows are Not assessed.

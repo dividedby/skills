@@ -63,7 +63,7 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    `model_reads`, read the workflow file yourself and decide it by the same
    definition. Write your result for `onboarding`, `docs-command-drift` and
    `agent-instructions` as a JSON list of `{"check_id", "status", "reason"}`
-   (statuses as in `shared/status.py`; any other id is refused) and run step 2
+   (statuses as in `shared/status.py`; any other id is refused; a `not-assessed`, `error` or `blocked` result needs its reason; `not-applicable` takes only the reason "no commands documented" for `docs-command-drift` and "no agent instruction file" for `agent-instructions`, and `onboarding` is never `not-applicable`; anything else is refused) and run step 2
    again with `--judged <file>`. Each area's `coverage` entry then lists, as
    `planned_methods`, every check of the area that applies and, as
    `skipped_methods`, each of those with no pass or fail; a model check with no

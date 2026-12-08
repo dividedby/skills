@@ -289,7 +289,7 @@ class DecideTests(unittest.TestCase):
                 ],
             }
         )
-        (row,) = got["checks"]
+        row = got["checks"][0]
         self.assertEqual(
             (row["status"], row["reason"]),
             ("error", "probe exited 2: navigation error"),
@@ -700,7 +700,7 @@ class EvaluateTests(unittest.TestCase):
                 ],
             }
         )
-        (row,) = got["checks"]
+        row = got["checks"][0]
         self.assertEqual(
             (row["status"], row["reason"]), ("not-assessed", "Needs manual check")
         )
@@ -1542,6 +1542,52 @@ class PlannedMethodsTests(unittest.TestCase):
             [{"check_id": "no-keyboard-trap", "severity": "blocker"}],
         )
         self.assertEqual(out["areas"]["accessibility"]["verdict"], "not_ready")
+
+    def test_leaving_a_check_out_never_scores_better_than_reporting_it(self):
+        for area in checks.AREAS:
+            floor = checks.floor_checks(area)
+            for check_id in floor:
+
+                def passing(c: str) -> dict[str, Any]:
+                    kind = (
+                        "real-device" if c.endswith("-real-device") else "manual-review"
+                    )
+                    return {"check_id": c, "evidence": [kind], "defect": False}
+
+                others = [passing(c) for c in floor if c != check_id]
+                gap = {
+                    "check_id": check_id,
+                    "evidence": [],
+                    "defect": False,
+                    "missing": checks.NO_ROW_REASON,
+                }
+                runs = {
+                    label: checks.evaluate(
+                        {"attended": True, "device_answer": "yes", "checks": rows}
+                    )
+                    for label, rows in (("reported", [*others, gap]), ("left", others))
+                }
+                left, said = runs["left"], runs["reported"]
+                with self.subTest(area=area, check_id=check_id):
+                    self.assertEqual(left["run_state"], said["run_state"])
+                    self.assertEqual(left["run_state"], "partial")
+                    self.assertEqual(
+                        left["areas"][area]["verdict"], said["areas"][area]["verdict"]
+                    )
+                    self.assertEqual(
+                        left["coverage"][area]["planned_methods"],
+                        said["coverage"][area]["planned_methods"],
+                    )
+                    self.assertEqual(
+                        [
+                            m["method"]
+                            for m in left["coverage"][area]["skipped_methods"]
+                        ],
+                        [
+                            m["method"]
+                            for m in said["coverage"][area]["skipped_methods"]
+                        ],
+                    )
 
     def test_a_floor_check_with_no_row_is_planned_and_skipped(self):
         out = self.run_rows([manual_row("contrast-minimum")])

@@ -1013,7 +1013,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Statuses, run state, area verdict and coverage for a run's check rows.
 
     Unknown keys (in the document or a row) and unknown check ids are errors. A
-    check in `NEEDS` with no row is added as a `not-assessed` row, and coverage
+    check in `NEEDS` with no row is added as a `not-assessed` row (a gap, so the
+    run is `partial`, exactly as if the row had been reported so), and coverage
     carries `planned_methods` beside `skipped_methods`, both counted by
     `status.method_coverage`.
     """
@@ -1048,16 +1049,9 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
                 "short_history": bool(raw.get("short_history")),
             }
         )
-    findings = doc.get("findings", [])
-    found = {f["check_id"] for f in findings}
-    failed = [r["check_id"] for r in rows if r["status"] == FAIL]
-    unmatched = [c for c in failed if c not in found]
-    gaps = [r for r in rows if r["status"] in _GAP_STATUSES and not r["short_history"]]
-    decided = sum(1 for r in rows if r["status"] in (PASS, FAIL))
-    state = run_state(rows)
-    # A catalogue check the run reported no row for is planned and skipped, so the
-    # list the gate reads is the code's, not the model's. The run state and the
-    # gap rule above read the reported rows only.
+    # A catalogue check the run reported no row for is a `not-assessed` row, the
+    # same as one reported that way: planned and skipped, a gap in the verdict and
+    # a `partial` run. Leaving a row out never scores better than reporting it.
     reported = {r["check_id"] for r in rows}
     for check_id in NEEDS:
         if check_id not in reported:
@@ -1070,6 +1064,13 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
                     "short_history": False,
                 }
             )
+    findings = doc.get("findings", [])
+    found = {f["check_id"] for f in findings}
+    failed = [r["check_id"] for r in rows if r["status"] == FAIL]
+    unmatched = [c for c in failed if c not in found]
+    gaps = [r for r in rows if r["status"] in _GAP_STATUSES and not r["short_history"]]
+    decided = sum(1 for r in rows if r["status"] in (PASS, FAIL))
+    state = run_state(rows)
     planned, skipped = _status.method_coverage(
         (r["check_id"], r["status"], r["reason"]) for r in rows
     )

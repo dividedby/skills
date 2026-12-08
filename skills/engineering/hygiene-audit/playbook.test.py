@@ -1261,7 +1261,9 @@ class PlannedMethodsTests(unittest.TestCase):
             {
                 "check_id": c,
                 "status": states.get(c.replace("-", "_"), "pass"),
-                "reason": "no tool",
+                "reason": checks.NA_REASONS[c][0]
+                if states.get(c.replace("-", "_")) == "not-applicable"
+                else "no tool",
             }
             for c in checks.MODEL_CHECK_IDS
         ]
@@ -1308,6 +1310,57 @@ class PlannedMethodsTests(unittest.TestCase):
         self.assertEqual(cover["planned_methods"], [])
         self.assertEqual(cover["skipped_methods"], [])
         self.assertFalse(cover["mostly_skipped"])
+
+    def test_a_judged_gap_or_not_applicable_result_needs_a_reason_the_code_allows(self):
+        for check in checks.MODEL_CHECK_IDS:
+            allowed = checks.NA_REASONS.get(check, ())
+            for status in ("not-assessed", "error", "blocked"):
+                for reason in (None, "", "  "):
+                    with (
+                        self.subTest(check=check, status=status, reason=reason),
+                        self.assertRaises(ValueError),
+                    ):
+                        checks.judged_rows(
+                            [
+                                {
+                                    "check_id": check,
+                                    "status": status,
+                                    "reason": reason,
+                                }
+                            ]
+                        )
+            for reason in (None, "", "not exercised", "no x"):
+                with (
+                    self.subTest(check=check, status="not-applicable", reason=reason),
+                    self.assertRaises(ValueError),
+                ):
+                    checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+            for reason in allowed:
+                with self.subTest(check=check, allowed=reason):
+                    rows = checks.judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": reason,
+                            }
+                        ]
+                    )
+                    self.assertIn(
+                        ("not-applicable", reason), [(r.status, r.reason) for r in rows]
+                    )
+            with self.subTest(check=check, status="pass"):
+                checks.judged_rows(
+                    [{"check_id": check, "status": "pass", "reason": None}]
+                )
 
     def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
         bad = [
@@ -1390,15 +1443,17 @@ class PlannedMethodsTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
         judged = tmp / "judged.json"
-        judged.write_text(json.dumps(self.judged(onboarding="not-applicable")))
+        judged.write_text(json.dumps(self.judged(agent_instructions="not-applicable")))
         done = subprocess.run(
             [sys.executable, "-B", str(HERE / "checks.py"), str(repo), "--judged", str(judged)],
             capture_output=True, text=True, check=False,
         )  # fmt: skip
         self.assertEqual(done.returncode, 0, done.stderr)
         cover = {c["area"]: c for c in json.loads(done.stdout)["coverage"]}
-        self.assertNotIn("onboarding", cover["repo-hygiene"]["planned_methods"])
-        self.assertIn("agent-instructions", cover["agent-readiness"]["planned_methods"])
+        self.assertIn("onboarding", cover["repo-hygiene"]["planned_methods"])
+        self.assertNotIn(
+            "agent-instructions", cover["agent-readiness"]["planned_methods"]
+        )
 
 
 if __name__ == "__main__":
