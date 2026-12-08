@@ -125,6 +125,10 @@ def snapshot(root: Path) -> dict[str, str]:
 # ------------------------------------------------------- the fixtures' results
 
 
+# The checks the fixtures run; the playbook's other five are judged, and a fixture lists them not-applicable.
+FIXTURE_RUN = ("import-cycle", "pass-through-layer", "change-coupling")
+
+
 class FixtureTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -161,6 +165,11 @@ class FixtureTestCase(unittest.TestCase):
             checks.import_cycle_row(graph),
             checks.wrapper_layer_row(self.wrapper_layers(repo)),
             checks.change_coupling(history_of(repo))["row"],
+            *(
+                row(check_id, applicable=False, evidence=[])
+                for check_id in checks.NEEDS
+                if check_id not in FIXTURE_RUN
+            ),
         ]
 
 
@@ -906,6 +915,15 @@ def row(check_id: str, **fields: Any) -> dict[str, Any]:
     return {"check_id": check_id, "evidence": ["static"], "defect": False, **fields}
 
 
+def full(*given: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows given, and every other check as not applicable, so a test sees only its own rows."""
+    have = {r["check_id"] for r in given}
+    return [
+        *given,
+        *(row(c, applicable=False, evidence=[]) for c in checks.NEEDS if c not in have),
+    ]
+
+
 def finding(check_id: str = "state-ownership", severity: str = "med", **over: Any):
     return {
         "id": "arch-1",
@@ -1027,10 +1045,10 @@ class EvaluateTests(unittest.TestCase):
             checks.area_verdict(["critical"], [], 0, 1)
 
     def test_a_failed_row_is_never_ready_and_a_gap_is_never_a_pass(self):
-        failed = checks.evaluate({"checks": [row("import-cycle", defect=True)]})
+        failed = checks.evaluate({"checks": full(row("import-cycle", defect=True))})
         self.assertEqual(failed["area"]["verdict"], "ready_with_fixes")
         self.assertEqual(failed["area"]["unmatched_failures"], ["import-cycle"])
-        broken = checks.evaluate({"checks": [row("import-cycle", error="crash")]})
+        broken = checks.evaluate({"checks": full(row("import-cycle", error="crash"))})
         self.assertEqual(broken["checks"][0]["status"], "error")
         self.assertEqual(broken["area"]["verdict"], "not_assessed")
         self.assertEqual(broken["run_state"], "partial")
@@ -1086,16 +1104,15 @@ class EvaluateTests(unittest.TestCase):
     def test_the_coverage_lists_each_skipped_check_and_a_reproduction(self):
         result = checks.evaluate(
             {
-                "checks": [
+                "checks": full(
                     row("import-cycle", defect=True),
-                    row("pass-through-layer", evidence=[], applicable=False),
                     row(
                         "change-coupling",
                         evidence=[],
                         missing="why",
                         short_history=True,
                     ),
-                ],
+                ),
                 "findings": [reproduced()],
             }
         )
@@ -1103,6 +1120,9 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             result["coverage"]["skipped_methods"],
             [{"method": "change-coupling", "reason": "why"}],
+        )
+        self.assertEqual(
+            result["coverage"]["planned_methods"], ["import-cycle", "change-coupling"]
         )
         self.assertEqual(result["area"]["top_finding"], "arch-1")
 
@@ -1114,14 +1134,16 @@ class MixedRunTests(unittest.TestCase):
         graph = checks.parse_imports({"a.py": "import b\n", "b.py": "", "ui.js": "x"})
         graph["cycles"] = checks.find_cycles(graph["edges"])
         layers = checks.wrapper_layer_row([])
-        result = checks.evaluate({"checks": [checks.import_cycle_row(graph), layers]})
+        result = checks.evaluate(
+            {"checks": full(checks.import_cycle_row(graph), layers)}
+        )
         by_id = {c["check_id"]: c for c in result["checks"]}
         self.assertEqual(by_id["import-cycle"]["status"], "not-assessed")
         self.assertEqual(by_id["pass-through-layer"]["status"], "not-applicable")
         # Nothing was decided: not assessed, with the gap's reason.
         self.assertEqual(result["area"]["verdict"], "not_assessed")
         with_pass = checks.evaluate(
-            {"checks": [checks.import_cycle_row(graph), row("test-seam")]}
+            {"checks": full(checks.import_cycle_row(graph), row("test-seam"))}
         )
         # One decided check and one open gap: rated from the decided, never ready.
         self.assertEqual(with_pass["area"]["verdict"], "ready_with_fixes")
@@ -1134,7 +1156,7 @@ class MixedRunTests(unittest.TestCase):
 
     def test_a_tool_error_is_listed_as_a_gap_and_never_rolls_up_to_ready(self):
         result = checks.evaluate(
-            {"checks": [row("test-seam"), row("import-cycle", error="crash")]}
+            {"checks": full(row("test-seam"), row("import-cycle", error="crash"))}
         )
         self.assertEqual(result["area"]["verdict"], "ready_with_fixes")
         self.assertEqual(
@@ -1687,7 +1709,7 @@ class CommandLineTests(FixtureTestCase):
     def test_evaluate_findings_report_and_commands_exit_codes(self):
         exp = FIXTURE_EXPECTATIONS["unproven-cycle"]
         good = {
-            "checks": [row("import-cycle", defect=True)],
+            "checks": full(row("import-cycle", defect=True)),
             "findings": exp["findings_json"]["findings"],
         }
         evaluated = self.run_cli("evaluate", self.write("e.json", json.dumps(good)))
@@ -1809,8 +1831,8 @@ class PlaybookTests(unittest.TestCase):
                 self.assertEqual(r[1].strip("`"), checks.AREA)
                 self.assertEqual(r[2], checks.NEEDS[r[0].strip("`")])
 
-    def test_the_first_three_checks_are_the_fixtures_checks(self):
-        self.assertEqual(list(checks.NEEDS)[:3], list(CATALOG))
+    def test_the_catalogue_is_the_code_checks(self):
+        self.assertEqual(list(checks.NEEDS), list(CATALOG))
         for check_id, spec in CATALOG.items():
             self.assertEqual(checks.NEEDS[check_id], spec["needs"])
             self.assertEqual(spec["area"], checks.AREA)
@@ -1978,7 +2000,7 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
 
     def test_area_verdict_passes_the_gate(self):
         import itertools
@@ -1995,6 +2017,119 @@ class VerdictGateTests(unittest.TestCase):
                     why,
                 )
                 self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+
+
+def with_skipped(skipped: int, *given: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rows for all eight checks: the given ones, `skipped` of them not assessed, the rest passing."""
+    todo = [c for c in checks.NEEDS if c not in {r["check_id"] for r in given}]
+    rest = [
+        row(c, evidence=[], missing="no tool") if i < skipped else row(c)
+        for i, c in enumerate(todo)
+    ]
+    return [*given, *rest]
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """The area's planned methods are the code's catalogue, and a majority skipped is Not assessed."""
+
+    def verdict(self, skipped: int, *given: dict[str, Any], findings=()):
+        doc = {"checks": with_skipped(skipped, *given), "findings": list(findings)}
+        return checks.evaluate(doc)
+
+    def test_a_med_finding_with_most_checks_skipped_is_not_assessed(self):
+        found = finding("import-cycle", "med")
+        cases = {
+            "5 of 8 skipped": (5, "not_assessed"),
+            "4 of 8 skipped is a tie": (4, "ready_with_fixes"),
+        }
+        for label, (skipped, want) in cases.items():
+            with self.subTest(label):
+                result = self.verdict(
+                    skipped, row("import-cycle", defect=True), findings=[found]
+                )
+                self.assertEqual(result["area"]["verdict"], want)
+                self.assertEqual(len(result["coverage"]["planned_methods"]), 8)
+                self.assertEqual(len(result["coverage"]["skipped_methods"]), skipped)
+        reason = self.verdict(5, row("import-cycle", defect=True), findings=[found])[
+            "area"
+        ]["not_assessed_reason"]
+        self.assertTrue(reason.startswith("5 of 8 planned methods not run: "))
+
+    def test_a_blocker_stays_not_ready_with_most_checks_skipped(self):
+        result = self.verdict(
+            6,
+            row("import-cycle", defect=True),
+            findings=[finding("import-cycle", "blocker")],
+        )
+        self.assertEqual(result["area"]["verdict"], "not_ready")
+
+    def test_a_check_with_no_row_is_planned_and_skipped(self):
+        result = checks.evaluate({"checks": [row("import-cycle")]})
+        coverage = result["coverage"]
+        self.assertEqual(coverage["planned_methods"], list(checks.NEEDS))
+        self.assertEqual(
+            [m["method"] for m in coverage["skipped_methods"]], list(checks.NEEDS)[1:]
+        )
+        self.assertEqual(result["area"]["verdict"], "not_assessed")
+        self.assertEqual(result["run_state"], "complete")
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        result = checks.evaluate({"checks": full(row("import-cycle"))})
+        self.assertEqual(result["coverage"]["planned_methods"], ["import-cycle"])
+        self.assertEqual(result["coverage"]["skipped_methods"], [])
+
+    def test_the_short_history_skip_counts_as_planned_and_skipped(self):
+        skipped = row(
+            "change-coupling", evidence=[], missing="3 commits", short_history=True
+        )
+        result = checks.evaluate({"checks": full(row("import-cycle"), skipped)})
+        self.assertEqual(
+            result["coverage"]["planned_methods"], ["import-cycle", "change-coupling"]
+        )
+        self.assertEqual(
+            result["coverage"]["skipped_methods"],
+            [{"method": "change-coupling", "reason": "3 commits"}],
+        )
+        self.assertEqual(result["area"]["verdict"], "ready")
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        for skipped in range(0, 8):
+            with self.subTest(skipped=skipped):
+                result = self.verdict(
+                    skipped,
+                    row("import-cycle"),
+                    findings=[finding("import-cycle", "low")],
+                )
+                area, cover = result["area"], result["coverage"]
+                doc = {
+                    "scorecard": {
+                        "areas": [
+                            {
+                                "area": checks.AREA,
+                                "applies": True,
+                                "verdict": area["verdict"],
+                                "not_assessed_reason": area["not_assessed_reason"],
+                            }
+                        ],
+                        "packages": [],
+                    },
+                    "coverage": [
+                        {
+                            "area": checks.AREA,
+                            "read": True,
+                            "ran": False,
+                            "measured": False,
+                            "browsed": False,
+                            "not_assessed_reason": area["not_assessed_reason"],
+                            "planned_methods": cover["planned_methods"],
+                            "skipped_methods": cover["skipped_methods"],
+                        }
+                    ],
+                    "findings": [],
+                }
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
 
 
 if __name__ == "__main__":

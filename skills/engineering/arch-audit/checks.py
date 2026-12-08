@@ -102,6 +102,7 @@ ROW_KEYS = frozenset(
 )
 
 SEVERITIES = ("blocker", "high", "med", "low")
+NO_ROW_REASON = "Needs evidence: no row reported"
 _GAP_STATUSES = ("not-assessed", "error")
 
 # ------------------------------------------------------------------ co-change
@@ -974,6 +975,8 @@ def area_verdict(
     gap_reasons: Sequence[str],
     failures: int,
     decided: int,
+    planned: Sequence[str] = (),
+    skipped: Sequence[Mapping[str, str]] = (),
 ) -> tuple[str, str | None]:
     """The architecture area's (verdict, not_assessed_reason).
 
@@ -985,6 +988,10 @@ def area_verdict(
     could decide) keeps it from `ready`: `ready_with_fixes`, the gap listed under
     the coverage's skipped methods. A change-coupling skip for short history is not
     a gap here, so it leaves the rating to the checks that were decided.
+
+    Then a `ready` or `ready_with_fixes` verdict with more than half of the
+    `planned` methods in `skipped` becomes `not_assessed` with the count in its
+    reason (`status.settle_verdict`); a `not_ready` verdict is never downgraded.
     """
     for severity in severities:
         if severity not in SEVERITIES:
@@ -992,18 +999,23 @@ def area_verdict(
     if "blocker" in severities:
         return "not_ready", None
     if "high" in severities or "med" in severities or failures:
-        return "ready_with_fixes", None
-    if not decided:
+        verdict, why = "ready_with_fixes", None
+    elif not decided:
         return "not_assessed", gap_reasons[0] if gap_reasons else "no check was decided"
-    if gap_reasons:
-        return "ready_with_fixes", None
-    return "ready", None
+    elif gap_reasons:
+        verdict, why = "ready_with_fixes", None
+    else:
+        verdict, why = "ready", None
+    return _status.settle_verdict(verdict, why, planned, skipped)
 
 
 def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Statuses, run state, area verdict and coverage for a run's check rows.
 
-    Unknown keys (in the document or a row) and unknown check ids are errors.
+    Unknown keys (in the document or a row) and unknown check ids are errors. A
+    check in `NEEDS` with no row is added as a `not-assessed` row, and coverage
+    carries `planned_methods` beside `skipped_methods`, both counted by
+    `status.method_coverage`.
     """
     unknown = sorted(set(doc) - {"checks", "findings"})
     if unknown:
@@ -1042,17 +1054,38 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     unmatched = [c for c in failed if c not in found]
     gaps = [r for r in rows if r["status"] in _GAP_STATUSES and not r["short_history"]]
     decided = sum(1 for r in rows if r["status"] in (PASS, FAIL))
+    state = run_state(rows)
+    # A catalogue check the run reported no row for is planned and skipped, so the
+    # list the gate reads is the code's, not the model's. The run state and the
+    # gap rule above read the reported rows only.
+    reported = {r["check_id"] for r in rows}
+    for check_id in NEEDS:
+        if check_id not in reported:
+            rows.append(
+                {
+                    "check_id": check_id,
+                    "area": AREA,
+                    "status": NOT_ASSESSED,
+                    "reason": NO_ROW_REASON,
+                    "short_history": False,
+                }
+            )
+    planned, skipped = _status.method_coverage(
+        (r["check_id"], r["status"], r["reason"]) for r in rows
+    )
     verdict, why = area_verdict(
         [f["severity"] for f in findings],
         [r["reason"] for r in gaps],
         len(unmatched),
         decided,
+        planned,
+        skipped,
     )
     ranked = sorted(
         findings, key=lambda f: (SEVERITIES.index(f["severity"]), str(f["id"]))
     )
     return {
-        "run_state": run_state(rows),
+        "run_state": state,
         "checks": rows,
         "area": {
             "area": AREA,
@@ -1066,11 +1099,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
             "ran": any(
                 (f.get("proof") or {}).get("type") == "reproduction" for f in findings
             ),
-            "skipped_methods": [
-                {"method": r["check_id"], "reason": r["reason"]}
-                for r in rows
-                if r["status"] in _GAP_STATUSES
-            ],
+            "planned_methods": planned,
+            "skipped_methods": skipped,
         },
     }
 
