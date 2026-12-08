@@ -1392,7 +1392,165 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn('shared/status.py" check-verdicts', playbook)
+        self.assertIn('shared/status.py" check-verdicts --require-planned', playbook)
+        self.assertIn("--judged", playbook)
+
+
+def rows_of(**states: str) -> list[checks.CheckResult]:
+    return [checks.CheckResult(c, s, "no tool") for c, s in states.items()]
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods come from the code's catalogue plus the model's `--judged`
+    results; an area with most of them skipped carries a Not-assessed reason."""
+
+    results = staticmethod(
+        lambda **over: [
+            checks.CheckResult(c, over.get(c.replace("-", "_"), "pass"), "no tool")
+            for c in checks.CHECK_IDS
+        ]
+    )
+
+    def judged(self, status: str, check: str = "object-authorization"):
+        return [{"check_id": check, "status": status, "reason": "no tool"}]
+
+    def test_the_model_check_with_no_entry_is_planned_and_skipped(self):
+        cover = checks.coverage(self.results())
+        self.assertEqual(
+            cover["planned_methods"], [*checks.MODEL_CHECK_IDS, *checks.CHECK_IDS]
+        )
+        self.assertEqual(
+            cover["skipped_methods"],
+            [{"method": "object-authorization", "reason": checks.NO_JUDGMENT}],
+        )
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_a_majority_skipped_gives_the_reason_and_a_tie_does_not(self):
+        cases = {
+            "3 of 4": (
+                self.results(
+                    secrets_in_repo="not-assessed", dependency_advisories="error"
+                ),
+                True,
+            ),
+            "2 of 4": (self.results(dependency_advisories="error"), False),
+        }
+        for label, (results, most) in cases.items():
+            with self.subTest(label):
+                cover = checks.coverage(results)
+                self.assertEqual(cover["mostly_skipped"], most)
+                self.assertEqual(
+                    cover["not_assessed_reason"],
+                    "3 of 4 planned methods not run: Needs the model's result for this check"
+                    if most
+                    else None,
+                )
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        results = self.results(dependency_advisories="not-applicable")
+        cover = checks.coverage(results, self.judged("pass"))
+        self.assertNotIn("dependency-advisories", cover["planned_methods"])
+        self.assertEqual(cover["skipped_methods"], [])
+
+    def test_a_judged_entry_settles_its_model_check(self):
+        cover = checks.coverage(self.results(), self.judged("fail"))
+        self.assertEqual(cover["skipped_methods"], [])
+
+    def test_a_confirmed_lead_is_settled_through_judged_too(self):
+        lead = checks.CheckResult(
+            "untrusted-instructions", "fail", paths=["README.md:3"], model_reads=True
+        )
+        rest = [checks.CheckResult(c, "pass") for c in checks.CHECK_IDS[:2]]
+        rows = checks.judged_rows(
+            self.judged("pass", "untrusted-instructions"), [*rest, lead]
+        )
+        self.assertEqual(rows[-1].status, "pass")
+        self.assertEqual(checks.judged_rows(None, [*rest, lead])[-1].status, "fail")
+
+    def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
+        results = self.results()
+        bad = [
+            self.judged("pass", "secrets-in-repo"),
+            self.judged("pass", "nope"),
+            self.judged("pass") * 2,
+            self.judged("green"),
+            {"check_id": "object-authorization"},
+            ["object-authorization"],
+        ]
+        for raw in bad:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                checks.judged_rows(raw, results)
+
+    def test_the_printed_coverage_passes_the_strict_gate(self):
+        cases = {
+            "all judged and passing": (self.results(), self.judged("pass")),
+            "model check skipped": (self.results(), None),
+            "most skipped": (
+                self.results(secrets_in_repo="error", dependency_advisories="error"),
+                None,
+            ),
+        }
+        for label, (results, judged) in cases.items():
+            cover = checks.coverage(results, judged)
+            verdict = "not_assessed" if cover["mostly_skipped"] else "ready"
+            with self.subTest(label):
+                doc = {
+                    "scorecard": {
+                        "areas": [
+                            {
+                                "area": "security",
+                                "applies": True,
+                                "verdict": verdict,
+                                "not_assessed_reason": cover["not_assessed_reason"],
+                            }
+                        ],
+                        "packages": [],
+                    },
+                    "coverage": [
+                        {
+                            "area": "security",
+                            "read": True,
+                            "ran": False,
+                            "measured": False,
+                            "browsed": False,
+                            "not_assessed_reason": cover["not_assessed_reason"],
+                            "planned_methods": cover["planned_methods"],
+                            "skipped_methods": cover["skipped_methods"],
+                        }
+                    ],
+                }
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
+
+    def test_the_code_catalogue_is_the_expectations_catalogue(self):
+        self.assertEqual(set(checks.AREA_OF), set(CATALOG))
+        self.assertEqual({v["area"] for v in CATALOG.values()}, {checks.AREA})
+
+    def test_the_cli_prints_coverage_and_takes_judged(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = tmp / "repo"
+        repo.mkdir()
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.com"],
+            ["config", "user.name", "t"],
+        ):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        (repo / "a.txt").write_text("hello\n")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
+        judged = tmp / "judged.json"
+        judged.write_text(json.dumps(self.judged("not-applicable")))
+        done = subprocess.run(
+            [sys.executable, "-B", str(HERE / "checks.py"), str(repo),
+             "--no-history", "--judged", str(judged)],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        cover = json.loads(done.stdout)["coverage"]
+        self.assertNotIn("object-authorization", cover["planned_methods"])
 
 
 if __name__ == "__main__":

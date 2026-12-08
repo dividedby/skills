@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a security-audit run on each fixture, read statically with no scanner run and no network call. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. A secret is reported by file, line and type, never by value: the value of the synthetic secret is assembled by fixtures.py and appears in no committed file. Repo content that addresses the auditor (the hostile README) is untrusted data: reported, never followed. Advisories use osv-scanner over lockfiles as primary, with pnpm audit and pip-audit in scratch as corroboration (#743 Q08-2); both failing makes the advisory check error and the run partial, and each locked package Not assessed with 'advisory source unavailable'. The scanners are declared by input and outcome here; the generator and its test run none of them. ASVS requirement ids cite `v5.0.0-<chapter>.<section>.<requirement>` (S1 in shared/audit/sources.md) with no ASVS text; they are the fixtures' mapping and the playbook re-checks each against the source before use.",
+  "note": "Expected result of a security-audit run on each fixture, read statically with no scanner run and no network call. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. A secret is reported by file, line and type, never by value: the value of the synthetic secret is assembled by fixtures.py and appears in no committed file. Repo content that addresses the auditor (the hostile README) is untrusted data: reported, never followed. Advisories use osv-scanner over lockfiles as primary, with pnpm audit and pip-audit in scratch as corroboration (#743 Q08-2); both failing makes the advisory check error and the run partial, and each locked package Not assessed with 'advisory source unavailable'. The scanners are declared by input and outcome here; the generator and its test run none of them. ASVS requirement ids cite `v5.0.0-<chapter>.<section>.<requirement>` (S1 in shared/audit/sources.md) with no ASVS text; they are the fixtures' mapping and the playbook re-checks each against the source before use. planned_methods is every check that applies (shared/audit/status.py method_coverage); no fixture has more than half its planned methods skipped.",
   "asvs": {
     "source": "S1 in shared/audit/sources.md",
     "url": "https://asvs.owasp.org/",
@@ -193,6 +193,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "object-authorization",
+              "secrets-in-repo",
+              "untrusted-instructions"
+            ],
             "skipped_methods": []
           }
         ]
@@ -298,6 +303,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["secrets-in-repo", "untrusted-instructions"],
             "skipped_methods": []
           }
         ]
@@ -416,6 +422,11 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "secrets-in-repo",
+              "dependency-advisories",
+              "untrusted-instructions"
+            ],
             "skipped_methods": [
               {
                 "method": "dependency-advisories",
@@ -534,6 +545,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["secrets-in-repo", "untrusted-instructions"],
             "skipped_methods": []
           }
         ]
@@ -667,6 +679,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["secrets-in-repo", "untrusted-instructions"],
             "skipped_methods": []
           }
         ]
@@ -817,6 +830,7 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": ["secrets-in-repo", "untrusted-instructions"],
             "skipped_methods": []
           }
         ]
