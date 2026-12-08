@@ -2276,6 +2276,120 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((code, spawned), (2, []))
         self.assertIn(f"delete them first: {old}", err)
 
+    def test_an_earlier_tree_is_refused_before_a_temp_out_is_made(self):
+        old = Path("/tmp/repo-audit-evals-earlier")
+        with (
+            mock.patch.object(run_evals, "earlier_output_trees", return_value=[old]),
+            mock.patch.object(
+                run_evals.tempfile, "mkdtemp", side_effect=AssertionError("made a tree")
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(["--arms", "A", "--fixtures", "single-script"])
+        self.assertEqual(code, 2)
+        self.assertIn(f"delete them first: {old}", err.getvalue())
+
+    def main_over_a_temp_base(self, base: Path, mkdtemp) -> tuple[int, str]:
+        """main() with the real earlier-tree check over `base` as the temp folder."""
+        with (
+            mock.patch.object(run_evals, "earlier_output_trees", REAL_EARLIER_TREES),
+            mock.patch.object(run_evals, "TEMP_BASES", ()),
+            mock.patch.object(run_evals.tempfile, "gettempdir", return_value=str(base)),
+            mock.patch.object(run_evals.tempfile, "mkdtemp", mkdtemp),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_evals.main(["--arms", "A", "--fixtures", "single-script"])
+        return code, err.getvalue()
+
+    def test_a_leftover_tree_named_like_the_next_one_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            left = base / f"{run_evals.OUT_PREFIX}new"
+            left.mkdir()
+            self.assertEqual(REAL_EARLIER_TREES(None, base), [left])
+            self.assertEqual(REAL_EARLIER_TREES(left, base), [])  # the current one
+            code, err = self.main_over_a_temp_base(
+                base, mock.Mock(side_effect=AssertionError("made a tree"))
+            )
+            self.assertEqual(code, 2)
+            self.assertIn(f"delete them first: {left}", err)
+            self.assertTrue(left.is_dir())
+
+    def test_a_tree_that_appears_after_the_temp_out_is_made_is_refused_and_it_is_removed(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            made = base / f"{run_evals.OUT_PREFIX}made"
+            late = base / f"{run_evals.OUT_PREFIX}late"
+
+            def mkdtemp(*args, **kwargs):
+                made.mkdir()
+                late.mkdir()  # another runner's tree, there by the second check
+                return str(made)
+
+            code, err = self.main_over_a_temp_base(base, mkdtemp)
+            self.assertEqual(code, 2)
+            self.assertIn(f"delete them first: {late}", err)
+            self.assertNotIn(str(made), err)
+            self.assertFalse(made.exists())
+            self.assertTrue(late.is_dir())
+
+    def main_in_a_made_tree(
+        self, spawn, argv: list[str], given: bool
+    ) -> tuple[int, bool, bool]:
+        """main() with the runner's own temp --out (mkdtemp returns `made`), or a
+        user's `given` one; returns the exit code and whether each tree survived."""
+        with (
+            tempfile.TemporaryDirectory() as base,
+            mock.patch.object(
+                run_evals, "run_claude", side_effect=answers_context(spawn)
+            ),
+            mock.patch.object(run_evals, "stray_keys", return_value=[]),
+            mock.patch.object(run_evals, "host_reaches", return_value=True),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            made = Path(base) / "repo-audit-evals-made"
+            made.mkdir()
+            out = Path(base) / "given"
+            real_mkdtemp = tempfile.mkdtemp
+
+            def mkdtemp(*args, **kwargs):
+                # Only the runner's output folder; other temp folders stay real.
+                if kwargs.get("prefix") == run_evals.OUT_PREFIX:
+                    return str(made)
+                return real_mkdtemp(*args, **kwargs)
+
+            with mock.patch.object(run_evals.tempfile, "mkdtemp", mkdtemp):
+                code = run_evals.main([*(["--out", str(out)] if given else []), *argv])
+            return code, made.exists(), out.exists()
+
+    def test_a_refusal_after_the_temp_out_was_made_removes_it_but_never_a_given_one(
+        self,
+    ):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            assert until_init, "a run started"
+            return self.init_line(slash_commands=["compact"]), ""  # skill not loaded
+
+        argv = ["--arms", "D", "--fixtures", "single-script"]
+        self.assertEqual(
+            self.main_in_a_made_tree(spawn, argv, False), (2, False, False)
+        )
+        self.assertEqual(self.main_in_a_made_tree(spawn, argv, True), (2, True, True))
+
+    def test_the_temp_out_stays_once_a_run_has_started(self):
+        def spawn(cmd, cwd, timeout, until_init=False, env=None):
+            if until_init:
+                return self.init_line(slash_commands=self.all_loaded()), ""
+            if "--tools" in cmd:
+                return fake_canary(cmd), ""
+            return json.dumps({"total_cost_usd": 1.0}), ""
+
+        argv = ["--arms", "A", "--fixtures", "single-script"]
+        self.assertEqual(self.main_in_a_made_tree(spawn, argv, False), (0, True, False))
+
     def test_an_out_folder_holding_earlier_runs_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "runs" / "single-script" / "A").mkdir(parents=True)
@@ -3203,6 +3317,49 @@ class SubjectTests(unittest.TestCase):
         self.assertFalse(info["dirty_at_snapshot"])
         self.assertEqual(info["warnings"], [])
 
+    def test_the_snapshot_gets_the_sources_origin_without_credentials(self):
+        cases = {
+            "https://user:tok3n@github.com/o/r.git": "https://github.com/o/r.git",
+            "https://tok3n@github.com/o/r.git": "https://github.com/o/r.git",
+            "https://github.com/o/r.git": "https://github.com/o/r.git",
+            "ssh://git@github.com/o/r.git": "ssh://github.com/o/r.git",
+            "git@github.com:o/r.git": "github.com:o/r.git",
+            "/srv/git/r.git": "/srv/git/r.git",
+        }
+        for url, want in cases.items():
+            with self.subTest(url=url), tempfile.TemporaryDirectory() as tmp:
+                src = git_source(Path(tmp), {"a.txt": "a\n"})
+                subprocess.run(
+                    ["git", "-C", str(src), "remote", "add", "origin", url],
+                    check=True,
+                    env=run_evals._git_env(),
+                )
+                config_before = (src / ".git" / "config").read_bytes()
+                dest = Path(tmp) / "snap"
+                info = run_evals.snapshot_subject(src, dest)
+                self.assertEqual(info["origin"], want)
+                self.assertEqual(
+                    run_evals._git_out(dest, "remote", "-v").split(),
+                    ["origin", want, "(fetch)", "origin", want, "(push)"],
+                )
+                self.assertNotIn("tok3n", (dest / ".git" / "config").read_text())
+                self.assertEqual((src / ".git" / "config").read_bytes(), config_before)
+
+    def test_a_source_with_no_origin_gives_a_snapshot_with_no_remote(self):
+        self.assertIsNone(self.info["origin"])
+        self.assertEqual(run_evals._git_out(self.dest, "remote"), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = git_source(Path(tmp), {"a.txt": "a\n"})
+            # Only `origin` is carried: another remote is not.
+            subprocess.run(
+                ["git", "-C", str(src), "remote", "add", "up", "https://h/o/r"],
+                check=True,
+                env=run_evals._git_env(),
+            )
+            info = run_evals.snapshot_subject(src, Path(tmp) / "snap")
+            self.assertIsNone(info["origin"])
+            self.assertEqual(run_evals._git_out(Path(tmp) / "snap", "remote"), "")
+
     def test_the_answer_key_is_stripped_by_name_and_by_bytes_and_listed(self):
         self.assertEqual(
             self.info["stripped"], ["evals/expectations.json", "notes/renamed-key.txt"]
@@ -3272,6 +3429,12 @@ class SubjectRunTests(unittest.TestCase):
         )
         cls.made, cls.runs = run_evals.prepare(cls.args, cls.out)
         cls.name = "subject-proj"
+
+    def setUp(self):
+        # main() refuses a real run beside a developer's earlier temp trees.
+        patcher = mock.patch.object(run_evals, "earlier_output_trees", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_only_arm_c_runs_for_the_requested_domains_at_the_given_cap_and_depth(self):
         self.assertEqual(
@@ -3618,6 +3781,7 @@ class SubjectRunTests(unittest.TestCase):
                     mock.patch.object(
                         run_evals.tempfile, "mkdtemp", return_value=str(made)
                     ),
+                    contextlib.redirect_stdout(io.StringIO()),
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
                     code = run_evals.main(
@@ -3692,6 +3856,7 @@ class SubjectRunTests(unittest.TestCase):
         self.assertEqual(text.count("# 01 subject-proj / C:hygiene-audit"), 1)
         self.assertNotIn("# 02 ", text)
         self.assertIn("answer key stripped: evals/expectations.json", text)
+        self.assertIn("; remote origin none;", text)
         self.assertNotIn("synthetic", text.split("# 01 ", 1)[1])
 
 

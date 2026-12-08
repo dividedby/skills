@@ -149,8 +149,13 @@ earlier output tree (a `repo-audit-evals-*` folder, or one marked with
 `.repo-audit-evals`, which the runner writes in every `--out`): its findings
 sit outside every deny rule. A folder holding the current `--out` does not
 count. It lists
-those trees and leaves deleting them to you. A dry run without `--out` removes
-the tree it made.
+those trees and leaves deleting them to you. The check runs before the runner
+makes its own temp `--out` (with no folder excluded), again once it exists,
+and once more just before the first run, after the canaries. A temp `--out`
+the runner made is removed on a dry
+run and on every refusal or early exit before the first run starts (a failed
+argument or preflight, a canary that fails), so it never blocks the next run; a
+tree from the first run on is kept, and an `--out` you passed is never removed.
 
 ### Arms
 
@@ -466,6 +471,14 @@ read and the source is not written. So:
 - Untracked and ignored files (`.env`, build output) and the history stay out.
   Uncommitted edits to tracked files are not audited: the report records
   `dirty_at_snapshot` and the source commit.
+- The snapshot's `origin` is the source's `origin` URL (`remote.origin.url`)
+  with any userinfo stripped (`user:token@`, and `git@` of an scp-like URL), so
+  a check that needs a remote, such as the hygiene audit's fleet-standards rows,
+  can tell one exists. It is only a name: nothing is fetched, no credential and
+  no other `.git/config` setting is copied, and no other remote is carried. The
+  plan prints it (`remote origin <url>` or `none`) and `summary.json` records it
+  as `subjects.<target>.origin`. A source with no `origin` gives a snapshot with
+  no remote.
 - `.gitattributes` `export-ignore` and submodules leave tracked files out, and
   a link pointing outside the tree is not copied; the report counts tracked
   against archived files and warns on a mismatch.

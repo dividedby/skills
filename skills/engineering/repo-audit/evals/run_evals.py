@@ -36,6 +36,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -842,14 +843,38 @@ def _snapshot_git(dest: Path, *args: str) -> None:
         )
 
 
+def strip_userinfo(url: str) -> str:
+    """url without any user or user:token before the host, so no credential is
+    recorded or copied. A scheme URL loses its userinfo; an scp-like
+    `user@host:path` loses `user@`; a local path is returned as it is."""
+    if "://" in url:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.netloc.rpartition("@")[2]
+        return urllib.parse.urlunsplit(parts._replace(netloc=host))
+    head, colon, rest = url.partition(":")
+    if colon and "/" not in head and "@" in head:
+        return head.rpartition("@")[2] + colon + rest
+    return url
+
+
+def source_origin(repo: Path) -> str | None:
+    """repo's `origin` URL as configured, minus any userinfo; None with no origin.
+    Read from the config only: nothing is fetched and no other setting is read."""
+    url = _git_out(repo, "config", "--get", "remote.origin.url").strip()
+    return strip_userinfo(url) if url else None
+
+
 def snapshot_subject(repo: Path, dest: Path) -> dict[str, Any]:
     """Copy repo's HEAD into dest as a new one-commit git repo, without the answer key.
 
     Only `git archive HEAD` reads repo: untracked and ignored files (.env, build
     output) and the history stay out, and the source is not written. Any
     expectations.json or file with the key's bytes is removed from the copy and
-    listed. Returns what the report records, plus `snapshot`, the dest tree's
-    snapshot_repo, which the runner compares after the runs.
+    listed. The copy's `origin` is the source's origin URL without userinfo (none
+    when the source has none), so a remote-dependent check can tell a remote
+    exists; it is never fetched. Returns what the report records, plus
+    `snapshot`, the dest tree's snapshot_repo, which the runner compares after
+    the runs.
     """
     head = _git_out(repo, "rev-parse", "HEAD").strip()
     dirty = bool(_git_out(repo, "status", "--porcelain").strip())
@@ -899,10 +924,14 @@ def snapshot_subject(repo: Path, dest: Path) -> dict[str, Any]:
     _snapshot_git(dest, "init", "-q", "--template=", "-b", "main")
     _snapshot_git(dest, "add", "-A", "--force")
     _snapshot_git(dest, "commit", "-q", "--allow-empty", "-m", f"snapshot of {head}")
+    origin = source_origin(repo)
+    if origin:
+        _snapshot_git(dest, "remote", "add", "--", "origin", origin)
     snap = snapshot_repo(dest)
     return {
         "source": str(repo),
         "head": head,
+        "origin": origin,
         "dirty_at_snapshot": dirty,
         "stripped": stripped,
         "tracked_files": tracked,
@@ -1381,13 +1410,14 @@ def out_write_denied(out: Path) -> list[Path]:
     return [out / ARCHIVE_DIR, out / "plugins", out / "fixtures", out / SUBJECT_DIR]
 
 
-def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
+def earlier_output_trees(current: Path | None, base: Path | None = None) -> list[Path]:
     """Output trees an earlier invocation left in the temp folder: a
     repo-audit-evals-* folder, or one holding OUT_MARKER, other than current.
     Their findings sit outside every deny rule, so the runner will not start
-    while one exists; it never deletes them itself."""
+    while one exists; it never deletes them itself. `current` None (no output
+    folder made yet) excludes nothing."""
     bases = [Path(base)] if base else [Path(tempfile.gettempdir()), *TEMP_BASES]
-    here = current.resolve()
+    here = current.resolve() if current is not None else None
     seen: set[Path] = set()
     found = []
     for top in bases:
@@ -1404,7 +1434,7 @@ def earlier_output_trees(current: Path, base: Path | None = None) -> list[Path]:
                     continue
                 # The current tree, or a folder holding it, is not an earlier one.
                 real = path.resolve()
-                if real == here or real in here.parents:
+                if here is not None and (real == here or real in here.parents):
                     continue
                 if path.name.startswith(OUT_PREFIX) or (path / OUT_MARKER).exists():
                     found.append(path)
@@ -2628,6 +2658,7 @@ def print_plan(
     for name, info in getattr(args, "subject_info", {}).items():
         print(
             f"subject {name}: {info['source']} at {info['head'][:12]}"
+            f"; remote origin {info['origin'] or 'none'}"
             + (
                 " (uncommitted changes are not audited)"
                 if info["dirty_at_snapshot"]
@@ -2692,6 +2723,19 @@ def print_plan(
         )
 
 
+def _refuse_earlier_trees(current: Path | None) -> bool:
+    """Print the refusal and return True when an earlier output tree exists."""
+    earlier = earlier_output_trees(current)
+    if earlier:
+        print(
+            "error: earlier output trees sit in the temp folder, outside every "
+            "deny rule, so a run could read their findings; delete them first: "
+            + ", ".join(str(p) for p in earlier),
+            file=sys.stderr,
+        )
+    return bool(earlier)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     expectations = json.loads((HERE / ANSWER_KEY).read_text(encoding="utf-8"))
@@ -2699,13 +2743,30 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print(f"error: {'; '.join(problems)}", file=sys.stderr)
         return 2
-    out = args.out or Path(tempfile.mkdtemp(prefix="repo-audit-evals-"))
+    # Before anything is made, so a refusal leaves no tree of its own behind;
+    # with no --out yet there is no current tree to exclude.
+    if not args.dry_run and _refuse_earlier_trees(args.out):
+        return 2
+    out = args.out or Path(tempfile.mkdtemp(prefix=OUT_PREFIX))
+    args.keep_out = False
+    try:
+        # Again against the real folder, in case a tree appeared meanwhile; the
+        # temp folder just made is the current one and is removed below.
+        if not args.dry_run and args.out is None and _refuse_earlier_trees(out):
+            return 2
+        return _main(args, out, expectations)
+    finally:
+        # A tree the runner made itself holds nothing to keep until the first run
+        # starts, and would block the next run. A --out the user passed stays.
+        if args.out is None and not args.keep_out and out.exists():
+            shutil.rmtree(out, ignore_errors=True)
+            print(f"removed the output folder {out}: no run was started")
+
+
+def _main(args: argparse.Namespace, out: Path, expectations: dict) -> int:
     try:
         made, runs = prepare(args, out)
     except BaseException as err:
-        if args.out is None:
-            # A tree the runner made itself, which would block the next run.
-            shutil.rmtree(out, ignore_errors=True)
         expected = (fixtures.FixtureError, PlanError, OSError, KeyError, ValueError)
         if not isinstance(err, expected):
             raise
@@ -2792,15 +2853,6 @@ def _run(
             print(f"removed the dry run's output folder {out}")
         return 0
 
-    earlier = earlier_output_trees(out)
-    if earlier:
-        print(
-            "error: earlier output trees sit in the temp folder, outside every deny "
-            "rule, so a run could read their findings; delete them first: "
-            + ", ".join(str(p) for p in earlier),
-            file=sys.stderr,
-        )
-        return 2
     longest_spawn_s = max(args.timeout_min * 60, PREFLIGHT_TIMEOUT_S * 3)
     for stale in sweep_child_tmps(longest_spawn_s + SWEEP_MARGIN_S):
         print(f"removed a stale temp folder from a killed run: {stale}")
@@ -2870,6 +2922,11 @@ def _run(
             return 2
         print(f"canary {run.arm}: no user-level config loads")
 
+    # A tree that appeared during prepare, preflight or the canaries.
+    if _refuse_earlier_trees(out):
+        return 2
+    # Every refusal is behind us: from here the tree holds the runs' output.
+    args.keep_out = True
     results: list[RunResult] = []
     not_run: list[Planned] = []
     for i, run in enumerate(runs):
