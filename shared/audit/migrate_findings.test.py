@@ -78,6 +78,46 @@ class MigrateSampleTests(unittest.TestCase):
             self.assertEqual((f["domain"], f["check_id"]), (old["area"], check))
 
 
+class PlannedMethodsTests(unittest.TestCase):
+    """`planned_methods` on a coverage row is additive: v1 documents never have it."""
+
+    def _with_planned(self) -> dict:
+        v2 = mf.migrate(SAMPLE)
+        v2["coverage"][0]["planned_methods"] = ["lint", "tests", "build"]
+        v2["coverage"][0]["skipped_methods"] = [
+            {"method": "build", "reason": "Needs X"}
+        ]
+        return v2
+
+    def test_a_v2_document_with_planned_methods_validates(self):
+        self.assertEqual(mf.validate(self._with_planned()), [])
+
+    def test_planned_methods_must_be_a_list_of_strings(self):
+        for bad in ("lint", [1], [["lint"]]):
+            with self.subTest(bad=bad):
+                v2 = self._with_planned()
+                v2["coverage"][0]["planned_methods"] = bad
+                self.assertNotEqual(mf.validate(v2), [])
+
+    def test_the_field_survives_downgrade_then_migrate(self):
+        v2 = self._with_planned()
+        back = mf.downgrade(v2)
+        self.assertEqual(
+            back["coverage"][0]["planned_methods"], ["lint", "tests", "build"]
+        )
+        again = mf.migrate(back)
+        self.assertEqual(mf.validate(again), [])
+        self.assertEqual(again["coverage"], v2["coverage"])
+
+    def test_a_migrated_v1_document_has_no_field_and_passes_the_lenient_gate(self):
+        import status
+
+        v2 = mf.migrate(SAMPLE)
+        for row in v2["coverage"]:
+            self.assertNotIn("planned_methods", row)
+        self.assertEqual(status.verdict_problems(v2), [])
+
+
 class PlaceholderTests(unittest.TestCase):
     def test_subject_commit_comes_from_the_profile(self):
         for f in mf.migrate(SAMPLE)["findings"]:
