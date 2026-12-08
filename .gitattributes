@@ -1,0 +1,3 @@
+# Audit helper bundles: copies of shared/audit/ made by
+# scripts/build-audit-bundles.py and checked in CI with --check.
+skills/*/*/shared/** linguist-generated
