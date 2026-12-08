@@ -1324,7 +1324,9 @@ class VerdictGateTests(unittest.TestCase):
 
     def test_playbook_runs_the_gate_before_writing(self):
         playbook = (HERE / "playbook.md").read_text(encoding="utf-8")
-        self.assertIn("python3 shared/status.py check-verdicts", playbook)
+        self.assertIn(
+            "python3 shared/status.py check-verdicts --require-planned", playbook
+        )
 
     def test_rollup_passes_the_gate(self):
         import itertools
@@ -1350,7 +1352,89 @@ class VerdictGateTests(unittest.TestCase):
                     "scorecard": {"areas": [out["area"]], "packages": []},
                     "coverage": [out["coverage"]],
                 }
-                self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
+                self.assertEqual(
+                    VERDICT_GATE.verdict_problems(doc, require_planned=True), []
+                )
+
+
+def rows_of(states: dict[str, str]) -> list[Any]:
+    """One row per check: `states` by check id, the rest passing."""
+    return [
+        checks.CheckResult(c, states.get(c, "pass"), "no runner") for c in checks.BASIS
+    ]
+
+
+GAPS = ["removed-behaviour-survives", "assertion-free-test", "tautological-assertion"]
+
+
+class PlannedMethodsTests(unittest.TestCase):
+    """Planned methods are the code's catalogue; a majority skipped is Not assessed."""
+
+    def test_a_med_finding_with_most_methods_skipped_is_not_assessed(self):
+        found = [finding(severity="med")]
+        cases = {
+            "3 of 5 skipped": ({c: "not-assessed" for c in GAPS}, "not_assessed"),
+            "2 of 4 skipped is a tie": (
+                {
+                    GAPS[0]: "not-assessed",
+                    GAPS[1]: "error",
+                    "duplicate-failure-mode": "not-applicable",
+                },
+                "ready_with_fixes",
+            ),
+        }
+        for label, (states, want) in cases.items():
+            with self.subTest(label):
+                out = checks.rollup(rows_of(states), found)
+                self.assertEqual(out["area"]["verdict"], want)
+
+    def test_the_reason_counts_the_skipped_methods(self):
+        rows = rows_of({c: "not-assessed" for c in GAPS})
+        out = checks.rollup(rows, [finding(severity="med")])
+        self.assertEqual(
+            out["area"]["not_assessed_reason"],
+            "3 of 5 planned methods not run: no runner",
+        )
+        self.assertEqual(len(out["coverage"]["skipped_methods"]), 3)
+        self.assertEqual(len(out["coverage"]["planned_methods"]), 5)
+
+    def test_a_blocker_stays_not_ready_with_most_methods_skipped(self):
+        out = checks.rollup(
+            rows_of({c: "not-assessed" for c in GAPS}), [finding(severity="blocker")]
+        )
+        self.assertEqual(out["area"]["verdict"], "not_ready")
+
+    def test_a_check_with_no_row_is_planned_and_skipped(self):
+        out = checks.rollup([checks.CheckResult("assertion-free-test", "pass")], [])
+        cover = out["coverage"]
+        self.assertEqual(sorted(cover["planned_methods"]), sorted(checks.BASIS))
+        self.assertEqual(
+            sorted(m["method"] for m in cover["skipped_methods"]),
+            sorted(set(checks.BASIS) - {"assertion-free-test"}),
+        )
+        self.assertEqual(out["area"]["verdict"], "not_assessed")
+
+    def test_a_not_applicable_row_is_in_neither_list(self):
+        rows = [
+            checks.CheckResult("assertion-free-test", "pass"),
+            checks.CheckResult("tautological-assertion", "not-applicable", "no tests"),
+        ]
+        cover = checks.rollup(rows, [])["coverage"]
+        self.assertNotIn("tautological-assertion", cover["planned_methods"])
+        self.assertNotIn(
+            "tautological-assertion", [m["method"] for m in cover["skipped_methods"]]
+        )
+
+    def test_an_error_row_is_skipped_and_the_mutation_row_is_counted(self):
+        rows = [
+            checks.CheckResult("assertion-free-test", "error", "runner crashed"),
+            checks.CheckResult(checks.MUTATION_ROW, "not-assessed", "not requested"),
+        ]
+        skipped = [
+            m["method"] for m in checks.rollup(rows, [])["coverage"]["skipped_methods"]
+        ]
+        self.assertIn("assertion-free-test", skipped)
+        self.assertIn(checks.MUTATION_ROW, skipped)
 
 
 if __name__ == "__main__":

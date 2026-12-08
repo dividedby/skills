@@ -622,6 +622,15 @@ class ExpectationTests(unittest.TestCase):
                 self.assertTrue(card["applies"])
                 self.assertTrue(cover["read"])
                 self.assertEqual(cover["skipped_methods"], skipped)
+                self.assertEqual(
+                    cover["planned_methods"],
+                    [
+                        r["check_id"]
+                        for r in exp["checks"]
+                        if r["status"] != "not-applicable"
+                    ],
+                )
+                self.assertEqual(status.verdict_problems(doc, require_planned=True), [])
                 # ran: some decided check rests on running the repo's code (the
                 # suite against removals in scratch), whether or not it found anything.
                 ran_checks = [

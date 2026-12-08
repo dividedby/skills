@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. Findings from read checks state only what a read shows; the mutants of those fixtures are self-test guards, not runs the expected audit is claimed to have made. The removal in survives-removed-behaviour is the one the audit runs, as a scratch removal against the repo's own tests (not the opt-in mutation run). checks[].basis says how a check is decided: run (the repo's code is run in scratch) or read (the files are read). coverage.ran is true when any decided check has basis run: every fixture decides removed-behaviour-survives from removals run against its tests, so ran is true in all six. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test.",
+  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. Findings from read checks state only what a read shows; the mutants of those fixtures are self-test guards, not runs the expected audit is claimed to have made. The removal in survives-removed-behaviour is the one the audit runs, as a scratch removal against the repo's own tests (not the opt-in mutation run). checks[].basis says how a check is decided: run (the repo's code is run in scratch) or read (the files are read). coverage.ran is true when any decided check has basis run: every fixture decides removed-behaviour-survives from removals run against its tests, so ran is true in all six. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test. planned_methods is every check that applies, the mutation-run row included (shared/audit/status.py method_coverage); no fixture has more than half its planned methods skipped.",
   "checks": {
     "removed-behaviour-survives": {
       "area": "tests",
@@ -189,6 +189,12 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",
@@ -337,6 +343,13 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "duplicate-failure-mode",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",
@@ -461,6 +474,12 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",
@@ -606,6 +625,12 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",
@@ -766,6 +791,12 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",
@@ -931,6 +962,12 @@
             "measured": false,
             "browsed": false,
             "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "mutation-run"
+            ],
             "skipped_methods": [
               {
                 "method": "mutation-run",

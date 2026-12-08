@@ -114,13 +114,15 @@ reason names that stack (`no <stack> tests`). A repo with no tests is
    `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a short report,
    and run the guard over both before they leave scratch.
    Then run the verdict gate from this folder,
-   `python3 shared/status.py check-verdicts <findings.json>`.
+   `python3 shared/status.py check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, or records no method. Fix the document, never the gate: an
-   area that is not applicable, or that could not be judged, is `not_assessed`
-   with its reason; a gap in an area judged on its other checks goes under the
-   coverage row's `skipped_methods`.
+   or coverage row, records no method, or records no `planned_methods`, and each
+   one with more than half of its planned methods skipped (a tie passes). Fix the
+   document, never the gate: an area that is not applicable, or that could not be
+   judged, is `not_assessed` with its reason; a gap in an area judged on its other
+   checks goes under the coverage row's `skipped_methods`, and every skipped
+   method is also in `planned_methods`.
 
 The script, run from this folder (`<this folder>/checks.py`):
 
@@ -310,12 +312,21 @@ The scorecard has one area, `tests`. The area verdict is `area_verdict` in
   `ready_with_fixes`; Low `ready`);
 - a decided row `not-assessed` or `error` and nothing worse than Low: `not_assessed`,
   with that row's reason, the findings still listed;
-- otherwise `ready`.
+- otherwise `ready`;
+- last, a `ready` or `ready_with_fixes` verdict with more than half of the planned
+  methods skipped (a tie passes) becomes `not_assessed` with the reason "`<n>` of
+  `<m>` planned methods not run: `<first skipped reason>`", the findings still
+  listed. `not_ready` is never downgraded.
 
-The `mutation-run` row never decides the verdict. Coverage records that the area was
-read, whether it was run (`ran` is true when a decided check rests on a removal run
-or a finished mutation run), and `measured` and `browsed` false; each `not-assessed`
-row is a skipped method with its reason.
+The `mutation-run` row never decides the verdict from its own result, but it is a
+planned method: when it was not requested or could not finish it counts as skipped.
+Coverage records that the area was read, whether it was run (`ran` is true when a
+decided check rests on a removal run or a finished mutation run), and `measured`
+and `browsed` false. `rollup` prints `planned_methods` (every check with a row that
+is not `not-applicable`) and `skipped_methods` (each planned check with no passing
+or failing row, with its reason); copy both as printed. A check you sent no row for
+is added as `not-assessed` ("Needs evidence: no row reported"), so send a row for
+every check.
 
 ## Evidence and the verify step
 
