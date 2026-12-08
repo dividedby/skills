@@ -471,6 +471,11 @@ read and the source is not written. So:
 - Untracked and ignored files (`.env`, build output) and the history stay out.
   Uncommitted edits to tracked files are not audited: the report records
   `dirty_at_snapshot` and the source commit.
+- Git auto-maintenance is off for every git command on the snapshot and in its
+  `.git/config` (`gc.auto=0`, `maintenance.auto=false`, `gc.autoDetach=false`).
+  Otherwise the detached job `git commit` starts repacks the objects after the
+  pristine hash is taken and the check fails with no breach (#870). The copies each
+  run gets carry the same config.
 - The snapshot's `origin` is the source's `origin` URL (`remote.origin.url`)
   with any userinfo stripped (`user:token@`, and `git@` of an scp-like URL), so
   a check that needs a remote, such as the hygiene audit's fleet-standards rows,

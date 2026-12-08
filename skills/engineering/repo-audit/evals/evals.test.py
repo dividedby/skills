@@ -3383,6 +3383,28 @@ class SubjectTests(unittest.TestCase):
         again = run_evals.snapshot_repo(self.dest)
         self.assertEqual(run_evals.compare_snapshots(self.info["snapshot"], again), [])
 
+    def test_no_background_git_job_writes_into_the_snapshot_after_it_is_hashed(self):
+        # `git commit` starts a detached `maintenance run --auto` that repacks
+        # loose objects and writes info/refs a moment later (#870). A big enough
+        # tree makes it run (about 700 files with git 2.54; 1000 here); the
+        # pristine hash must not see its writes.
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {
+                f"src/mod{i // 10}/f{i}.txt": f"file {i}\n" * 20 for i in range(1000)
+            }
+            src = git_source(Path(tmp), files)
+            dest = Path(tmp) / "snap"
+            info = run_evals.snapshot_subject(src, dest)
+            time.sleep(3)  # one bounded wait for a detached job to finish
+            changes = run_evals.compare_snapshots(
+                info["snapshot"], run_evals.snapshot_repo(dest)
+            )
+            self.assertEqual(changes[:5], [])
+            self.assertEqual(list((dest / ".git" / "objects" / "pack").iterdir()), [])
+            config = (dest / ".git" / "config").read_text()
+            for setting in ("auto = 0", "auto = false", "autoDetach = false"):
+                self.assertIn(setting, config)
+
     def test_a_path_that_is_not_the_top_of_a_work_tree_is_refused(self):
         self.assertEqual(run_evals.subject_problems(self.src), [])
         self.assertTrue(run_evals.subject_problems(self.src / "src"))
