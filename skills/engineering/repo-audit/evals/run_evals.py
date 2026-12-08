@@ -2922,6 +2922,9 @@ def _run(
             return 2
         print(f"canary {run.arm}: no user-level config loads")
 
+    # A tree that appeared during prepare, preflight or the canaries.
+    if _refuse_earlier_trees(out):
+        return 2
     # Every refusal is behind us: from here the tree holds the runs' output.
     args.keep_out = True
     results: list[RunResult] = []
