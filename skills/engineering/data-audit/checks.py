@@ -23,11 +23,18 @@ carries no revision is an `error`, never a pass. Statuses and run states are
 those of shared/status.py, the bundled shared/audit/status.py, resolved from
 ${CLAUDE_SKILL_DIR}/shared (this folder's `shared/` when the variable is unset).
 
-Run: python3 checks.py --candidates FILE [--reads FILE] [--cap N]
+The seven data-integrity checks are judged by the model, which hands its results
+in with `--judged` (`check_id`, `status`, `reason`). With them the document's
+`coverage` lists, per area, every check that applies as a planned method and each
+planned check with no pass or fail as skipped, so the model copies both lists and
+cannot shorten them; an area with more than half its planned methods skipped is
+`mostly_skipped` and carries the Not-assessed reason to use.
+
+Run: python3 checks.py --candidates FILE [--reads FILE] [--judged FILE] [--cap N]
      python3 checks.py --validate-facts FILE
 Prints one JSON document: the run state, the finding keys, the two external-facts
-checks, the source plan, the result records and the area verdict. The second form
-checks a list of result records for the three fields AC-11-3 requires.
+checks, the source plan, the result records and the per-area coverage. The second
+form checks a list of result records for the three fields AC-11-3 requires.
 """
 
 from __future__ import annotations
@@ -37,7 +44,7 @@ import importlib.util
 import json
 import os
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -48,6 +55,22 @@ from urllib.parse import urlsplit, urlunsplit
 FALLBACK_CAP = 30
 NO_PROGRAM_VALUES = "no hard-coded program values"
 CHECK_IDS = ("external-facts-by-source", "uncited-program-value")
+# The checks the model judges and hands in with --judged, and the area of each.
+MODEL_CHECK_IDS = (
+    "schema-drift",
+    "idempotent-ingest",
+    "pagination-complete",
+    "time-zone-boundary",
+    "rounding-boundary",
+    "source-unavailable-handling",
+    "sync-deletion-safety",
+)
+AREA_OF = {
+    **{check: "data-integrity" for check in MODEL_CHECK_IDS},
+    **{check: "external-facts" for check in CHECK_IDS},
+}
+AREAS = ("data-integrity", "external-facts")
+NO_JUDGMENT = "Needs the model's result for this check"
 VERDICTS = ("not_ready", "ready_with_fixes", "ready", "not_assessed")
 UNAVAILABLE = "official source unavailable"
 # The verdict a finding's severity sets for its area, by the worst finding.
@@ -579,8 +602,62 @@ def run_state(results: Iterable[CheckResult]) -> str:
     return "complete"
 
 
+def judged_rows(raw: Any) -> list[CheckResult]:
+    """One row per model-judged check, from a `--judged` list of `{check_id,
+    status, reason}`. A check with no entry is `not-assessed`: it is planned and
+    skipped, never a pass. An id outside `MODEL_CHECK_IDS`, an id given twice and
+    a status that is not a check status are errors (ValueError)."""
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValueError("judged results must be a JSON list")
+    given: dict[str, CheckResult] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("a judged result must be an object")
+        check = item.get("check_id")
+        if check not in MODEL_CHECK_IDS:
+            raise ValueError(f"unknown judged check id {check!r}")
+        if check in given:
+            raise ValueError(f"judged check {check} is listed twice")
+        given[check] = CheckResult(check, item.get("status"), item.get("reason"))
+    return [
+        given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
+        for c in MODEL_CHECK_IDS
+    ]
+
+
+def area_coverage(rows: Iterable[CheckResult]) -> list[dict[str, Any]]:
+    """Per area, the planned and skipped methods of its rows (`status.method_coverage`)
+    and, when more than half were skipped, the Not-assessed reason to give the area."""
+    items = list(rows)
+    out = []
+    for area in AREAS:
+        planned, skipped = _status.method_coverage(
+            (r.check_id, r.status, r.reason)
+            for r in items
+            if AREA_OF[r.check_id] == area
+        )
+        most = _status.mostly_skipped(len(planned), len(skipped))
+        out.append(
+            {
+                "area": area,
+                "planned_methods": planned,
+                "skipped_methods": skipped,
+                "mostly_skipped": most,
+                "not_assessed_reason": _status.skipped_reason(planned, skipped)
+                if most
+                else None,
+            }
+        )
+    return out
+
+
 def area_verdict(
-    rows: Iterable[CheckResult], severities: Iterable[str]
+    rows: Iterable[CheckResult],
+    severities: Iterable[str],
+    planned: Sequence[str] = (),
+    skipped: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """The scorecard entry for one area from its check rows and its findings'
     severities. Every row not applicable: the area does not apply and is
@@ -588,7 +665,10 @@ def area_verdict(
     `not_ready`, high or med `ready_with_fixes`, low `ready`). A row that is
     not-assessed or error makes the area `not_assessed` with that row's reason
     unless a finding already sets a worse verdict: a fact nobody could read is
-    never `ready`, so a Low finding never overrides it (the findings still list)."""
+    never `ready`, so a Low finding never overrides it (the findings still list).
+    Last, a `ready` or `ready_with_fixes` verdict with more than half of the
+    `planned` methods in `skipped` becomes `not_assessed` with the count in its
+    reason (`status.settle_verdict`); `not_ready` is never downgraded."""
     items = list(rows)
     ranked = sorted(severities, key=list(SEVERITY_VERDICT).index)
     if all(r.status == NOT_APPLICABLE for r in items):
@@ -600,23 +680,20 @@ def area_verdict(
         }
     if not ranked and any(r.status == FAIL for r in items):
         raise ValueError("a failed check has no finding")
-    skipped = [r for r in items if r.status in (NOT_ASSESSED, ERROR)]
+    gaps = [r for r in items if r.status in (NOT_ASSESSED, ERROR)]
     verdict = SEVERITY_VERDICT[ranked[0]] if ranked else "ready"
-    if verdict != "ready":
-        return {"applies": True, "verdict": verdict, "not_assessed_reason": None}
-    if skipped:
-        return {
-            "applies": True,
-            "verdict": "not_assessed",
-            "not_assessed_reason": skipped[0].reason,
-        }
-    return {"applies": True, "verdict": "ready", "not_assessed_reason": None}
+    reason = None
+    if verdict == "ready" and gaps:
+        verdict, reason = "not_assessed", gaps[0].reason
+    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped)
+    return {"applies": True, "verdict": verdict, "not_assessed_reason": reason}
 
 
 def run(
     candidates: list[Candidate],
     reads: Mapping[tuple[str, int], Mapping[str, Any]] | None = None,
     cap: int = FALLBACK_CAP,
+    judged: Any = None,
 ) -> dict[str, Any]:
     plan = plan_sources(candidates, cap)
     results = source_results(plan, reads)
@@ -630,6 +707,7 @@ def run(
         "checks": [r.as_dict() for r in rows],
         "plan": plan.as_dict(),
         "external_facts": results,
+        "coverage": area_coverage([*judged_rows(judged), *rows]),
     }
 
 
@@ -650,6 +728,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--candidates", help="JSON list of collected program values")
     parser.add_argument("--reads", help="JSON list of source reads")
+    parser.add_argument(
+        "--judged",
+        help="JSON list of the model-judged checks' check_id, status, reason",
+    )
     parser.add_argument("--cap", type=int, default=FALLBACK_CAP)
     parser.add_argument(
         "--validate-facts", help="JSON list of result records to check (AC-11-3)"
@@ -672,7 +754,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--candidates or --validate-facts is required")
         candidates = [Candidate.from_dict(c) for c in _load_json(args.candidates)]
         reads = reads_from(_load_json(args.reads)) if args.reads else None
-        print(json.dumps(run(candidates, reads, args.cap), indent=2))
+        judged = _load_json(args.judged) if args.judged else None
+        print(json.dumps(run(candidates, reads, args.cap, judged), indent=2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         # Unreadable input is an error, never a pass.
         rows = [
@@ -687,6 +770,7 @@ def main(argv: list[str] | None = None) -> int:
                     "checks": [r.as_dict() for r in rows],
                     "plan": None,
                     "external_facts": [],
+                    "coverage": area_coverage([*judged_rows(None), *rows]),
                 },
                 indent=2,
             )

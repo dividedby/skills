@@ -358,6 +358,14 @@ class ExpectationTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(migrate_findings.validate(exp["findings_json"]), [])
 
+    def test_each_findings_json_passes_the_strict_verdict_gate(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    status.verdict_problems(exp["findings_json"], require_planned=True),
+                    [],
+                )
+
     def test_the_validator_rejects_a_broken_document(self):
         doc = copy.deepcopy(FIXTURE_EXPECTATIONS["stale-schema"]["findings_json"])
         doc["findings"][0]["severity"] = "critical"
@@ -508,9 +516,14 @@ class ExpectationTests(unittest.TestCase):
             self.assertEqual(card["verdict"], "not_assessed")
             self.assertTrue(card["not_assessed_reason"].startswith("Not applicable"))
             self.assertFalse(cover["read"])
+            self.assertEqual(cover["planned_methods"], [])
             return
         self.assertTrue(card["applies"])
         self.assertTrue(cover["read"])
+        self.assertEqual(
+            cover["planned_methods"],
+            [r["check_id"] for r in rows if r["status"] != "not-applicable"],
+        )
         self.assertEqual(cover["skipped_methods"], skipped)
         self.assertEqual(card["top_finding"], findings[0]["id"] if findings else None)
         if findings:
