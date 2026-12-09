@@ -789,7 +789,10 @@ class WriteCli(unittest.TestCase):
         self.assertIn(
             f"{card['area']}: {card['verdict']} with no planned_methods", proc.stderr
         )
-        self.assertIn("Reinstall all ten skill folders together", proc.stderr)
+        self.assertIn(
+            "Update the dividedby-skills plugin, or reinstall repo-audit and every audit skill",
+            proc.stderr,
+        )
         self.assertFalse(self.out.exists())
 
     def test_the_reinstall_hint_is_only_for_missing_planned_methods(self):

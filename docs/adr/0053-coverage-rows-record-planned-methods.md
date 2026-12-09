@@ -85,6 +85,8 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
 - Done under #872: the modules emit and settle the field, and `repo-audit`'s
   aggregator calls the strict gate. A module folder installed before the field
   existed writes rows without it and the aggregator refuses them; the refusal tells
-  the user to reinstall all ten skill folders together.
+  the user to update the plugin, or to reinstall `repo-audit` and the audit skills
+  they use together (`test-audit` and `research-audit` have no `SKILL.md`, so only
+  the plugin carries them).
 - Binding the written document to what `checks.py` printed (a check that each area's
   verdict and both lists equal the printed ones) is not decided here.

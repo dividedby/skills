@@ -4,9 +4,12 @@
 `shared/audit/migrate_findings.test.py` relies on that. A v2 copy of it that is to
 pass `aggregate.py write` (which runs `verdict_problems(require_planned=True)`)
 needs the lists a module prints, so a test calls `with_planned_methods` on its
-migrated copy. The ids are each area's catalogue in the module that owns it; the
-two rows with no catalogue plan `read`. A method the orchestrator adds to
-`skipped_methods` (the go-public reason, the benchmark) is planned too.
+migrated copy. The ids are each area's catalogue in the module that owns it
+(`evals.test.py` ties them to the modules' `checks.py`). `code-quality` and
+`privacy` are rated in the sample but no module writes a row for them, so they
+plan only `read`; they stay because each holds a pass verdict. A method the
+orchestrator adds to `skipped_methods` (the go-public reason, the benchmark) is
+planned too.
 
 Standard library only.
 """

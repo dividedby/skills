@@ -573,10 +573,11 @@ def _load_shared(name: str, attr: str) -> Callable[..., list[str]] | None:
 # A skill folder copied before the modules wrote `planned_methods` keeps the old
 # playbook, so its rows reach the strict gate without the field.
 REINSTALL_HINT = (
-    "planned_methods missing: a module skill folder installed before this "
-    "version of repo-audit writes coverage rows without it. Reinstall all ten "
-    "skill folders together (repo-audit and its nine modules) and re-run the "
-    "module; do not add the field by hand"
+    "planned_methods missing: an audit skill installed before this version of "
+    "repo-audit writes coverage rows without it. Update the dividedby-skills "
+    "plugin, or reinstall repo-audit and every audit skill you use together "
+    "(test-audit and research-audit are modules, installed only by the plugin), "
+    "then re-run the module; do not add the field by hand"
 )
 
 
