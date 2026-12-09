@@ -1,0 +1,69 @@
+"""The sample's coverage rows as a current module prints them, for the strict gate.
+
+`sample-findings.json` is a 1.x document: it has no `planned_methods`, and
+`shared/audit/migrate_findings.test.py` relies on that. A v2 copy of it that is to
+pass `aggregate.py write` (which runs `verdict_problems(require_planned=True)`)
+needs the lists a module prints, so a test calls `with_planned_methods` on its
+migrated copy. The ids are each area's catalogue in the module that owns it; the
+two rows with no catalogue plan `read`. A method the orchestrator adds to
+`skipped_methods` (the go-public reason, the benchmark) is planned too.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+ARCHITECTURE = [
+    "boundary-crossing",
+    "change-coupling",
+    "dependency-direction",
+    "failure-isolation",
+    "import-cycle",
+    "pass-through-layer",
+    "state-ownership",
+    "test-seam",
+]
+
+PLANNED = {
+    "code-quality": ["read"],
+    "architecture": ARCHITECTURE,
+    "tests": [
+        "assertion-free-test",
+        "duplicate-failure-mode",
+        "mutation-run",
+        "removed-behaviour-survives",
+        "tautological-assertion",
+    ],
+    "security": [
+        "dependency-advisories",
+        "object-authorization",
+        "secrets-in-repo",
+        "untrusted-instructions",
+        "go-public feasibility",
+    ],
+    "privacy": ["read"],
+    "performance": ["lab-lcp-regression", "benchmark"],
+    "external-facts": ["external-facts-by-source", "uncited-program-value"],
+}
+
+# test-audit plans `mutation-run` and skips it when no mutation run was requested
+TESTS_SKIPPED = {
+    "method": "mutation-run",
+    "reason": "Needs a mutation run: not requested",
+}
+
+
+def with_planned_methods(doc: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a v2 sample document whose rated coverage rows carry `planned_methods`."""
+    out = copy.deepcopy(doc)
+    for row in out["coverage"]:
+        area = row["area"]
+        if area not in PLANNED:
+            continue
+        row["planned_methods"] = list(PLANNED[area])
+        if area == "tests":
+            row["skipped_methods"] = [dict(TESTS_SKIPPED)]
+    return out

@@ -10,14 +10,15 @@ sits beside it.
 
 ## What is here
 
-| File                   | Purpose                                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `fixtures.py`          | Generates the six fixtures and two clean twins as git repos into a folder you name. Deterministic: same commit SHAs each run         |
-| `expectations.json`    | Per fixture: type, tier, applicable areas, and the planted findings to match by `key`                                                |
-| `findings_check.py`    | Expectation checks and the v2 measures, pure functions on top of `../findings_core.py` (validator, `diff_runs`), which it re-exports |
-| `sample-findings.json` | A schema-valid sample that passes `single-script` at `quick`; the self-test's input                                                  |
-| `evals.test.py`        | CI self-test: no `claude` call, stdlib and `git` only, about 3-5 s                                                                   |
-| `run_evals.py`         | The paid four-arm runner ([Run the runner](#run-the-runner))                                                                         |
+| File                   | Purpose                                                                                                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fixtures.py`          | Generates the six fixtures and two clean twins as git repos into a folder you name. Deterministic: same commit SHAs each run                                                     |
+| `expectations.json`    | Per fixture: type, tier, applicable areas, and the planted findings to match by `key`                                                                                            |
+| `findings_check.py`    | Expectation checks and the v2 measures, pure functions on top of `../findings_core.py` (validator, `diff_runs`), which it re-exports                                             |
+| `sample-findings.json` | A schema-valid sample that passes `single-script` at `quick`; the self-test's input                                                                                              |
+| `sample_planned.py`    | Adds the `planned_methods` a current module prints to a v2 copy of the sample, for tests that run `aggregate.py write` (its strict gate); the sample itself stays a 1.x document |
+| `evals.test.py`        | CI self-test: no `claude` call, stdlib and `git` only, about 3-5 s                                                                                                               |
+| `run_evals.py`         | The paid four-arm runner ([Run the runner](#run-the-runner))                                                                                                                     |
 
 Run the self-test: `python3 -B skills/engineering/repo-audit/evals/evals.test.py`.
 CI's `gate` job runs it with the other `*.test.py` files.

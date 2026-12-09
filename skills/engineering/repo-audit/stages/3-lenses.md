@@ -179,7 +179,12 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
    `aggregate.py write` builds `findings.json` from these findings, and
    `render.py` turns that into the page shape itself. The scorecard and coverage
    rows of an area are the worker's own rows where it rated the area, else the
-   Not-assessed rows above; `overall` follows [`rubric.md`](../rubric.md).
+   Not-assessed rows above; `overall` follows [`rubric.md`](../rubric.md). Copy a
+   worker's coverage row with its `planned_methods` and `skipped_methods` as the
+   worker printed them; Stage 6 says what the orchestrator adds. A row with no
+   `planned_methods` means that module's skill folder was installed before the
+   field existed: stop, tell the user to reinstall all ten skill folders together,
+   and do not write the list by hand.
 
 **Done when:** every launched worker has returned, been stopped or been marked
 failed, each one's report file exists, or its areas are marked "Not assessed", the

@@ -24,7 +24,13 @@ Defers:
   (`${CLAUDE_SKILL_DIR}/../<module>/playbook.md`, listed under [Lenses, depth and
   budgets](#lenses-depth-and-budgets)). Each module's own `shared/` folder holds
   the findings contract (schema version 2, check statuses and run states, the
-  scrub) its worker writes to.
+  scrub) its worker writes to. Install `repo-audit` and its nine modules together
+  and update them together: `aggregate.py write` refuses a pass verdict whose
+  coverage row has no `planned_methods`, which is what a module folder installed
+  before that field wrote, and the refusal says to reinstall all ten skill folders
+  (this one, `arch-audit`, `data-audit`, `hygiene-audit`, `infra-audit`,
+  `perf-audit`, `research-audit`, `security-audit`, `test-audit` and `ux-audit`)
+  and run the module again.
 - Agent tool (domain workers run in parallel); the Artifact tool to publish the page.
 - [`selector_parser.py`](./selector_parser.py), a supporting script (not a skill):
   parses the arguments. Python standard library only.

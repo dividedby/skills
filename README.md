@@ -12,6 +12,8 @@ pnpm dlx skills@latest add dividedby/skills
 
 Pick the skills you want when prompted. Re-run to update.
 
+`repo-audit` reads the nine audit modules (`arch-audit`, `data-audit`, `hygiene-audit`, `infra-audit`, `perf-audit`, `research-audit`, `security-audit`, `test-audit`, `ux-audit`) as sibling folders. Install and update all ten together: a module folder left at an older version writes coverage rows that `repo-audit`'s verdict gate refuses.
+
 ## Skills
 
 ### Engineering

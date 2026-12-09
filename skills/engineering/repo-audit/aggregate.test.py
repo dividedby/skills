@@ -513,8 +513,11 @@ class CombinedDocument(unittest.TestCase):
         cls.mf = _load(
             "_agg_cd_migrate", REPO / "shared" / "audit" / "migrate_findings.py"
         )
-        v2 = cls.mf.migrate(
-            json.loads((HERE / "evals" / "sample-findings.json").read_text())
+        planned = _load("_agg_cd_planned", HERE / "evals" / "sample_planned.py")
+        v2 = planned.with_planned_methods(
+            cls.mf.migrate(
+                json.loads((HERE / "evals" / "sample-findings.json").read_text())
+            )
         )
         cls.sections = {
             k: v for k, v in v2.items() if k not in ("schema_version", "findings")
@@ -745,6 +748,65 @@ class WriteCli(unittest.TestCase):
             f"{ready[1]['area']}: {ready[1]['verdict']} with a Not-assessed reason",
             proc.stderr,
         )
+        self.assertFalse(self.out.exists())
+
+    def pass_row(self, doc, area="architecture"):
+        """The scorecard and coverage rows of an area with a pass verdict."""
+        sections = doc["sections"]
+        rows = (sections["scorecard"]["areas"], sections["coverage"])
+        return [next(r for r in group if r["area"] == area) for group in rows]
+
+    def test_refuses_a_pass_area_whose_planned_methods_are_mostly_skipped(self):
+        bad = copy.deepcopy(self.input)
+        card, cov = self.pass_row(bad)
+        self.assertIn(card["verdict"], ("ready", "ready_with_fixes"))
+        cov["skipped_methods"] = [
+            {"method": m, "reason": "Needs a tool"} for m in cov["planned_methods"][:5]
+        ]
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(
+            f"{card['area']}: {card['verdict']} with 5 of 8 planned methods skipped",
+            proc.stderr,
+        )
+        self.assertFalse(self.out.exists())
+
+    def test_half_skipped_still_passes(self):
+        doc = copy.deepcopy(self.input)
+        _, cov = self.pass_row(doc)
+        cov["skipped_methods"] = [
+            {"method": m, "reason": "Needs a tool"} for m in cov["planned_methods"][:4]
+        ]
+        self.assertEqual(self.run_cli(doc).returncode, 0)
+
+    def test_refuses_a_pass_area_with_no_planned_methods_and_says_to_reinstall(self):
+        # the row an older module install writes: no planned_methods
+        bad = copy.deepcopy(self.input)
+        card, cov = self.pass_row(bad)
+        del cov["planned_methods"]
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(
+            f"{card['area']}: {card['verdict']} with no planned_methods", proc.stderr
+        )
+        self.assertIn("Reinstall all ten skill folders together", proc.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_the_reinstall_hint_is_only_for_missing_planned_methods(self):
+        bad = copy.deepcopy(self.input)
+        _, cov = self.pass_row(bad)
+        cov["skipped_methods"] = [{"method": "elsewhere", "reason": "Needs a tool"}]
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("skipped method elsewhere is not in planned_methods", proc.stderr)
+        self.assertNotIn("Reinstall", proc.stderr)
+
+    def test_refuses_overall_ready_with_a_med_or_higher_finding_listed(self):
+        bad = copy.deepcopy(self.input)
+        bad["sections"]["scorecard"]["overall"] = "ready"
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("overall: ready with a", proc.stderr)
         self.assertFalse(self.out.exists())
 
     def test_unreadable_input_exits_2(self):
