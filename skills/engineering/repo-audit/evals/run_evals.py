@@ -734,15 +734,16 @@ def snapshot_repo(repo: Path) -> dict[str, Any]:
     }
 
 
-# Claude Code 2.1.309 makes this folder in its working directory to stage
-# atomic writes, even in a run that writes nothing there.
+# Claude Code 2.1.309 makes this folder in each directory it works from to
+# stage atomic writes, even in a run that writes nothing there.
 CC_WRITES = ".claude/.cc-writes/"
 
 
 def staging_only(before: dict, after: dict) -> set[str]:
-    """The folder entries a run added only for Claude Code's write staging:
-    .claude/.cc-writes/ when it is new and empty, and .claude/ when it is new
-    and holds nothing else. Anything inside either still counts as a change."""
+    """The folder entries a run added only for Claude Code's write staging, at
+    any depth: <dir>/.claude/.cc-writes/ when it is new and empty, and
+    <dir>/.claude/ when it is new and holds nothing else. Anything inside
+    either still counts as a change."""
     files_before, files_after = before["files"], after["files"]
 
     def new_dir_holding(folder: str, allowed: set[str]) -> bool:
@@ -755,10 +756,14 @@ def staging_only(before: dict, after: dict) -> set[str]:
         )
 
     ignored: set[str] = set()
-    if new_dir_holding(CC_WRITES, set()):
-        ignored.add(CC_WRITES)
-        if new_dir_holding(".claude/", ignored):
-            ignored.add(".claude/")
+    for staging in sorted(files_after):
+        if staging != CC_WRITES and not staging.endswith("/" + CC_WRITES):
+            continue
+        if new_dir_holding(staging, set()):
+            ignored.add(staging)
+            parent = staging[: -len(".cc-writes/")]
+            if new_dir_holding(parent, {staging}):
+                ignored.add(parent)
     return ignored
 
 
