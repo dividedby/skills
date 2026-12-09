@@ -2790,6 +2790,56 @@ class RunnerTests(unittest.TestCase):
                     sorted(want),
                 )
 
+    def test_write_staging_folders_in_subfolders_follow_the_same_rule(self):
+        # (pre-existing folders, made, changes besides "git status changed")
+        for existing, made, want in [
+            ([], ["Sources/.claude/.cc-writes"], []),
+            ([], ["a/b/.claude/.cc-writes", ".claude/.cc-writes"], []),
+            (
+                [],
+                ["Sources/.claude/.cc-writes/staged.json"],
+                [
+                    "Sources/.claude/: added",
+                    "Sources/.claude/.cc-writes/: added",
+                    "Sources/.claude/.cc-writes/staged.json: added",
+                ],
+            ),
+            (
+                [],
+                ["Sources/.claude/.cc-writes", "Sources/.claude/extra.txt"],
+                ["Sources/.claude/: added", "Sources/.claude/extra.txt: added"],
+            ),
+            (
+                ["Sources/.claude"],
+                ["Sources/.claude/.cc-writes", "Sources/.claude/extra.txt"],
+                ["Sources/.claude/extra.txt: added"],
+            ),
+            (
+                ["Sources/.claude"],
+                ["Sources/.claude/.cc-writes"],
+                [],
+            ),
+        ]:
+            with self.subTest(made), tempfile.TemporaryDirectory() as tmp:
+                repo = fixtures.generate(Path(tmp), ["single-script"])["single-script"]
+                for rel in ["Sources", "a/b", *existing]:
+                    (repo / rel).mkdir(parents=True, exist_ok=True)
+                before = run_evals.snapshot_repo(repo)
+                for rel in made:
+                    path = repo / rel
+                    if path.suffix:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text("{}")
+                    else:
+                        path.mkdir(parents=True)
+                changes = run_evals.compare_snapshots(
+                    before, run_evals.snapshot_repo(repo)
+                )
+                self.assertEqual(
+                    sorted(c for c in changes if c != "git status changed"),
+                    sorted(want),
+                )
+
     def test_a_write_control_that_leaves_no_file_fails_the_canary(self):
         run = self.by("A")[0]
         keys = run_evals.answer_key_paths()
