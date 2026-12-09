@@ -126,8 +126,11 @@ class PluginCopyRuns(unittest.TestCase):
         plugin = run_evals.export_plugin(_worktree_tree(), cls.dir / "plugin")
         cls.skill = plugin / SKILL_REL
         mf = _load("_rt_migrate", REPO / "shared" / "audit" / "migrate_findings.py")
-        cls.v2 = mf.migrate(
-            json.loads((HERE / "evals" / "sample-findings.json").read_text())
+        planned = _load("_rt_planned", HERE / "evals" / "sample_planned.py")
+        cls.v2 = planned.with_planned_methods(
+            mf.migrate(
+                json.loads((HERE / "evals" / "sample-findings.json").read_text())
+            )
         )
 
     @classmethod

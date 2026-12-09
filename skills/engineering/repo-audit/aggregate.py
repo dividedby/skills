@@ -24,6 +24,9 @@ What it decides
   finding the plan's "Now" column rests on, has no verify record. The record
   comes from the verify stage, keyed by finding id; a module's own
   `verification` field never counts.
+- The `write` command's verdict gate is strict (`require_planned`): a pass
+  verdict needs the coverage row's `planned_methods` and no more than half of
+  them skipped.
 
 Merge rule (stages/4-verify.md, "Merge duplicates"): two findings from
 different domains are duplicates when they cite the same evidence, meaning the
@@ -551,7 +554,7 @@ def _shared_candidates(name: str) -> list[Path]:
     ]
 
 
-def _load_shared(name: str, attr: str) -> Callable[[Any], list[str]] | None:
+def _load_shared(name: str, attr: str) -> Callable[..., list[str]] | None:
     """`attr` from the shared helper file `name`, or None when no copy exists."""
     for path in _shared_candidates(name):
         if not path.is_file():
@@ -567,13 +570,38 @@ def _load_shared(name: str, attr: str) -> Callable[[Any], list[str]] | None:
     return None
 
 
+# A skill folder copied before the modules wrote `planned_methods` keeps the old
+# playbook, so its rows reach the strict gate without the field.
+REINSTALL_HINT = (
+    "planned_methods missing: an audit skill installed before this version of "
+    "repo-audit writes coverage rows without it. Update the dividedby-skills "
+    "plugin, or reinstall repo-audit and every audit skill you use together "
+    "(test-audit and research-audit are modules, installed only by the plugin), "
+    "then re-run the module; do not add the field by hand"
+)
+
+
 def _load_validator() -> Callable[[Any], list[str]] | None:
-    """Schema validity, then the verdict gate: one callable listing every problem."""
+    """Schema validity, then the strict verdict gate: one callable listing every problem.
+
+    The gate runs with `require_planned`: every area with a pass verdict must
+    carry its `planned_methods`, and a document that lists a Med or higher finding
+    may not be overall Ready. Combined coverage rows are the workers' own, so the
+    flag is all this step adds.
+    """
     schema = _load_shared("migrate_findings.py", "validate")
     verdicts = _load_shared("status.py", "verdict_problems")
     if schema is None or verdicts is None:
         return None
-    return lambda doc: [*schema(doc), *(f"verdict gate: {p}" for p in verdicts(doc))]
+
+    def validate(doc: Any) -> list[str]:
+        gate = verdicts(doc, require_planned=True)
+        out = [*schema(doc), *(f"verdict gate: {p}" for p in gate)]
+        if any(p.endswith("with no planned_methods") for p in gate):
+            out.append(f"verdict gate: {REINSTALL_HINT}")
+        return out
+
+    return validate
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -581,8 +609,9 @@ def main(argv: list[str] | None = None) -> int:
 
     INPUT is one JSON object: `run_id`, `skill_commit`, `subject_commit`,
     `findings` and `sections`, as `combined_document` takes them. Nothing is
-    written unless the document is valid v2 and `status.verdict_problems` finds
-    no verdict that claims more than its coverage shows.
+    written unless the document is valid v2 and `status.verdict_problems`, run
+    with `require_planned`, finds no verdict that claims more than its coverage
+    shows.
     """
     ap = argparse.ArgumentParser(
         description="Write repo-audit's combined findings.json (v2)."

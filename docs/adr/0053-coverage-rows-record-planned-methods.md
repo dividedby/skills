@@ -1,6 +1,6 @@
 # Coverage rows record planned methods, and a pass verdict cannot rest mostly on skipped ones
 
-> **Status: Accepted** — maintainer decision (2026-12-08), [#872](https://github.com/dividedby/skills/issues/872). The shared gate and the schema field ship first; the modules emit the field and `repo-audit`'s aggregator turns strict in later changes under the same issue. **Extends [ADR 0051](./0051-focused-audits-share-a-contract-and-playbooks.md).**
+> **Status: Accepted** — maintainer decision (2026-12-08), [#872](https://github.com/dividedby/skills/issues/872). The shared gate and the schema field shipped first, then the modules emit the field, then `repo-audit`'s aggregator turned strict, in three changes under the same issue. **Extends [ADR 0051](./0051-focused-audits-share-a-contract-and-playbooks.md).**
 
 ## Context
 
@@ -82,7 +82,11 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
 
 ## Open
 
-- Modules emit and settle the field, and `repo-audit`'s aggregator calls the strict
-  gate: follow-up changes under #872.
+- Done under #872: the modules emit and settle the field, and `repo-audit`'s
+  aggregator calls the strict gate. A module folder installed before the field
+  existed writes rows without it and the aggregator refuses them; the refusal tells
+  the user to update the plugin, or to reinstall `repo-audit` and the audit skills
+  they use together (`test-audit` and `research-audit` have no `SKILL.md`, so only
+  the plugin carries them).
 - Binding the written document to what `checks.py` printed (a check that each area's
   verdict and both lists equal the printed ones) is not decided here.

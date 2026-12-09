@@ -12,6 +12,8 @@ pnpm dlx skills@latest add dividedby/skills
 
 Pick the skills you want when prompted. Re-run to update.
 
+`repo-audit` reads the audit modules as sibling folders. Install and update it together with every audit skill you use (`arch-audit`, `data-audit`, `hygiene-audit`, `infra-audit`, `perf-audit`, `security-audit`, `ux-audit`): a module left at an older version writes coverage rows that `repo-audit`'s verdict gate refuses. `test-audit` and `research-audit` are modules with no `SKILL.md`, so this installer does not offer them; the plugin carries them, and without the plugin their domains are Not assessed ("module unavailable"). Updating the plugin updates everything at once.
+
 ## Skills
 
 ### Engineering

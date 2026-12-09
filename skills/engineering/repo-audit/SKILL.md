@@ -24,7 +24,16 @@ Defers:
   (`${CLAUDE_SKILL_DIR}/../<module>/playbook.md`, listed under [Lenses, depth and
   budgets](#lenses-depth-and-budgets)). Each module's own `shared/` folder holds
   the findings contract (schema version 2, check statuses and run states, the
-  scrub) its worker writes to.
+  scrub) its worker writes to. Install and update `repo-audit` together with
+  every audit skill you use: `aggregate.py write` refuses a pass verdict whose
+  coverage row has no `planned_methods`, which is what a module installed before
+  that field wrote. The refusal says to update the `dividedby-skills` plugin, or
+  to reinstall `repo-audit` and the audit skills (`arch-audit`, `data-audit`,
+  `hygiene-audit`, `infra-audit`, `perf-audit`, `security-audit`, `ux-audit`)
+  together, and run the module again. `test-audit` and `research-audit` have no
+  `SKILL.md` and are not registered, so only the plugin carries them (a
+  skill-by-skill install leaves those two domains "module unavailable");
+  `research-audit` writes no coverage rows.
 - Agent tool (domain workers run in parallel); the Artifact tool to publish the page.
 - [`selector_parser.py`](./selector_parser.py), a supporting script (not a skill):
   parses the arguments. Python standard library only.

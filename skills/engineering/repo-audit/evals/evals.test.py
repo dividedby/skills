@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import importlib.util
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
 
@@ -29,6 +31,7 @@ sys.path.insert(0, str(HERE))
 import findings_check as fc
 import fixtures
 import run_evals
+import sample_planned
 
 SKILL_DIR = HERE.parent
 REPO_ROOT = HERE.parents[3]
@@ -3881,6 +3884,58 @@ class SubjectRunTests(unittest.TestCase):
         self.assertIn("answer key stripped: evals/expectations.json", text)
         self.assertIn("; remote origin none;", text)
         self.assertNotIn("synthetic", text.split("# 01 ", 1)[1])
+
+
+class SamplePlannedMethods(unittest.TestCase):
+    """`sample_planned.PLANNED` is typed by hand, so each row is tied to the
+    catalogue its module prints as planned (the ids `checks.py` holds)."""
+
+    ENGINEERING = HERE.parents[1]
+
+    @classmethod
+    def module(cls, name: str):
+        """A module's `checks.py`, loaded by path under a private name."""
+        path = cls.ENGINEERING / name / "checks.py"
+        mod_name = f"_sample_planned_{name.replace('-', '_')}"
+        spec = importlib.util.spec_from_file_location(mod_name, path)
+        assert spec is not None and isinstance(spec.loader, SourceFileLoader), path
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod  # dataclasses look their module up
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_each_row_equals_its_modules_catalogue(self):
+        arch, tests = self.module("arch-audit"), self.module("test-audit")
+        data, sec = self.module("data-audit"), self.module("security-audit")
+        # the orchestrator adds the go-public reason to security's planned methods
+        security = [*sec.MODEL_CHECK_IDS, *sec.CHECK_IDS, "go-public feasibility"]
+        cases = {
+            "architecture": sorted(arch.NEEDS),
+            "tests": sorted(tests.BASIS),
+            "security": sorted(security),
+            "external-facts": sorted(data.CHECK_IDS),
+        }
+        for area, expected in cases.items():
+            with self.subTest(area):
+                self.assertEqual(sorted(sample_planned.PLANNED[area]), expected)
+
+    def test_performance_row_names_a_page_load_comparison(self):
+        # perf-audit has no static catalogue: the run names its comparisons with
+        # the prefix its checks.py holds. `benchmark` is the orchestrator's.
+        perf = self.module("perf-audit")
+        lab = [m for m in sample_planned.PLANNED["performance"] if m != "benchmark"]
+        self.assertEqual(len(lab), 1)
+        self.assertTrue(lab[0].startswith(perf.CHECK_PREFIX["page-load"]))
+
+    def test_rows_no_module_writes_plan_only_read(self):
+        # The 1.x sample rates code-quality and privacy, which no module writes a
+        # coverage row for. They stay because the sample gives each a pass verdict
+        # the strict gate must see a plan for.
+        owned = {self.module(name).AREA for name in ("arch-audit", "security-audit")}
+        for area in ("code-quality", "privacy"):
+            with self.subTest(area):
+                self.assertNotIn(area, owned)
+                self.assertEqual(sample_planned.PLANNED[area], ["read"])
 
 
 if __name__ == "__main__":
