@@ -802,14 +802,23 @@ class WriteCli(unittest.TestCase):
         proc = self.run_cli(bad)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("skipped method elsewhere is not in planned_methods", proc.stderr)
-        self.assertNotIn("Reinstall", proc.stderr)
+        self.assertNotIn(ag.REINSTALL_HINT, proc.stderr)
+        self.assertNotIn("planned_methods missing", proc.stderr)
 
     def test_refuses_overall_ready_with_a_med_or_higher_finding_listed(self):
         bad = copy.deepcopy(self.input)
         bad["sections"]["scorecard"]["overall"] = "ready"
+        rank = {"blocker": 0, "high": 1, "med": 2}
+        worst = min(
+            (f for f in bad["findings"] if f.get("severity") in rank),
+            key=lambda f: rank[f["severity"]],
+        )
         proc = self.run_cli(bad)
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("overall: ready with a", proc.stderr)
+        self.assertIn(
+            f"overall: ready with a {worst['severity']} finding listed ({worst['id']})",
+            proc.stderr,
+        )
         self.assertFalse(self.out.exists())
 
     def test_unreadable_input_exits_2(self):
