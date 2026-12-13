@@ -9,9 +9,11 @@ embedded-font cases) when no .ttf/.otf font is found on the machine.
 
 import base64
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -219,6 +221,44 @@ class Render(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("blocked request: https://example.com/x.css", result.stderr)
+        self.assertTrue(out.exists())
+
+    def test_websocket_is_blocked_and_never_reaches_the_server(self):
+        # context.route() does not intercept WebSockets, so a page could reach a
+        # loopback service this way and render.py would report nothing.
+        connections = []
+        stop = threading.Event()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(0.1)
+            url = f"ws://127.0.0.1:{listener.getsockname()[1]}/x"
+
+            def accept():
+                while not stop.is_set():
+                    try:
+                        conn, _ = listener.accept()
+                    except OSError:
+                        continue
+                    connections.append(conn)
+                    conn.close()
+
+            thread = threading.Thread(target=accept, daemon=True)
+            thread.start()
+            try:
+                html = page(
+                    "body { margin: 0 }",
+                    f"<p>Hi</p><script>new WebSocket('{url}')</script>",
+                )
+                result, out = self.render(
+                    html, "--width", "200", "--height", "200", "--scale", "1"
+                )
+            finally:
+                stop.set()
+                thread.join()
+        self.assertEqual(connections, [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"blocked request: {url}", result.stderr)
         self.assertTrue(out.exists())
 
 
