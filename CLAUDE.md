@@ -1,5 +1,6 @@
 Skills are organized into bucket folders under skills/:
 
+    design/ — visual output (graphics, layouts)
     engineering/ — daily code work
 
 Each skill is registered in `.claude-plugin/plugin.json` (`skills[]`) and linked from the top-level `README.md` with a one-line description — enforced by the `check-skill-registration` Stop hook.

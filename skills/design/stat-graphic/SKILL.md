@@ -22,7 +22,7 @@ Defers:
 
 - **The photo is a fixed input.** Use the owner's file as an `<img>` layer. Don't
   redraw, upscale with a generative model, retouch or "enhance" a face, body or
-  uniform. If no cutout exists, say so and ask for one rather than generating a
+  uniform, and don't edit the file at all, its alpha edge included. If no cutout exists, say so and ask for one rather than generating a
   stand-in. A real photo that the owner has not cleared for this use is theirs to
   judge; say so once.
 - **Numbers are live text.** Every figure, name and label is typed into the page,
@@ -31,17 +31,27 @@ Defers:
 - **Derived figures are labelled.** A projection, a subtraction or a per-game rate
   carries its method in small print on the card (for example "per-game rate with X,
   times 12 games"). If a split is a remainder, say what it may include.
-- **Cite on the card.** One small sources line, using only sources the owner or the
-  research gave.
-- **Ask before reusing a photo's credit.** If the photo has a credit line, carry it.
+- **Cite on the card.** One small sources line, using only sources the owner gave
+  or confirmed.
+- **Carry the photo's credit.** If the photo has a credit line, print it on the
+  card as given. Don't drop, shorten or invent one.
 
 ## 1. Gather
 
 Ask only for what is missing: the subject, the figures and where each came from,
-the canvas (default 4:5 portrait, 1080 by 1350, shown at 2x), the colors the team
-or brand uses, and the cutout PNG with transparency. Check the cutout's edge on a
-dark and a light background before using it. If it shows a light halo, shave one or
-two pixels off the alpha edge or feather it, and don't paint over the subject.
+the canvas (default 4:5 portrait, 1080 by 1350 CSS pixels, delivered as a 2x PNG of
+2160 by 2700), the colors the team or brand uses, and the cutout PNG with
+transparency.
+
+Check the cutout before laying out the card:
+
+- **Resolution.** The 2x render needs the cutout at least twice the size it will be
+  shown, or the browser enlarges it. If it is smaller, say so and ask for a larger
+  file, or plan the photo smaller.
+- **Edge.** View it on a dark and a light background. If it shows a halo, ask for a
+  cleaner cutout, place it so the halo falls on a background close to its color, or
+  let a layout shape cover the haloed edge without covering the subject. Don't edit
+  the file.
 
 ## 2. Choose one layout
 
@@ -64,7 +74,8 @@ Write one self-contained HTML file with CSS variables for color, type and spacin
 Set the hierarchy by size and weight first: one hero element, then rows, then fine
 print. Keep text in a left-aligned column with a consistent grid, tabular numerals
 for figures and thin rules between rows. Use a condensed bold sans from a real font
-file bundled with the page, not a system fallback. Put the photo in with an `<img>`
+file, embedded as a base64 `@font-face` so the HTML stays self-contained, not a
+system fallback. Put the photo in with an `<img>`
 tag and a plain CSS layer order; shapes behind it are CSS or inline SVG.
 
 ## 4. Avoid the look of generated art
@@ -83,7 +94,8 @@ Check the render against this list before showing it:
 
 ## 5. Render and check
 
-Render to PNG at 2x with a headless browser, then open the PNG and look at it. Check:
+Render to PNG at 2x with a headless browser (2160 by 2700 for the default canvas;
+the owner scales it down if a platform wants 1080 wide), then open the PNG and look at it. Check:
 
 - Each figure against the source list, character by character.
 - The photo's edge on every background it crosses, and that it wasn't resampled

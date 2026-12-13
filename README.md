@@ -16,6 +16,10 @@ Pick the skills you want when prompted. Re-run to update.
 
 ## Skills
 
+### Design
+
+- **[stat-graphic](./skills/design/stat-graphic/SKILL.md)** — Build a shareable stat graphic (sports card, player splits, projection) in HTML rendered to PNG with the owner's real cutout photo placed untouched, every figure typed as live text and labelled when derived, and a check against the look of generated art.
+
 ### Engineering
 
 - **[arch-audit](./skills/engineering/arch-audit/SKILL.md)** — Read-only audit of where a repo's structure makes a change or a failure harder than it has to be: quality goals, boundaries, dependency direction, import cycles, change coupling, state ownership, failure isolation and test seams; a cycle or a co-change pair is a lead and never High until its consequence is shown, the diagram is inline SVG generated from the parsed imports and checked against them, and it writes a version 2 `findings.json` and a short report.
@@ -28,7 +32,6 @@ Pick the skills you want when prompted. Re-run to update.
 - **[perf-audit](./skills/engineering/perf-audit/SKILL.md)** — Read-only audit of whether a web page got slower than the noise of measuring: lab runs against local instances only, with workload, oracle and budget set before any tool runs and an A/A noise band, so a change inside noise is inconclusive and never a finding or a pass; every measurement records its tool, versions, runs and spread, and it writes a version 2 `findings.json` and a short report.
 - **[repo-audit](./skills/engineering/repo-audit/SKILL.md)** — Read-only audit of a repo's code, design, repo hygiene and docs, fleet standards, and market: parallel lens agents, every high finding verified at its source, published as one private report page with screenshots, mockups (only when a design finding is High or worse) and a Now/Next/Later plan.
 - **[security-audit](./skills/engineering/security-audit/SKILL.md)** — Read-only audit of where an attacker, or a user acting beyond their rights, can cross a trust boundary in a repo and whether a control stops them, built on OWASP ASVS 5.0.0 control-level verification: a threat model of entry points, identities, assets, data flows and trust boundaries, then authorization, committed secrets, dependency advisories, privacy, agent extensions and untrusted instructions; a secret is reported by file, line and type and never by value, every High carries evidence a second pass re-checks, and it writes a version 2 `findings.json` and a short report with the assessed control list and each exclusion.
-- **[stat-graphic](./skills/engineering/stat-graphic/SKILL.md)** — Build a shareable stat graphic (sports card, player splits, projection) in HTML rendered to PNG with the owner's real cutout photo placed untouched, every figure typed as live text and labelled when derived, and a check against the look of generated art.
 - **[ux-audit](./skills/engineering/ux-audit/SKILL.md)** — Read-only audit of a UI's accessibility (WCAG 2.2 by success criterion), usability and visual design, with real-Safari checks on your iPhone when you are present; objective and heuristic findings kept apart, no conformance claim from automation alone, and a version 2 `findings.json` and a short report.
 
 ## Docs
