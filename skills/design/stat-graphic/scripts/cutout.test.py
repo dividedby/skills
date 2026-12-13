@@ -8,6 +8,7 @@ STAT_GRAPHIC_REMBG_E2E=1 with rembg installed to also run the real model once.
 """
 
 import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -138,6 +139,70 @@ class Cut(unittest.TestCase):
                     stack.enter_context(mock.patch("sys.stderr"))
                     stack.enter_context(mock.patch("sys.stdout"))
                     self.assertEqual(cutout.main(argv), code)
+
+    def run_main(self, rembg_stub, bg_stub, *extra, input_path=None):
+        """main() against stub rembg modules; returns (exit code, stderr text)."""
+        argv = [str(input_path or self.src), str(self.out), *extra]
+        stderr = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.dict(sys.modules, {"rembg": rembg_stub, "rembg.bg": bg_stub})
+            )
+            stack.enter_context(contextlib.redirect_stderr(stderr))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            return cutout.main(argv), stderr.getvalue()
+
+    def test_failed_alpha_matting_exits_1_and_is_not_silently_replaced(self):
+        mask = Image.new("L", (WIDTH, HEIGHT), 255)
+        stub = mock.Mock()
+        stub.remove.return_value = mask
+        bg = mock.Mock()
+        bg.alpha_matting_cutout.side_effect = ValueError("trimap is empty")
+        code, err = self.run_main(
+            stub,
+            bg,
+            "--fg-threshold",
+            "200",
+            "--bg-threshold",
+            "20",
+            "--erode",
+            "5",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("alpha matting failed (trimap is empty)", err)
+        self.assertFalse(self.out.exists())
+        # Matting is called directly with the CLI values, never via remove(alpha_matting=True).
+        self.assertEqual(bg.alpha_matting_cutout.call_args.args[1:], (mask, 200, 20, 5))
+        self.assertNotIn("alpha_matting", stub.remove.call_args.kwargs)
+
+    def test_other_failures_are_one_line_with_exit_1(self):
+        for name, stub_error in (
+            ("model load", RuntimeError("could not load the model")),
+            ("memory", MemoryError("out of memory")),
+        ):
+            with self.subTest(failure=name):
+                stub = mock.Mock()
+                stub.new_session.side_effect = stub_error
+                code, err = self.run_main(stub, mock.Mock())
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    err.strip(), f"cutout.py: {type(stub_error).__name__}: {stub_error}"
+                )
+
+    def test_keyboard_interrupt_is_not_swallowed(self):
+        stub = mock.Mock()
+        stub.new_session.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_main(stub, mock.Mock())
+
+    def test_missing_input_exits_1_before_the_model_loads(self):
+        stub = mock.Mock()
+        code, err = self.run_main(
+            stub, mock.Mock(), input_path=self.tmp / "missing.jpg"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("missing.jpg is not a file", err)
+        stub.new_session.assert_not_called()
 
     def test_never_resizes_even_when_the_check_fails(self):
         result = self.cut(planted_segmenter(60), target_height=100, scale=2)

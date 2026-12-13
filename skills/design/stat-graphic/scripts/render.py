@@ -8,10 +8,14 @@ Needs Playwright and its Chromium:
   python3 -m playwright install chromium
 
 The page must be self-contained: every request that is not a file: or data: URL is
-blocked and reported. After the page loads and its fonts settle, every element's text
-is checked for a platform (system) font; one means a line fell back from the embedded
-fonts. A font that failed to load is reported too. The PNG is written regardless, at
+blocked and reported, WebSockets included (never connected to the server). After
+the page loads and its fonts settle, every element's text is checked for a platform
+(system) font; one means a line fell back from the embedded fonts. A font that failed to load is reported too. The PNG is written regardless, at
 width*scale by height*scale, and its size is verified.
+
+The font check covers DOM text, pseudo-elements and ::first-letter. Text drawn on a
+<canvas> and text inside an SVG loaded through <img> are not checked for font fallback;
+inline SVG text is DOM text and is.
 
 Exit 0: clean. Exit 1: PNG written but a fallback font, failed font, blocked request or
 wrong PNG size was found (each listed on stderr). Exit 2: Playwright or Chromium missing.
@@ -201,6 +205,12 @@ def main(argv=None) -> int:
             blocked.append(route.request.url)
             route.abort()
 
+    def gate_web_socket(ws):
+        # context.route() does not see WebSockets. Not connecting to the server keeps
+        # the listener untouched; closing fails the page's socket.
+        blocked.append(ws.url)
+        ws.close()
+
     with sync_playwright() as p:
         try:
             browser = p.chromium.launch()
@@ -220,6 +230,7 @@ def main(argv=None) -> int:
                 device_scale_factor=args.scale,
             )
             context.route("**/*", gate)
+            context.route_web_socket("**/*", gate_web_socket)
             page = context.new_page()
             page.goto(args.page.resolve().as_uri(), wait_until="load")
             failed = page.evaluate(

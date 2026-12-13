@@ -12,7 +12,9 @@ photo's own pixels with an alpha mask, never resized.
 Writes OUTPUT.png plus `<stem>.dark.png` and `<stem>.light.png` previews beside it,
 and prints the image size, the subject's bounding box and the tallest height it can
 fill sharply at the render scale. With --target-height, exits 1 when the subject is
-shorter than target * scale pixels (outputs are still written). Exit 2: rembg missing.
+shorter than target * scale pixels (outputs are still written). Exit 1 also for a missing
+input, a failed alpha matting and any other failure (a model download error, running
+out of memory), each as one line on stderr. Exit 2: rembg missing.
 """
 
 from __future__ import annotations
@@ -138,13 +140,20 @@ def main(argv=None) -> int:
         )
         return 2
 
-    segment = build_rembg_segmenter(
-        rembg, args.model, args.fg_threshold, args.bg_threshold, args.erode
-    )
+    if not args.input.is_file():  # before the model loads or downloads
+        print(f"cutout.py: {args.input} is not a file", file=sys.stderr)
+        return 1
+
     try:
+        segment = build_rembg_segmenter(
+            rembg, args.model, args.fg_threshold, args.bg_threshold, args.erode
+        )
         result = cut(args.input, args.output, segment, args.target_height, args.scale)
     except (CutoutError, OSError) as err:
         print(f"cutout.py: {err}", file=sys.stderr)
+        return 1
+    except Exception as err:  # noqa: BLE001 - model download, out of memory, rembg errors
+        print(f"cutout.py: {type(err).__name__}: {err}", file=sys.stderr)
         return 1
 
     left, top, right, bottom = result.bbox
