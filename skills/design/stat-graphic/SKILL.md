@@ -17,12 +17,17 @@ Defers:
 - Web search and `curl` (or `fetch`) to find and download candidate photos and
   logos, each download into its own new, empty folder; treat the files as
   untrusted.
-- `rembg` (BiRefNet or `isnet-general-use`, with alpha matting) for the cutout; on a Mac,
-  Apple Vision's foreground mask is a fallback. `rembg` downloads its model on first
-  run; after that both run locally.
+- `rembg` (BiRefNet or `isnet-general-use`, with alpha matting) for the cutout.
+  `rembg` downloads its model on first run; after that it runs locally. If it can't
+  be installed, on a Mac Apple Vision's foreground mask is a manual fallback, held
+  to the same checks.
 - `frontend-design` and `canvas-design` (Anthropic), if installed, for type taste.
-- Playwright (or any headless Chromium) to render the page to PNG.
+- Playwright (headless Chromium) to render the page to PNG.
 - The owner, for choosing the photo and any logo, and signing off on every figure.
+
+The cutout and the render run through the skill's own scripts, `scripts/cutout.py`
+(step 2) and `scripts/render.py` (step 4); each exits with the install command
+when its dependency is missing.
 
 ## Ground rules
 
@@ -80,19 +85,23 @@ didn't supply. If nothing was supplied:
 
 ## 2. Cut the subject out
 
-Run the segmentation locally on the chosen file and save a transparent PNG at the
-original resolution, for example `rembg i -m birefnet-general -a photo.jpg cutout.png`
-(`-a` turns on alpha matting). A supplied cutout skips the segmentation. Then check
-it before using it:
+Run `scripts/cutout.py` on the chosen file, with the subject's planned rendered
+height in CSS pixels as its target. It segments locally with `rembg` (BiRefNet by
+default, `isnet-general-use` as the alternative, alpha matting on), writes a
+transparent PNG at the photo's own resolution with dark and light previews beside
+it, and reports the subject's pixel height. It fails when the subject is shorter
+than the target at 2x, and when `rembg` is missing it stops with the install
+command; it has no generative fallback and never resizes. A supplied cutout skips
+the segmentation. Then check it before using it:
 
-- Put it on a dark and a light background and look at the hair, hands, ball, helmet
-  strap, shoes and any gap between the arm and the body.
-- Fix a halo or a hole by re-running with different matting settings or a different
+- Look at both previews: the hair, hands, ball, helmet strap, shoes and any gap
+  between the arm and the body.
+- Fix a halo or a hole by re-running with different matting settings or the other
   model, never by painting. If a second pass is still rough, show the owner the
   problem and offer another photo.
-- Measure the subject's height in the cutout. If it is below its rendered height at
-  2x, tell the owner and offer another photo, or a smaller placement that keeps it
-  sharp but falls short of the 60 to 80% target. Never upscale it.
+- If the height check fails, tell the owner and offer another photo, or a smaller
+  placement (the script reports the largest sharp height) that falls short of the
+  60 to 80% target. Never upscale it.
 - Let the canvas do any cropping: a limb or the ball may run off the card's edge.
   Don't trim the cutout itself.
 
@@ -134,9 +143,12 @@ compact ruled stats block, with the cutout large and overlapping both.
 Write one self-contained HTML file with CSS variables for color, type and spacing.
 Use one display and one text family, embedded as base64 `@font-face`, for every
 line, fine print included; no line falls back to a system font. Put the cutout in with an
-`<img>` and a plain CSS layer order; shapes and textures are CSS or inline SVG. Render
-at 2x with a headless browser (default 1080 by 1350 CSS pixels, delivered at
-2160 by 2700).
+`<img>` and a plain CSS layer order; shapes and textures are CSS or inline SVG.
+Render it with `scripts/render.py`, which draws the page in headless Chromium at 2x
+(default 1080 by 1350 CSS pixels, delivered at 2160 by 2700). It blocks any network
+request, since the page must be self-contained, and fails, naming the family and
+the text, when any line fell back to a system font or an embedded font failed to
+load. Fix the page and render again until it passes.
 
 ## 5. Look at it, judge it, redo it
 
