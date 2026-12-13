@@ -81,8 +81,9 @@ didn't supply. If nothing was supplied:
 ## 2. Cut the subject out
 
 Run the segmentation locally on the chosen file and save a transparent PNG at the
-original resolution. A supplied cutout skips the segmentation. Then check it before
-using it:
+original resolution, for example `rembg i -m birefnet-general -a photo.jpg cutout.png`
+(`-a` turns on alpha matting). A supplied cutout skips the segmentation. Then check
+it before using it:
 
 - Put it on a dark and a light background and look at the hair, hands, ball, helmet
   strap, shoes and any gap between the arm and the body.
@@ -90,8 +91,8 @@ using it:
   model, never by painting. If a second pass is still rough, show the owner the
   problem and offer another photo.
 - Measure the subject's height in the cutout. If it is below its rendered height at
-  2x, say so and offer another photo or a smaller placement (below the 60 to 80% target, so
-  say so). Never upscale it.
+  2x, tell the owner and offer another photo, or a smaller placement that keeps it
+  sharp but falls short of the 60 to 80% target. Never upscale it.
 - Let the canvas do any cropping: a limb or the ball may run off the card's edge.
   Don't trim the cutout itself.
 
