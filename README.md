@@ -16,6 +16,10 @@ Pick the skills you want when prompted. Re-run to update.
 
 ## Skills
 
+### Design
+
+- **[stat-graphic](./skills/design/stat-graphic/SKILL.md)** — Build a shareable stat graphic (sports card, player splits, projection) in HTML rendered to PNG with the owner's real cutout photo placed untouched, every figure typed as live text and labelled when derived, and a check against the look of generated art.
+
 ### Engineering
 
 - **[arch-audit](./skills/engineering/arch-audit/SKILL.md)** — Read-only audit of where a repo's structure makes a change or a failure harder than it has to be: quality goals, boundaries, dependency direction, import cycles, change coupling, state ownership, failure isolation and test seams; a cycle or a co-change pair is a lead and never High until its consequence is shown, the diagram is inline SVG generated from the parsed imports and checked against them, and it writes a version 2 `findings.json` and a short report.
