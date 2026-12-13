@@ -11,6 +11,7 @@
     "./skills/engineering/perf-audit",
     "./skills/engineering/repo-audit",
     "./skills/engineering/security-audit",
+    "./skills/engineering/stat-graphic",
     "./skills/engineering/ux-audit"
   ]
 }
