@@ -18,7 +18,7 @@ Pick the skills you want when prompted. Re-run to update.
 
 ### Design
 
-- **[stat-graphic](./skills/design/stat-graphic/SKILL.md)** — Build a shareable stat graphic (sports card, player splits, projection) in HTML rendered to PNG with the owner's real cutout photo placed untouched, every figure typed as live text and labelled when derived, and a check against the look of generated art.
+- **[stat-graphic](./skills/design/stat-graphic/SKILL.md)** — Build a shareable stat graphic (sports card, player splits, projection, award post) in HTML rendered to PNG: finds candidate photos and logos and asks which to use, cuts the subject out locally without retouching, and composes a full-bleed, layered card with every figure typed as live text, then judges and redoes it at phone size.
 
 ### Engineering
 
