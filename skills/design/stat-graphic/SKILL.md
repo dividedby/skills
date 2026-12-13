@@ -74,10 +74,11 @@ didn't supply. If nothing was supplied:
    action shots for most cards, a portrait only for a tribute or a profile).
 2. Download six to ten candidates. Keep only those where the subject is sharp, not
    blocked by another player or a graphic overlay, without a watermark, free of the
-   generated-image signs in the ground rules, and tall enough in pixels for the card: at least its rendered height at 1x
-   (about 800 to 1100 px for a subject at 60 to 80% of the default card's height).
-   Prefer 2x (about 1600 to 2200 px) and rank sharper, larger photos higher on the
-   contact sheet. A photo below 1x would be enlarged and look soft.
+   generated-image signs in the ground rules, and tall enough in pixels for the
+   card: at least its rendered height at 1x (about 800 to 1100 px for a subject at
+   60 to 80% of the default card's height). Prefer 2x (about 1600 to 2200 px) and
+   rank sharper, larger photos higher on the contact sheet. A photo below 1x would
+   be enlarged and look soft.
 3. Show the best four to six as a numbered contact sheet, with size, pose and the
    page each came from, and ask which one the owner likes. Say which you'd pick and
    why, in a line.
@@ -92,9 +93,10 @@ height in CSS pixels as its target. It segments locally with `rembg` (BiRefNet b
 default, `isnet-general-use` as the alternative, alpha matting on), writes a
 transparent PNG at the photo's own resolution with dark and light previews beside
 it, and reports the subject's pixel height. It fails when the subject is shorter
-than the target at 1x, warns when it is between 1x and 2x (usable, slightly soft),
-and when `rembg` is missing it stops with the install command; it has no generative fallback and never resizes. A supplied cutout skips
-the segmentation. Then check it before using it:
+than the target at 1x and warns when it is between 1x and 2x (usable, slightly
+soft). When `rembg` is missing it stops with the install command; it has no
+generative fallback and never resizes. A supplied cutout skips the segmentation.
+Then check it before using it:
 
 - Look at both previews: the hair, hands, ball, helmet strap, shoes and any gap
   between the arm and the body.
