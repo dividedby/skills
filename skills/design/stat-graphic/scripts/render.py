@@ -8,9 +8,9 @@ Needs Playwright and its Chromium:
   python3 -m playwright install chromium
 
 The page must be self-contained: every request that is not a file: or data: URL is
-blocked and reported, WebSockets included (never connected to the server). After the page loads and its fonts settle, every element's text
-is checked for a platform (system) font; one means a line fell back from the embedded
-fonts. A font that failed to load is reported too. The PNG is written regardless, at
+blocked and reported, WebSockets included (never connected to the server). After
+the page loads and its fonts settle, every element's text is checked for a platform
+(system) font; one means a line fell back from the embedded fonts. A font that failed to load is reported too. The PNG is written regardless, at
 width*scale by height*scale, and its size is verified.
 
 The font check covers DOM text, pseudo-elements and ::first-letter. Text drawn on a
