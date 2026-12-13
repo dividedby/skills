@@ -103,11 +103,13 @@ class Cut(unittest.TestCase):
         return cutout.cut(self.src, self.out, segment, **kwargs)
 
     def test_height_check_edges_at_scale_2(self):
+        # Floor is the target at 1x (fits); the target at 2x is sharp.
         target = 50
-        for height, fits in (
-            (2 * target + 20, True),
-            (2 * target, True),
-            (2 * target - 1, False),
+        for height, fits, sharp in (
+            (2 * target, True, True),
+            (2 * target - 1, True, False),
+            (target, True, False),
+            (target - 1, False, False),
         ):
             with self.subTest(subject_height=height):
                 result = self.cut(
@@ -116,15 +118,20 @@ class Cut(unittest.TestCase):
                 self.assertEqual(result.subject_px, height)
                 self.assertEqual(result.max_css_height, height // 2)
                 self.assertIs(result.fits, fits)
+                self.assertIs(result.sharp, sharp)
 
-    def test_no_target_always_fits(self):
-        self.assertTrue(self.cut(planted_segmenter(10)).fits)
+    def test_no_target_is_always_fit_and_sharp(self):
+        result = self.cut(planted_segmenter(10))
+        self.assertTrue(result.fits)
+        self.assertTrue(result.sharp)
 
-    def test_cli_exit_code_follows_the_height_check(self):
+    def test_cli_exit_code_and_warning_follow_the_height_check(self):
         # main() builds a rembg segmenter; swap in the planted one and a stub rembg module.
-        for height, code in ((100, 0), (99, 1)):
+        # Target 50 at 2x: sharp from 100, usable but soft from 50, rejected below.
+        for height, code, warns in ((100, 0, False), (99, 0, True), (49, 1, False)):
             with self.subTest(subject_height=height):
                 argv = [str(self.src), str(self.out), "--target-height", "50"]
+                stderr = io.StringIO()
                 with contextlib.ExitStack() as stack:
                     stack.enter_context(
                         mock.patch.dict(sys.modules, {"rembg": mock.Mock()})
@@ -136,9 +143,12 @@ class Cut(unittest.TestCase):
                             return_value=planted_segmenter(height),
                         )
                     )
-                    stack.enter_context(mock.patch("sys.stderr"))
-                    stack.enter_context(mock.patch("sys.stdout"))
+                    stack.enter_context(contextlib.redirect_stderr(stderr))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                     self.assertEqual(cutout.main(argv), code)
+                err = stderr.getvalue()
+                self.assertEqual("slightly soft" in err, warns)
+                self.assertEqual("must not be upscaled" in err, code == 1)
 
     def run_main(self, rembg_stub, bg_stub, *extra, input_path=None):
         """main() against stub rembg modules; returns (exit code, stderr text)."""
@@ -206,7 +216,7 @@ class Cut(unittest.TestCase):
 
     def test_never_resizes_even_when_the_check_fails(self):
         result = self.cut(planted_segmenter(60), target_height=100, scale=2)
-        self.assertFalse(result.fits)
+        self.assertFalse(result.fits)  # below the 1x floor
         dark, light = cutout.preview_paths(self.out)
         for path in (self.out, dark, light):
             with self.subTest(path=path.name), Image.open(path) as img:

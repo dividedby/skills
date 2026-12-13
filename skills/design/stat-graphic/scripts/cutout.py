@@ -10,11 +10,13 @@ its model on first run. No generative fallback is used: the output is only the
 photo's own pixels with an alpha mask, never resized.
 
 Writes OUTPUT.png plus `<stem>.dark.png` and `<stem>.light.png` previews beside it,
-and prints the image size, the subject's bounding box and the tallest height it can
-fill sharply at the render scale. With --target-height, exits 1 when the subject is
-shorter than target * scale pixels (outputs are still written). Exit 1 also for a missing
-input, a failed alpha matting and any other failure (a model download error, running
-out of memory), each as one line on stderr. Exit 2: rembg missing.
+and prints the image size, the subject's bounding box and the tallest heights it can
+fill at 1x (the floor) and sharply at the render scale. With --target-height, exits 1
+when the subject is shorter than the target (below 1x; outputs are still written) and
+exits 0 with a one-line warning on stderr when it is between 1x and target * scale
+pixels: usable, slightly soft. Exit 1 also for a missing input, a failed alpha matting
+and any other failure (a model download error, running out of memory), each as one
+line on stderr. Exit 2: rembg missing.
 """
 
 from __future__ import annotations
@@ -39,7 +41,8 @@ class Result(NamedTuple):
     bbox: tuple[int, int, int, int]  # left, top, right, bottom
     subject_px: int
     max_css_height: int
-    fits: bool  # True when no target was given
+    fits: bool  # at least the target at 1x, the floor; True when no target was given
+    sharp: bool  # at least the target at the render scale; True with no target
 
 
 def preview_paths(output_path: Path) -> tuple[Path, Path]:
@@ -84,8 +87,9 @@ def cut(
         )
 
     subject_px = bbox[3] - bbox[1]
-    fits = target_height is None or subject_px >= target_height * scale
-    return Result(cutout.size, bbox, subject_px, subject_px // scale, fits)
+    fits = target_height is None or subject_px >= target_height
+    sharp = target_height is None or subject_px >= target_height * scale
+    return Result(cutout.size, bbox, subject_px, subject_px // scale, fits, sharp)
 
 
 def build_rembg_segmenter(
@@ -164,17 +168,25 @@ def main(argv=None) -> int:
     print(
         f"largest sharp rendered height at {args.scale}x: {result.max_css_height} CSS px"
     )
+    print(f"largest rendered height at 1x (floor): {result.subject_px} CSS px")
     print(f"wrote {args.output}, {dark}, {light}")
     if not result.fits:
-        needed = args.target_height * args.scale
         print(
             f"cutout.py: the subject is {result.subject_px} px tall; a {args.target_height} CSS px "
-            f"placement needs {needed} px at {args.scale}x. The largest sharp height is "
-            f"{result.max_css_height} CSS px. It must not be upscaled: pick another photo "
-            "or a smaller placement.",
+            f"placement needs at least {args.target_height} px at 1x. The largest height it can "
+            f"fill at 1x is {result.subject_px} CSS px. It must not be upscaled: pick another "
+            "photo or a smaller placement.",
             file=sys.stderr,
         )
         return 1
+    if not result.sharp:
+        print(
+            f"cutout.py: the subject is {result.subject_px} px tall; a {args.target_height} CSS px "
+            f"placement wants {args.target_height * args.scale} px for full sharpness at "
+            f"{args.scale}x, so it will render slightly soft. It is above the 1x floor "
+            f"({args.target_height} px), so it is usable.",
+            file=sys.stderr,
+        )
     return 0
 
 
