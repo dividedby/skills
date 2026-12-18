@@ -28,6 +28,7 @@ SCRIPT = REPO / "scripts" / "build-audit-bundles.py"
 SKILL_REL = Path("skills") / "engineering" / "example-audit"
 HELPERS = (
     "status.py",
+    "coverage.py",
     "migrate_findings.py",
     "yaml_subset.py",
     "findings.v2.schema.json",
