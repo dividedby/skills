@@ -238,6 +238,7 @@ def load_helper(name: str, skill_dir: str | None = None) -> ModuleType:
 
 # The one status vocabulary: shared/audit/status.py, bundled as shared/status.py.
 _status = load_helper("status.py")
+_coverage = load_helper("coverage.py")
 PASS: str = _status.PASS
 FAIL: str = _status.FAIL
 NOT_APPLICABLE: str = _status.NOT_APPLICABLE
@@ -975,43 +976,19 @@ def finding_keys(results: Iterable[CheckResult]) -> list[str]:
     return sorted(k for r in results for k in r.finding_keys())
 
 
-def _judged_result(check: str, item: Mapping[str, Any]) -> CheckResult:
-    """One judged entry as a row. A gap status needs a reason, and
-    `not-applicable` needs one of the reasons in `NA_REASONS` for that check (the
-    only ones the playbook allows), so a judged check cannot be dropped from the
-    planned list without a reason the code knows."""
-    result = CheckResult(check, str(item.get("status")), item.get("reason"))
-    reason = result.reason.strip() if isinstance(result.reason, str) else ""
-    if result.status == _status.NOT_APPLICABLE:
-        allowed = NA_REASONS.get(check, ())
-        if reason not in allowed:
-            raise ValueError(
-                f"{check}: not-applicable needs one of {list(allowed)}, got {reason!r}"
-            )
-    elif result.status in _status.GAP_STATUSES and not reason:
-        raise ValueError(f"{check}: a {result.status} result needs its reason")
-    return result
-
-
 def judged_rows(raw: Any) -> list[CheckResult]:
     """One row per model-judged check, from a `--judged` list of `{check_id,
     status, reason}`. A check with no entry is `not-assessed`: it is planned and
     skipped, never a pass. An id outside `MODEL_CHECK_IDS`, an id given twice and
     a status that is not a check status are errors (ValueError)."""
-    if raw is None:
-        raw = []
-    if not isinstance(raw, list):
-        raise TypeError("judged results must be a JSON list")
-    given: dict[str, CheckResult] = {}
-    for item in raw:
-        if not isinstance(item, dict):
-            raise TypeError("a judged result must be an object")
-        check = str(item.get("check_id"))
-        if check not in MODEL_CHECK_IDS:
-            raise ValueError(f"unknown judged check id {check!r}")
-        if check in given:
-            raise ValueError(f"judged check {check} is listed twice")
-        given[check] = _judged_result(check, item)
+    given = _coverage.parse_judged(
+        raw,
+        lambda check: check in MODEL_CHECK_IDS,
+        "unknown judged check id {check!r}",
+        lambda check, item: _coverage.judged_result(
+            check, item, CheckResult, NA_REASONS
+        ),
+    )
     return [
         given.get(c) or CheckResult(c, NOT_ASSESSED, NO_JUDGMENT)
         for c in MODEL_CHECK_IDS
@@ -1031,17 +1008,7 @@ def coverage(
         *((r["check_id"], r["status"], r["reason"]) for r in scanners or []),
         *((r.check_id, r.status, r.reason) for r in judged_rows(judged)),
     ]
-    planned, skipped = _status.method_coverage(rows)
-    most = _status.mostly_skipped(len(planned), len(skipped))
-    return {
-        "area": AREA,
-        "planned_methods": planned,
-        "skipped_methods": skipped,
-        "mostly_skipped": most,
-        "not_assessed_reason": _status.skipped_reason(planned, skipped)
-        if most
-        else None,
-    }
+    return _coverage.coverage_row(AREA, rows)
 
 
 def report(
