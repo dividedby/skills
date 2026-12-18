@@ -11,7 +11,9 @@ import importlib.util
 import sys
 import unittest
 from dataclasses import dataclass
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from typing import cast
 
 HERE = Path(__file__).resolve().parent
 
@@ -21,7 +23,7 @@ def _load(name: str, filename: str):
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    cast(SourceFileLoader, spec.loader).exec_module(module)
     return module
 
 

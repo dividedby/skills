@@ -26,8 +26,9 @@ from __future__ import annotations
 import importlib.util
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 def _load_status() -> Any:
@@ -38,7 +39,7 @@ def _load_status() -> Any:
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # a dataclass in the helper looks itself up
     try:
-        spec.loader.exec_module(module)
+        cast(SourceFileLoader, spec.loader).exec_module(module)
     except BaseException:
         sys.modules.pop(spec.name, None)
         raise
