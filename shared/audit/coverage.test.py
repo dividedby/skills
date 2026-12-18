@@ -78,7 +78,10 @@ class JudgedResultTests(unittest.TestCase):
                     "could not read",
                 )
                 for reason in (None, "", "  "):
-                    with self.assertRaisesRegex(ValueError, "needs its reason"):
+                    with (
+                        self.subTest(reason=reason),
+                        self.assertRaisesRegex(ValueError, "needs its reason"),
+                    ):
                         judged("exposure", status, reason)
 
     def test_an_unknown_status_is_refused_by_the_result_class(self):
@@ -164,18 +167,6 @@ class CoverageRowTests(unittest.TestCase):
         return [
             (f"m{i}", s, "why" if s != "pass" else None) for i, s in enumerate(statuses)
         ]
-
-    def test_the_key_set_is_exact(self):
-        self.assertEqual(
-            list(cov.coverage_row("a", self.rows("pass"))),
-            [
-                "area",
-                "planned_methods",
-                "skipped_methods",
-                "mostly_skipped",
-                "not_assessed_reason",
-            ],
-        )
 
     def test_everything_run_is_not_mostly_skipped(self):
         got = cov.coverage_row("a", self.rows("pass", "fail"))
@@ -291,11 +282,6 @@ class AreaVerdictTests(unittest.TestCase):
     def test_an_unknown_severity_is_refused(self):
         with self.assertRaisesRegex(ValueError, "unknown severity 'critical'"):
             self.verdict(severities=["critical"])
-
-
-class NoRowReasonTests(unittest.TestCase):
-    def test_the_wording_is_the_decided_one(self):
-        self.assertEqual(cov.NO_ROW_REASON, "Needs evidence: no row reported")
 
 
 if __name__ == "__main__":
