@@ -209,6 +209,7 @@ FAIL = _status.FAIL
 NOT_ASSESSED = _status.NOT_ASSESSED
 NOT_APPLICABLE = _status.NOT_APPLICABLE
 ERROR = _status.ERROR
+_coverage = load_helper("coverage.py")
 
 # Each outcome label and the check status it gives. `inconclusive` is a label on
 # the row, not a status: the audit measured a delta and found no regression it
@@ -1888,25 +1889,9 @@ def area_verdict(
     and a `ready` verdict with nothing planned (every row not applicable) is
     `not_assessed` too; `not_ready` is never downgraded.
     """
-    verdicts = {
-        "blocker": "not_ready",
-        "high": "ready_with_fixes",
-        "med": "ready_with_fixes",
-        "low": "ready",
-    }
-    for severity in severities:
-        if severity not in verdicts:
-            raise ValueError(f"unknown severity {severity!r}")
-    verdict = (
-        verdicts[min(severities, key=list(verdicts).index)] if severities else "ready"
+    return _coverage.area_verdict(
+        severities, gap_reasons, failures, planned, skipped, NOTHING_PLANNED_REASON
     )
-    if verdict == "ready" and failures:
-        verdict = "ready_with_fixes"
-    if verdict == "ready" and gap_reasons:
-        return "not_assessed", gap_reasons[0]
-    if verdict == "ready" and planned is not None and not planned:
-        return "not_assessed", NOTHING_PLANNED_REASON
-    return _status.settle_verdict(verdict, None, planned or (), skipped)
 
 
 def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
