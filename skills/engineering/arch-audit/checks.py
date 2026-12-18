@@ -102,7 +102,6 @@ ROW_KEYS = frozenset(
 )
 
 SEVERITIES = ("blocker", "high", "med", "low")
-NO_ROW_REASON = "Needs evidence: no row reported"
 _GAP_STATUSES = ("not-assessed", "error")
 
 # ------------------------------------------------------------------ co-change
@@ -244,6 +243,8 @@ def load_helper(name: str, skill_dir: str | None = None) -> ModuleType:
 
 
 _status = load_helper("status.py")
+_coverage = load_helper("coverage.py")
+NO_ROW_REASON: str = _coverage.NO_ROW_REASON
 PASS = _status.PASS
 FAIL = _status.FAIL
 NOT_APPLICABLE = _status.NOT_APPLICABLE
@@ -1052,18 +1053,16 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     # A catalogue check the run reported no row for is a `not-assessed` row, the
     # same as one reported that way: planned and skipped, a gap in the verdict and
     # a `partial` run. Leaving a row out never scores better than reporting it.
-    reported = {r["check_id"] for r in rows}
-    for check_id in NEEDS:
-        if check_id not in reported:
-            rows.append(
-                {
-                    "check_id": check_id,
-                    "area": AREA,
-                    "status": NOT_ASSESSED,
-                    "reason": NO_ROW_REASON,
-                    "short_history": False,
-                }
-            )
+    for check_id in _coverage.missing_ids(NEEDS, (r["check_id"] for r in rows)):
+        rows.append(
+            {
+                "check_id": check_id,
+                "area": AREA,
+                "status": NOT_ASSESSED,
+                "reason": NO_ROW_REASON,
+                "short_history": False,
+            }
+        )
     findings = doc.get("findings", [])
     found = {f["check_id"] for f in findings}
     failed = [r["check_id"] for r in rows if r["status"] == FAIL]

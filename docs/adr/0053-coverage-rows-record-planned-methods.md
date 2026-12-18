@@ -79,6 +79,9 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
   one run and Ready with fixes on the next when a tool is present.
 - `status.py` is bundled into every audit skill folder; the committed copies are
   rebuilt with the shared change (`scripts/build-audit-bundles.py`).
+- The modules build their coverage rows, and validate their `--judged` entries, through
+  `shared/audit/coverage.py` (#875), which counts with `status.method_coverage`; it is
+  bundled beside `status.py`. A change to the rule is made there once.
 
 ## Open
 

@@ -173,7 +173,6 @@ HEURISTIC_CHECKS = (
     "visual-hierarchy",
     "visual-consistency",
 )
-NO_ROW_REASON = "Needs evidence: no row reported"
 NOTHING_PLANNED_REASON = "No check applies: every check was not applicable"
 # A heuristic row passes or fails only on a read of the source or a judgement.
 HEURISTIC_EVIDENCE = ("static", "manual-review")
@@ -311,6 +310,8 @@ PASS = _status.PASS
 FAIL = _status.FAIL
 NOT_ASSESSED = _status.NOT_ASSESSED
 ERROR = _status.ERROR
+_coverage = load_helper("coverage.py")
+NO_ROW_REASON: str = _coverage.NO_ROW_REASON
 
 
 # ------------------------------------------------------------------ platforms
@@ -482,25 +483,9 @@ def area_verdict(
     and a `ready` verdict with nothing planned (every row not applicable) is
     `not_assessed` too; `not_ready` is never downgraded.
     """
-    verdicts = {
-        "blocker": "not_ready",
-        "high": "ready_with_fixes",
-        "med": "ready_with_fixes",
-        "low": "ready",
-    }
-    for severity in severities:
-        if severity not in verdicts:
-            raise ValueError(f"unknown severity {severity!r}")
-    verdict = (
-        verdicts[min(severities, key=list(verdicts).index)] if severities else "ready"
+    return _coverage.area_verdict(
+        severities, gap_reasons, failures, planned, skipped, NOTHING_PLANNED_REASON
     )
-    if verdict == "ready" and failures:
-        verdict = "ready_with_fixes"
-    if verdict == "ready" and gap_reasons:
-        return "not_assessed", gap_reasons[0]
-    if verdict == "ready" and planned is not None and not planned:
-        return "not_assessed", NOTHING_PLANNED_REASON
-    return _status.settle_verdict(verdict, None, planned or (), skipped)
 
 
 # ---------------------------------------------------------------- real device
@@ -754,8 +739,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
                 "reason": NO_ROW_REASON,
                 "evidence": [],
             }
-            for c in floor_checks(area)
-            if c not in given
+            for c in _coverage.missing_ids(floor_checks(area), given)
         )
     areas: dict[str, dict[str, Any]] = {}
     coverage: dict[str, dict[str, Any]] = {}

@@ -44,7 +44,6 @@ from types import ModuleType
 from typing import Any, cast
 
 MUTATION_ROW = "mutation-run"
-NO_ROW_REASON = "Needs evidence: no row reported"
 # How each check is decided (expectations.json `basis`): a run of the repo's own
 # tests in scratch, or a read. coverage.ran follows it.
 BASIS = {
@@ -102,6 +101,8 @@ def load_helper(name: str, base: Path | None = None) -> ModuleType:
 
 # The one status vocabulary: shared/audit/status.py, bundled as shared/status.py.
 _status = load_helper("status.py")
+_coverage = load_helper("coverage.py")
+NO_ROW_REASON: str = _coverage.NO_ROW_REASON
 PASS: str = _status.PASS
 FAIL: str = _status.FAIL
 NOT_APPLICABLE: str = _status.NOT_APPLICABLE
@@ -415,13 +416,11 @@ def rollup(
     exactly as if it had been reported so; like any `not-assessed` row it leaves the
     run `complete`. Leaving a row out never scores better.
     """
-    given = {r.check_id for r in rows}
     counted = [
         *rows,
         *(
             CheckResult(check_id, NOT_ASSESSED, NO_ROW_REASON)
-            for check_id in BASIS
-            if check_id not in given
+            for check_id in _coverage.missing_ids(BASIS, (r.check_id for r in rows))
         ),
     ]
     planned, skipped = _status.method_coverage(
