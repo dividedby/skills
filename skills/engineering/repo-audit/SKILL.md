@@ -45,7 +45,7 @@ Defers:
   not a skill) for web-app capture and the UI probe; the project's own run
   tooling for other types; the built-in browser pane, opened on a short-lived
   local server, only to preview the page in Stage 6.
-- [`scrub.py`](./scrub.py), a supporting script (not a skill): the Stage 6 scrub
+- [`shared/scrub.py`](./shared/scrub.py), a supporting script (not a skill): the Stage 6 scrub
   every published file goes through. Python standard library only.
 - `/to-tickets` — only if the user later asks for the plan as issues.
 - [`types.md`](./types.md), a supporting file (not a skill): the repo types,
@@ -216,7 +216,7 @@ apply the resume rule below.
   the repo folder, `mtime only`, `nested worktrees excluded` and `HEAD moved`
   rows when they occur, and any process started and stopped
   (Stage 6's preview server included).
-- **Scrub:** at Stage 6, one row per published file from `scrub.py`'s summary,
+- **Scrub:** at Stage 6, one row per published file from `shared/scrub.py`'s summary,
   and the result of the final check. Counts and category names only, never a
   value.
 - **State:** rewritten at every stage boundary and every agent return.
@@ -376,7 +376,7 @@ log](#the-run-log), [Lenses, depth and budgets](#lenses-depth-and-budgets) and
 - **Stage 6, Publish:** read [`stages/6-publish.md`](./stages/6-publish.md). The
   schemas are read when `findings-input.json` and `page-extra.json` are
   written; [`aggregate.py`](./aggregate.py) `write`, [`render.py`](./render.py)
-  and [`scrub.py`](./scrub.py) are run, not read.
+  and [`shared/scrub.py`](./shared/scrub.py) are run, not read.
 
 ---
 

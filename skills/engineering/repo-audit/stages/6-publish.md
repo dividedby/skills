@@ -363,7 +363,7 @@ scratchpad, those side files included, takes the same five steps:
    and skips the page's embedded `data:` images. A finding seen here goes back
    through Stage 4 as an added finding.
 3. **Scrub.** Copy every file into one folder, `<scratchpad>/publish/`, the
-   page and the log included, and run `python3 <skill folder>/scrub.py <publish>/*`
+   page and the log included, and run `python3 <skill folder>/shared/scrub.py <publish>/*`
    on all of them, adding `--literal <value>` for each line of
    `<scratchpad>/private-literals.txt` (the value field), passed first so the
    warning's K is the file's K-th line, and for any user name the machine's own
@@ -399,7 +399,7 @@ scratchpad, those side files included, takes the same five steps:
    `## Scrub` section from the **Scrub** summary. The `run-log.md` row counts what
    the scrub removed from the log before this section existed; the section holds
    only counts and names, so it adds nothing for the check to find. Then run
-   `python3 <skill folder>/scrub.py --check <publish>/*` with the same `--literal` and
+   `python3 <skill folder>/shared/scrub.py --check <publish>/*` with the same `--literal` and
    `--hostname` flags as **Scrub**. It must exit 0 over every file, the
    log included, before anything is published; on exit 1, fix the cause and
    repeat from **Scrub**.

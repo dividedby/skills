@@ -375,7 +375,7 @@ services run the repo's code or touch a service, so they share these rules:
      (an occurrence count, not `grep -c`'s line count), then sum per kind. Only
      `kind<TAB>hits` reaches stdout: never `cat` the literals file or `$H`,
      echo `$value` or trace the shell (`set -x`). `grep -w` treats `_` as a word
-     character, as scrub.py does not, so counts are approximate. A kind whose
+     character, as shared/scrub.py does not, so counts are approximate. A kind whose
      count is far above the rest is likely a common word: prune its literals
      and recount before rating. A nonzero count is a Privacy finding citing the
      kind and the count, rated as a secret in history is; it needs a history
