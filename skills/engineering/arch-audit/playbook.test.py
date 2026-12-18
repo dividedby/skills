@@ -1054,11 +1054,13 @@ class EvaluateTests(unittest.TestCase):
         ) in cases.items():
             with self.subTest(label):
                 self.assertEqual(
-                    checks.area_verdict(severities, gaps, failures, decided),
+                    checks.area_verdict(
+                        severities, gaps, failures, decided, primary=()
+                    ),
                     (verdict, reason),
                 )
         with self.assertRaises(ValueError):
-            checks.area_verdict(["critical"], [], 0, 1)
+            checks.area_verdict(["critical"], [], 0, 1, primary=())
 
     def test_a_failed_row_is_never_ready_and_a_gap_is_never_a_pass(self):
         failed = checks.evaluate({"checks": full(row("import-cycle", defect=True))})
@@ -2041,7 +2043,7 @@ class VerdictGateTests(unittest.TestCase):
             ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1), (0, 1)
         )
         for args in grid:
-            verdict, why = checks.area_verdict(*args)
+            verdict, why = checks.area_verdict(*args, primary=())
             with self.subTest(args=args, verdict=verdict):
                 doc = verdict_doc(
                     "architecture",

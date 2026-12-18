@@ -981,7 +981,8 @@ def area_verdict(
     decided: int,
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
-    primary: Sequence[str] = (),
+    *,
+    primary: Sequence[str],
 ) -> tuple[str, str | None]:
     """The architecture area's (verdict, not_assessed_reason).
 
@@ -1087,7 +1088,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         decided,
         planned,
         skipped,
-        primary,
+        primary=primary,
     )
     ranked = sorted(
         findings, key=lambda f: (SEVERITIES.index(f["severity"]), str(f["id"]))

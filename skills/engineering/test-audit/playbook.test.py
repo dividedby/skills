@@ -341,7 +341,8 @@ class RollupTests(FixtureCase):
             row = checks.CheckResult(checks.MUTATION_ROW, state, "r")
             with self.subTest(state):
                 self.assertEqual(
-                    checks.area_verdict([*decided, row], [])["verdict"], "ready"
+                    checks.area_verdict([*decided, row], [], primary=())["verdict"],
+                    "ready",
                 )
 
     def test_a_decided_check_nobody_could_run_is_never_ready(self):
@@ -353,12 +354,12 @@ class RollupTests(FixtureCase):
             ),
             checks.CheckResult("assertion-free-test", "fail"),
         ]
-        out = checks.area_verdict(rows, [finding()])
+        out = checks.area_verdict(rows, [finding()], primary=())
         self.assertEqual(
             (out["verdict"], out["not_assessed_reason"]),
             ("not_assessed", "suite fails before any removal"),
         )
-        high = checks.area_verdict(rows, [finding(severity="high")])
+        high = checks.area_verdict(rows, [finding(severity="high")], primary=())
         self.assertEqual(
             (high["verdict"], high["not_assessed_reason"]), ("ready_with_fixes", None)
         )
@@ -375,7 +376,9 @@ class RollupTests(FixtureCase):
                 finding(id=f"test-{i}", severity=s) for i, s in enumerate(severities)
             ]
             with self.subTest(severities=severities):
-                self.assertEqual(checks.area_verdict(rows, findings)["verdict"], want)
+                self.assertEqual(
+                    checks.area_verdict(rows, findings, primary=())["verdict"], want
+                )
 
     def test_every_decided_row_not_applicable_means_the_area_does_not_apply(self):
         rows = [
@@ -384,13 +387,15 @@ class RollupTests(FixtureCase):
             ),
             checks.CheckResult(checks.MUTATION_ROW, "not-assessed", "r"),
         ]
-        out = checks.area_verdict(rows, [])
+        out = checks.area_verdict(rows, [], primary=())
         self.assertFalse(out["applies"])
         self.assertEqual(out["not_assessed_reason"], "Not applicable: no python tests")
 
     def test_a_run_with_only_the_mutation_row_gives_a_real_reason(self):
         out = checks.area_verdict(
-            [checks.CheckResult(checks.MUTATION_ROW, "not-assessed", "r")], []
+            [checks.CheckResult(checks.MUTATION_ROW, "not-assessed", "r")],
+            [],
+            primary=(),
         )
         self.assertFalse(out["applies"])
         self.assertEqual(
@@ -399,7 +404,9 @@ class RollupTests(FixtureCase):
 
     def test_a_failed_check_with_no_finding_is_refused(self):
         with self.assertRaises(ValueError):
-            checks.area_verdict([checks.CheckResult("assertion-free-test", "fail")], [])
+            checks.area_verdict(
+                [checks.CheckResult("assertion-free-test", "fail")], [], primary=()
+            )
 
     def test_ran_needs_a_decided_row_that_rests_on_a_run(self):
         read = checks.CheckResult("assertion-free-test", "fail")

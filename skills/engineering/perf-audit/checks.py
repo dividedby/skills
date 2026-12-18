@@ -1878,7 +1878,8 @@ def area_verdict(
     failures: int = 0,
     planned: Sequence[str] | None = None,
     skipped: Sequence[Mapping[str, str]] = (),
-    primary: Sequence[str] = (),
+    *,
+    primary: Sequence[str],
 ) -> tuple[str, str | None]:
     """The area's (verdict, not_assessed_reason).
 
@@ -1952,7 +1953,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         len(failed),
         planned,
         skipped,
-        primary,
+        primary=primary,
     )
     # Ran, measured and browsed go together: a lab run backs a row, or none did.
     lab_run = any(

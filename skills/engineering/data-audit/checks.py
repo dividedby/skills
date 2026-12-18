@@ -663,7 +663,8 @@ def area_verdict(
     severities: Iterable[str],
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
-    primary: Sequence[str] = (),
+    *,
+    primary: Sequence[str],
 ) -> dict[str, Any]:
     """The scorecard entry for one area from its check rows and its findings'
     severities. Every row not applicable: the area does not apply and is

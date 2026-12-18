@@ -780,19 +780,23 @@ class EvaluateTests(unittest.TestCase):
 
     def test_a_gap_is_never_rolled_up_into_ready(self):
         self.assertEqual(
-            checks.area_verdict([], ["No field data"]),
+            checks.area_verdict([], ["No field data"], primary=()),
             ("not_assessed", "No field data"),
         )
         self.assertEqual(
-            checks.area_verdict(["low"], ["No field data"])[0], "not_assessed"
+            checks.area_verdict(["low"], ["No field data"], primary=())[0],
+            "not_assessed",
         )
         self.assertEqual(
-            checks.area_verdict(["low"], [], failures=1)[0], "ready_with_fixes"
+            checks.area_verdict(["low"], [], failures=1, primary=())[0],
+            "ready_with_fixes",
         )
-        self.assertEqual(checks.area_verdict(["high", "blocker"], [])[0], "not_ready")
-        self.assertEqual(checks.area_verdict([], []), ("ready", None))
+        self.assertEqual(
+            checks.area_verdict(["high", "blocker"], [], primary=())[0], "not_ready"
+        )
+        self.assertEqual(checks.area_verdict([], [], primary=()), ("ready", None))
         with self.assertRaises(ValueError):
-            checks.area_verdict(["huge"], [])
+            checks.area_verdict(["huge"], [], primary=())
 
 
 class MetricTests(unittest.TestCase):
@@ -3940,7 +3944,7 @@ class VerdictGateTests(unittest.TestCase):
             ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1)
         )
         for args in grid:
-            verdict, why = checks.area_verdict(*args)
+            verdict, why = checks.area_verdict(*args, primary=())
             with self.subTest(args=args, verdict=verdict):
                 doc = verdict_doc(
                     "performance", {"verdict": verdict, "not_assessed_reason": why}, why
@@ -4015,12 +4019,14 @@ class PlannedMethodsTests(unittest.TestCase):
     def test_a_pass_whose_primary_methods_were_all_skipped_is_not_assessed(self):
         skipped = [{"method": LAB, "reason": "tool missing"}]
         self.assertEqual(
-            checks.area_verdict(["med"], [], 0, [LAB, "field-lcp"], skipped, [LAB]),
+            checks.area_verdict(
+                ["med"], [], 0, [LAB, "field-lcp"], skipped, primary=[LAB]
+            ),
             ("not_assessed", "primary method(s) not run: " + LAB + ": tool missing"),
         )
         self.assertEqual(
             checks.area_verdict(
-                ["med"], [], 0, [LAB, "field-lcp"], skipped, ["field-lcp"]
+                ["med"], [], 0, [LAB, "field-lcp"], skipped, primary=["field-lcp"]
             ),
             ("ready_with_fixes", None),
         )

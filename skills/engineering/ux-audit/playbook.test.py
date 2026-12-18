@@ -566,7 +566,7 @@ class AreaVerdictTests(unittest.TestCase):
         )
         for args, want in cases:
             with self.subTest(args=args):
-                self.assertEqual(checks.area_verdict(*args), want)
+                self.assertEqual(checks.area_verdict(*args, primary=()), want)
 
     def test_a_non_catalog_objective_row_counts_under_accessibility(self):
         got = self.evaluate(
@@ -614,20 +614,26 @@ class RollUpTests(unittest.TestCase):
             ]
             with self.subTest(name):
                 self.assertEqual(
-                    checks.area_verdict([f["severity"] for f in doc["findings"]], gaps),
+                    checks.area_verdict(
+                        [f["severity"] for f in doc["findings"]], gaps, primary=()
+                    ),
                     (card["verdict"], card["not_assessed_reason"]),
                 )
 
     def test_a_gap_is_never_rolled_up_into_ready(self):
-        verdict, reason = checks.area_verdict([], ["Needs manual check"])
+        verdict, reason = checks.area_verdict([], ["Needs manual check"], primary=())
         self.assertEqual((verdict, reason), ("not_assessed", "Needs manual check"))
 
     def test_the_worst_finding_sets_the_verdict(self):
-        self.assertEqual(checks.area_verdict(["low", "blocker"], [])[0], "not_ready")
-        self.assertEqual(checks.area_verdict(["low", "med"], [])[0], "ready_with_fixes")
-        self.assertEqual(checks.area_verdict(["low"], [])[0], "ready")
+        self.assertEqual(
+            checks.area_verdict(["low", "blocker"], [], primary=())[0], "not_ready"
+        )
+        self.assertEqual(
+            checks.area_verdict(["low", "med"], [], primary=())[0], "ready_with_fixes"
+        )
+        self.assertEqual(checks.area_verdict(["low"], [], primary=())[0], "ready")
         with self.assertRaises(ValueError):
-            checks.area_verdict(["critical"], [])
+            checks.area_verdict(["critical"], [], primary=())
 
 
 class DevicePlanTests(unittest.TestCase):
@@ -1417,7 +1423,7 @@ class VerdictGateTests(unittest.TestCase):
             ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1)
         )
         for args in grid:
-            verdict, why = checks.area_verdict(*args)
+            verdict, why = checks.area_verdict(*args, primary=())
             with self.subTest(args=args, verdict=verdict):
                 doc = verdict_doc(
                     "accessibility",

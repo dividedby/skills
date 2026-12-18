@@ -363,7 +363,8 @@ def area_verdict(
     findings: Iterable[Mapping[str, Any]],
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
-    primary: Sequence[str] = (),
+    *,
+    primary: Sequence[str],
 ) -> dict[str, Any]:
     """The scorecard entry for the `tests` area.
 
@@ -433,7 +434,7 @@ def rollup(
         (r.check_id, r.status, r.reason) for r in counted
     )
     primary = _coverage.primary_methods(PRIMARY_CHECKS, planned)
-    card = area_verdict(counted, findings, planned, skipped, primary)
+    card = area_verdict(counted, findings, planned, skipped, primary=primary)
     return {
         "run_state": run_state(counted),
         "area": card,
