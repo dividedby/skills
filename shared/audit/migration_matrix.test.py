@@ -87,6 +87,11 @@ OPEN_GAPS = "### Open gaps"
 GAP_ISSUES = {"889", "890", "891", "892"}
 KEPT_DOMAINS = {"perf", "arch", "tests"}
 ORCHESTRATOR = "repo-audit"
+BOLD_LEAD = re.compile(r"^\s*(?:[-*]\s+|\d+\.\s+)?\*\*([^*\n]+?)\*\*")
+CHECK_TABLE_HEADER = re.compile(r"^\|\s*Check(?: id)?\s*\|")
+STAGE_TITLE = re.compile(r"Stage \d")
+# The text #779 deletes: a row never cites it as the place a method lives.
+REFUSED_ORCHESTRATOR_FILES = {"briefs.md"}
 CHECK_SLUG = re.compile(r"[a-z][a-z0-9-]*")
 CHECK_COLLECTION = re.compile(r"(?:CHECK_IDS|CHECKS)$")
 # Playbook sections that hold many rules or the whole flow, so none of them
@@ -124,8 +129,9 @@ def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
     Valid forms: `<module>:<check id>` (see module_check_ids),
     `<module>#<heading>` (a heading of its playbook.md that names one method or
     adapter; the generic containers in GENERIC_SECTIONS are refused),
-    `repo-audit:<path>` (a file of the orchestrator), `#<issue>` (one of
-    GAP_ISSUES) and `kept: <domain>`.
+    `repo-audit:<path>#<heading>` (a heading or bold lead of an orchestrator
+    file, never the whole file, a stage's own title or briefs.md),
+    `#<issue>` (one of GAP_ISSUES) and `kept: <domain>`.
     """
     dest = dest.strip()
     if m := re.fullmatch(r"#(\d+)", dest):
@@ -141,12 +147,21 @@ def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
             else f"kept domain {m.group(1)!r} is not allowed"
         )
     if dest.startswith(f"{ORCHESTRATOR}:"):
-        rel = dest[len(ORCHESTRATOR) + 1 :]
+        rel, sep, heading = dest[len(ORCHESTRATOR) + 1 :].partition("#")
         root = (engineering / ORCHESTRATOR).resolve()
         target = (root / rel).resolve()
+        if rel in REFUSED_ORCHESTRATOR_FILES:
+            return f"{rel!r} is the text #779 retires"
         if not rel or root not in target.parents or not target.is_file():
             return f"no orchestrator file {rel!r}"
-        return None
+        wanted = normalise(heading)
+        if not sep or not wanted:
+            return f"{rel!r} needs a #<heading>, not the whole file"
+        if wanted in GENERIC_SECTIONS or STAGE_TITLE.match(wanted):
+            return f"{wanted!r} is a generic section, not one method"
+        if wanted in section_names(target.read_text(), bold_leads=True):
+            return None
+        return f"no heading or bold lead {wanted!r} in {rel}"
     m = MODULE_DEST.match(dest)
     if not m:
         return f"{dest!r} is not a destination form"
@@ -162,23 +177,44 @@ def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
     wanted = m.group("heading").strip()
     if wanted in GENERIC_SECTIONS:
         return f"{wanted!r} is a generic section, not one method"
-    if wanted in playbook_headings(playbook.read_text()):
+    if normalise(wanted) in section_names(playbook.read_text()):
         return None
     return f"no heading {wanted!r} in {m.group('module')}/playbook.md"
 
 
-def playbook_headings(text: str) -> set[str]:
-    return {
-        h.group(1).replace("`", "").strip()
-        for h in re.finditer(r"^#{1,6}\s+(.*?)\s*$", text, re.MULTILINE)
-    }
+def normalise(name: str) -> str:
+    """A section name without backticks or a trailing full stop or colon."""
+    return name.replace("`", "").strip().rstrip(".:").strip()
+
+
+def section_names(text: str, bold_leads: bool = False) -> set[str]:
+    """The names a row may cite in a Markdown file.
+
+    Every heading below the title, and with `bold_leads` also the bold run that
+    opens a paragraph or a list item (`**Execution boundary.**`), outside code
+    fences. Orchestrator files keep many of their sections as bold leads.
+    """
+    names: set[str] = set()
+    fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        if fenced:
+            continue
+        m = re.match(r"^#{2,6}\s+(.*?)\s*$", line)
+        if not m and bold_leads:
+            m = BOLD_LEAD.match(line)
+        if m:
+            names.add(normalise(m.group(1)))
+    return names
 
 
 def module_check_ids(module: Path) -> set[str]:
     """The check ids a module declares, from three places only.
 
-    A heading of its playbook.md that is one backticked id, a row of a table in
-    it whose first cell is one backticked id, and a string in a module-level
+    A heading of its playbook.md that is one backticked id, a row of a check
+    table in it (a table whose header starts with `Check` or `Check id`) whose
+    first cell is one backticked id, and a string in a module-level
     collection of its checks.py named `*CHECK_IDS` or `*CHECKS` (the elements
     of a tuple, list or set; the keys and string values of a dict). A word that
     merely appears in backticks or quotes, such as a status, an area, a tool or
@@ -187,11 +223,15 @@ def module_check_ids(module: Path) -> set[str]:
     ids: set[str] = set()
     playbook = module / "playbook.md"
     if playbook.is_file():
+        in_check_table = False
         for line in playbook.read_text().splitlines():
-            m = re.fullmatch(r"#{2,6}\s+`([^`]+)`\s*", line) or re.match(
-                r"\|\s*`([^`]+)`\s*\|", line
-            )
-            if m:
+            if m := re.fullmatch(r"#{2,6}\s+`([^`]+)`\s*", line):
+                ids.add(m.group(1))
+            if CHECK_TABLE_HEADER.match(line):
+                in_check_table = True
+            elif not line.startswith("|"):
+                in_check_table = False
+            elif in_check_table and (m := re.match(r"\|\s*`([^`]+)`\s*\|", line)):
                 ids.add(m.group(1))
     checks = module / "checks.py"
     if checks.is_file():
@@ -360,11 +400,18 @@ class DestinationFormTests(unittest.TestCase):
             "# Demo\n\n## Ground rules\n\n### `heading-check`\n\n"
             "Uses `prose-check`, `pass`, `axe` and `ops-release`.\n\n"
             "## Adapters\n\n### Privacy adapter\n\n## Prohibited commands\n\n"
-            "| Check | Kind |\n| --- | --- |\n| `table-check` | static |\n"
+            "| Check | Kind |\n| --- | --- |\n| `table-check` | static |\n\n"
+            "| Status | Meaning |\n| --- | --- |\n| `other-table-word` | not a check |\n"
         )
         orch = cls.root / ORCHESTRATOR
         (orch / "stages").mkdir(parents=True)
-        (orch / "stages" / "1-scope.md").write_text("# Scope\n")
+        (orch / "stages" / "1-scope.md").write_text(
+            "# Title\n\n## Stage 1 — Scope\n\n"
+            "**Private literals.** A private string.\n\n"
+            "- **Untrusted: ask once.** Ask.\n\n"
+            "```\n**In a fence.**\n```\n\n### Ground rules\n"
+        )
+        (orch / "briefs.md").write_text("## Security\n")
         (cls.root / "outside.md").write_text("not an orchestrator file\n")
 
     @classmethod
@@ -385,7 +432,8 @@ class DestinationFormTests(unittest.TestCase):
             "demo-audit#Privacy adapter",
             "demo-audit#Prohibited commands",
             "demo-audit#heading-check",
-            f"{ORCHESTRATOR}:stages/1-scope.md",
+            f"{ORCHESTRATOR}:stages/1-scope.md#Private literals",
+            f"{ORCHESTRATOR}:stages/1-scope.md#Untrusted: ask once",
             "#889",
             "#892",
             "kept: perf",
@@ -401,8 +449,17 @@ class DestinationFormTests(unittest.TestCase):
             "demo-audit#No such heading",
             "demo-audit",
             "other-audit:collection-check",
-            f"{ORCHESTRATOR}:stages/9-nope.md",
-            f"{ORCHESTRATOR}:../outside.md",
+            f"{ORCHESTRATOR}:stages/9-nope.md#Private literals",
+            f"{ORCHESTRATOR}:../outside.md#Private literals",
+            f"{ORCHESTRATOR}:briefs.md",
+            f"{ORCHESTRATOR}:briefs.md#Security",
+            f"{ORCHESTRATOR}:stages/1-scope.md",
+            f"{ORCHESTRATOR}:stages/1-scope.md#",
+            f"{ORCHESTRATOR}:stages/1-scope.md#No such heading",
+            f"{ORCHESTRATOR}:stages/1-scope.md#Stage 1 — Scope",
+            f"{ORCHESTRATOR}:stages/1-scope.md#Ground rules",
+            f"{ORCHESTRATOR}:stages/1-scope.md#In a fence",
+            f"{ORCHESTRATOR}:stages/1-scope.md#Title",
             f"{ORCHESTRATOR}:",
             "#1",
             "#8890",
@@ -425,6 +482,7 @@ class DestinationFormTests(unittest.TestCase):
             "demo-audit:ops-release",
             "demo-audit:axe",
             "demo-audit:scan tool",
+            "demo-audit:other-table-word",
         ):
             with self.subTest(dest=dest):
                 self.assertIsNotNone(self.error(dest))
