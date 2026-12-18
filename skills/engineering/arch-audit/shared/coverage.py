@@ -12,7 +12,8 @@ What lives here is the part every module wrote the same way:
   own result class and its table of allowed `not-applicable` reasons: neither has a
   default, so a module cannot lose its gate by leaving one out.
 - `coverage_row`: the one place that turns a rows list into planned and skipped
-  methods, the `mostly_skipped` flag and the Not-assessed reason.
+  methods, the primary methods, the `mostly_skipped` flag and the Not-assessed
+  reason. `primary_methods` turns a module's catalogue primaries into the row's.
 - `missing_ids`: the catalogue ids a run reported no row for, which every module
   turns into a `not-assessed` row carrying `NO_ROW_REASON`.
 - `area_verdict`: the severity and gap ordering ux-audit and perf-audit share.
@@ -111,22 +112,41 @@ def parse_judged(
     return given
 
 
+def primary_methods(catalogue: Iterable[str], planned: Sequence[str]) -> list[str]:
+    """The primary methods of a coverage row: the area's catalogue primaries that
+    are planned, in catalogue order. A primary that is `not-applicable` is not
+    planned, so it never counts as skipped. When none of them is planned, every
+    planned method is primary, so the list is empty only when nothing is planned.
+    The module's code decides the catalogue; a `--judged` input never does."""
+    chosen = [m for m in catalogue if m in planned]
+    return chosen or list(planned)
+
+
 def coverage_row(
-    area: str, rows: Iterable[tuple[str, str, str | None]]
+    area: str, rows: Iterable[tuple[str, str, str | None]], primary: Iterable[str]
 ) -> dict[str, Any]:
     """An area's coverage entry from its `(method id, check status, reason)` rows:
-    the planned and skipped methods (`status.method_coverage`) and, when more than
-    half were skipped, the Not-assessed reason to give the area (else None)."""
+    the planned and skipped methods (`status.method_coverage`), the primary methods
+    (`primary_methods`, from the module's catalogue `primary` for the area) and,
+    when more than half were skipped or every primary was, the Not-assessed reason
+    to give the area (else None). `primary` has no default, so a module cannot
+    leave it out."""
     planned, skipped = _status.method_coverage(rows)
+    chosen = primary_methods(primary, planned)
     most = _status.mostly_skipped(len(planned), len(skipped))
+    gone = _status.primary_skipped(chosen, (s["method"] for s in skipped))
+    reason = None
+    if most:
+        reason = _status.skipped_reason(planned, skipped)
+    elif gone:
+        reason = _status.primary_reason(chosen, skipped)
     return {
         "area": area,
         "planned_methods": planned,
+        "primary_methods": chosen,
         "skipped_methods": skipped,
-        "mostly_skipped": most,
-        "not_assessed_reason": _status.skipped_reason(planned, skipped)
-        if most
-        else None,
+        "mostly_skipped": most or gone,
+        "not_assessed_reason": reason,
     }
 
 
@@ -143,6 +163,7 @@ def area_verdict(
     planned: Sequence[str] | None,
     skipped: Sequence[Mapping[str, str]],
     nothing_planned_reason: str,
+    primary: Sequence[str],
 ) -> tuple[str, str | None]:
     """An area's (verdict, not_assessed_reason) from its findings and gaps.
 
@@ -151,8 +172,8 @@ def area_verdict(
     first gap's reason; only a low finding with no failed check, or nothing, gives
     `ready`. A `ready` verdict with nothing planned (`planned` empty, every row not
     applicable) is `not_assessed` with `nothing_planned_reason`. Then a pass
-    verdict with most methods skipped is `not_assessed` (`status.settle_verdict`);
-    `not_ready` is never downgraded. A severity outside the four is a ValueError.
+    verdict with most methods skipped, or every `primary` method skipped, is
+    `not_assessed` (`status.settle_verdict`); `not_ready` is never downgraded. A severity outside the four is a ValueError.
     """
     verdicts = {
         "blocker": "not_ready",
@@ -172,4 +193,4 @@ def area_verdict(
         return "not_assessed", gap_reasons[0]
     if verdict == "ready" and planned is not None and not planned:
         return "not_assessed", nothing_planned_reason
-    return _status.settle_verdict(verdict, None, planned or (), skipped)
+    return _status.settle_verdict(verdict, None, planned or (), skipped, primary)

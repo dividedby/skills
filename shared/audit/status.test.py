@@ -243,15 +243,21 @@ class VerdictProblemTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
 
 
-def _methods(total: int, skipped: int) -> dict:
-    """A coverage row planning `total` methods, the first `skipped` of them skipped."""
+def _methods(total: int, skipped: int, primary: list[str] | None = None) -> dict:
+    """A coverage row planning `total` methods, the first `skipped` of them skipped.
+
+    The primary is the last planned method unless `primary` says otherwise, so the
+    majority rule is what a case exercises until every method is skipped."""
     planned = [f"m{i}" for i in range(total)]
-    return {
+    row = {
         "planned_methods": planned,
         "skipped_methods": [
             {"method": m, "reason": "Needs X"} for m in planned[:skipped]
         ],
     }
+    if planned:
+        row["primary_methods"] = planned[-1:] if primary is None else primary
+    return row
 
 
 class PlannedMethodTests(unittest.TestCase):
@@ -307,6 +313,7 @@ class PlannedMethodTests(unittest.TestCase):
     def test_skipped_method_outside_planned_is_refused_in_both_modes(self):
         cov = {
             "planned_methods": ["a", "b"],
+            "primary_methods": ["b"],
             "skipped_methods": [{"method": "c", "reason": "x"}],
         }
         for strict in (False, True):
@@ -318,6 +325,7 @@ class PlannedMethodTests(unittest.TestCase):
     def test_duplicate_ids_count_once(self):
         cov = {
             "planned_methods": ["a", "a", "b", "c"],
+            "primary_methods": ["c"],
             "skipped_methods": [
                 {"method": "a", "reason": "x"},
                 {"method": "a", "reason": "y"},
@@ -375,6 +383,86 @@ class PlannedMethodTests(unittest.TestCase):
                 doc["scorecard"]["overall"] = overall
                 doc["findings"] = [{"id": "f-1", "severity": severity}]
                 self.assertEqual(st.verdict_problems(doc, require_planned=True), [])
+
+
+class PrimaryMethodGateTests(unittest.TestCase):
+    """A pass verdict cannot rest on an area whose primary methods were all skipped."""
+
+    def _cov(self, planned, primary, skipped):
+        return {
+            "planned_methods": planned,
+            "primary_methods": primary,
+            "skipped_methods": [{"method": m, "reason": "Needs X"} for m in skipped],
+        }
+
+    def test_every_primary_skipped_is_refused_even_at_a_tie(self):
+        # (planned, primary, skipped, refused): a tie of 1 of 2 passes the majority
+        # rule, so only the primary rule can refuse the first row.
+        for planned, primary, skipped, refused in (
+            (["a", "b"], ["a"], ["a"], True),
+            (["a", "b"], ["a"], ["b"], False),
+            (["a", "b", "c", "d"], ["a", "b"], ["a", "b"], True),
+            (["a", "b", "c", "d"], ["a", "b"], ["a"], False),
+            (["a", "b"], ["a", "b"], [], False),
+        ):
+            for verdict in ("ready", "ready_with_fixes"):
+                for strict in (False, True):
+                    with self.subTest(
+                        primary=primary, skipped=skipped, verdict=verdict, strict=strict
+                    ):
+                        doc = _doc(
+                            {"verdict": verdict}, self._cov(planned, primary, skipped)
+                        )
+                        problems = st.verdict_problems(doc, require_planned=strict)
+                        if refused:
+                            self.assertEqual(
+                                problems,
+                                [
+                                    f"repo-hygiene: {verdict} with every primary method skipped"
+                                ],
+                            )
+                        else:
+                            self.assertEqual(problems, [])
+
+    def test_a_mostly_skipped_area_is_refused_once(self):
+        doc = _doc({}, self._cov(["a", "b", "c"], ["a"], ["a", "b"]))
+        problems = st.verdict_problems(doc, require_planned=True)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("2 of 3 planned methods skipped", problems[0])
+
+    def test_a_primary_outside_planned_or_an_empty_list_is_refused_in_both_modes(self):
+        cases = {
+            "not planned": (["z"], "primary method z is not in planned_methods"),
+            "empty": ([], "primary_methods is empty"),
+        }
+        for name, (primary, message) in cases.items():
+            for strict in (False, True):
+                with self.subTest(case=name, strict=strict):
+                    doc = _doc({}, self._cov(["a", "b"], primary, []))
+                    problems = st.verdict_problems(doc, require_planned=strict)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(message, problems[0])
+
+    def test_absent_primary_methods_is_lenient_by_default_and_refused_when_strict(self):
+        cov = self._cov(["a", "b"], ["a"], ["a"])
+        del cov["primary_methods"]
+        doc = _doc({}, cov)
+        self.assertEqual(st.verdict_problems(doc), [])
+        problems = st.verdict_problems(doc, require_planned=True)
+        self.assertEqual(problems, ["repo-hygiene: ready with no primary_methods"])
+
+    def test_not_ready_and_not_assessed_keep_their_verdict(self):
+        cards = (
+            {"verdict": "not_ready"},
+            {"verdict": "not_assessed", "not_assessed_reason": "Needs X"},
+        )
+        for card in cards:
+            for strict in (False, True):
+                with self.subTest(card=card, strict=strict):
+                    doc = _doc(card, self._cov(["a", "b"], ["a"], ["a"]))
+                    self.assertEqual(
+                        st.verdict_problems(doc, require_planned=strict), []
+                    )
 
 
 class MethodCoverageTests(unittest.TestCase):
@@ -463,12 +551,47 @@ class SettleVerdictTests(unittest.TestCase):
                     (verdict, reason),
                 )
 
+    def test_a_pass_verdict_whose_primaries_were_all_skipped_becomes_not_assessed(self):
+        # A tie (2 of 4) that the majority rule passes.
+        skipped = self._skipped(2)
+        for verdict in ("ready", "ready_with_fixes"):
+            with self.subTest(verdict=verdict):
+                self.assertEqual(
+                    st.settle_verdict(verdict, None, self.PLANNED, skipped, ["a", "b"]),
+                    (
+                        "not_assessed",
+                        "primary method(s) not run: a, b: why a",
+                    ),
+                )
+
+    def test_a_primary_that_ran_or_no_primary_leaves_the_verdict(self):
+        skipped = self._skipped(2)
+        for primary in (["a", "c"], ["c"], []):
+            with self.subTest(primary=primary):
+                self.assertEqual(
+                    st.settle_verdict("ready", None, self.PLANNED, skipped, primary),
+                    ("ready", None),
+                )
+
+    def test_the_mostly_skipped_reason_wins_over_the_primary_reason(self):
+        self.assertEqual(
+            st.settle_verdict("ready", None, self.PLANNED, self._skipped(3), ["a"]),
+            ("not_assessed", "3 of 4 planned methods not run: why a"),
+        )
+
+    def test_not_ready_is_kept_when_every_primary_was_skipped(self):
+        self.assertEqual(
+            st.settle_verdict("not_ready", None, self.PLANNED, self._skipped(2), ["a"]),
+            ("not_ready", None),
+        )
+
     def test_a_settled_area_passes_the_strict_gate(self):
         verdict, reason = st.settle_verdict(
             "ready", None, self.PLANNED, self._skipped(3)
         )
         cov = {
             "planned_methods": list(self.PLANNED),
+            "primary_methods": ["d"],
             "skipped_methods": self._skipped(3),
         }
         doc = _doc({"verdict": verdict, "not_assessed_reason": reason}, cov)

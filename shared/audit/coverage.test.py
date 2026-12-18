@@ -13,7 +13,7 @@ import unittest
 from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
-from typing import cast
+from typing import ClassVar, cast
 
 HERE = Path(__file__).resolve().parent
 
@@ -169,40 +169,120 @@ class CoverageRowTests(unittest.TestCase):
         ]
 
     def test_everything_run_is_not_mostly_skipped(self):
-        got = cov.coverage_row("a", self.rows("pass", "fail"))
+        got = cov.coverage_row("a", self.rows("pass", "fail"), ())
         self.assertEqual(got["planned_methods"], ["m0", "m1"])
         self.assertEqual(got["skipped_methods"], [])
         self.assertFalse(got["mostly_skipped"])
         self.assertIsNone(got["not_assessed_reason"])
 
     def test_a_tie_is_not_mostly_skipped_and_more_than_half_is(self):
-        tie = cov.coverage_row("a", self.rows("pass", "not-assessed"))
+        tie = cov.coverage_row("a", self.rows("pass", "not-assessed"), ())
         self.assertFalse(tie["mostly_skipped"])
         self.assertIsNone(tie["not_assessed_reason"])
-        most = cov.coverage_row("a", self.rows("pass", "error", "blocked"))
+        most = cov.coverage_row("a", self.rows("pass", "error", "blocked"), ())
         self.assertTrue(most["mostly_skipped"])
         self.assertEqual(
             most["not_assessed_reason"], "2 of 3 planned methods not run: why"
         )
 
     def test_a_not_applicable_row_is_in_neither_list(self):
-        got = cov.coverage_row("a", self.rows("pass", "not-applicable"))
+        got = cov.coverage_row("a", self.rows("pass", "not-applicable"), ())
         self.assertEqual(got["planned_methods"], ["m0"])
         self.assertEqual(got["skipped_methods"], [])
 
     def test_a_skipped_method_carries_its_reason_or_a_placeholder(self):
-        got = cov.coverage_row("a", [("m", "not-assessed", None)])
+        got = cov.coverage_row("a", [("m", "not-assessed", None)], ())
         self.assertEqual(
             got["skipped_methods"], [{"method": "m", "reason": "no reason given"}]
         )
 
     def test_an_unknown_status_is_refused(self):
         with self.assertRaises(ValueError):
-            cov.coverage_row("a", [("m", "passed", None)])
+            cov.coverage_row("a", [("m", "passed", None)], ())
 
     def test_nothing_planned_is_empty_and_not_mostly_skipped(self):
-        got = cov.coverage_row("a", [])
+        got = cov.coverage_row("a", [], ())
         self.assertEqual((got["planned_methods"], got["mostly_skipped"]), ([], False))
+
+
+class PrimaryMethodTests(unittest.TestCase):
+    ROWS: ClassVar[list[tuple[str, str, str | None]]] = [
+        ("a", "not-assessed", "no network"),
+        ("b", "pass", None),
+        ("c", "pass", None),
+        ("d", "not-applicable", "n/a"),
+    ]
+
+    def test_the_row_carries_the_planned_catalogue_primaries_in_catalogue_order(self):
+        got = cov.coverage_row("x", self.ROWS, ["c", "d", "a", "zz"])
+        self.assertEqual(got["primary_methods"], ["c", "a"])
+
+    def test_every_primary_skipped_is_mostly_skipped_with_its_own_reason(self):
+        # 1 of 3 skipped: a tie-or-better for the majority rule.
+        got = cov.coverage_row("x", self.ROWS, ["a", "d"])
+        self.assertEqual(got["primary_methods"], ["a"])
+        self.assertTrue(got["mostly_skipped"])
+        self.assertEqual(
+            got["not_assessed_reason"], "primary method(s) not run: a: no network"
+        )
+
+    def test_one_primary_running_keeps_the_area_assessed(self):
+        got = cov.coverage_row("x", self.ROWS, ["a", "b"])
+        self.assertFalse(got["mostly_skipped"])
+        self.assertIsNone(got["not_assessed_reason"])
+
+    def test_a_not_applicable_primary_is_not_planned_so_never_skipped(self):
+        got = cov.coverage_row("x", self.ROWS, ["d", "b"])
+        self.assertEqual(got["primary_methods"], ["b"])
+        self.assertFalse(got["mostly_skipped"])
+
+    def test_with_no_catalogue_primary_planned_every_planned_method_is_primary(self):
+        got = cov.coverage_row("x", self.ROWS, ["d"])
+        self.assertEqual(got["primary_methods"], ["a", "b", "c"])
+        self.assertFalse(got["mostly_skipped"])
+
+    def test_the_majority_reason_wins_when_both_apply(self):
+        rows = [("a", "error", "boom"), ("b", "blocked", "stuck"), ("c", "pass", None)]
+        got = cov.coverage_row("x", rows, ["a"])
+        self.assertEqual(
+            got["not_assessed_reason"], "2 of 3 planned methods not run: boom"
+        )
+
+    def test_primary_has_no_default(self):
+        with self.assertRaises(TypeError):
+            cov.coverage_row("x", self.ROWS)  # type: ignore[call-arg]
+
+    def test_the_row_passes_the_gate_when_settled_and_not_when_hand_edited_to_pass(
+        self,
+    ):
+        row = cov.coverage_row("repo-hygiene", self.ROWS, ["a"])
+
+        def doc(verdict, reason):
+            return {
+                "scorecard": {
+                    "areas": [
+                        {
+                            "area": "repo-hygiene",
+                            "applies": True,
+                            "verdict": verdict,
+                            "not_assessed_reason": reason,
+                        }
+                    ]
+                },
+                "coverage": [{**row, "read": True, "not_assessed_reason": reason}],
+            }
+
+        self.assertEqual(
+            st.verdict_problems(
+                doc("not_assessed", row["not_assessed_reason"]), require_planned=True
+            ),
+            [],
+        )
+        for strict in (False, True):
+            self.assertEqual(
+                st.verdict_problems(doc("ready", None), require_planned=strict),
+                ["repo-hygiene: ready with every primary method skipped"],
+            )
 
 
 class MissingIdsTests(unittest.TestCase):
@@ -223,9 +303,17 @@ def kw(**kwargs):
 class AreaVerdictTests(unittest.TestCase):
     NOTHING = "nothing planned here"
 
-    def verdict(self, severities=(), gaps=(), failures=0, planned=("a",), skipped=()):
+    def verdict(
+        self, severities=(), gaps=(), failures=0, planned=("a",), skipped=(), primary=()
+    ):
         return cov.area_verdict(
-            list(severities), list(gaps), failures, planned, skipped, self.NOTHING
+            list(severities),
+            list(gaps),
+            failures,
+            planned,
+            skipped,
+            self.NOTHING,
+            primary,
         )
 
     def test_the_ordering_worst_first(self):
@@ -275,6 +363,31 @@ class AreaVerdictTests(unittest.TestCase):
         self.assertEqual(
             self.verdict(
                 severities=["blocker"], planned=["a", "b", "c"], skipped=skip(3)
+            ),
+            ("not_ready", None),
+        )
+
+    def test_a_pass_whose_primaries_were_all_skipped_becomes_not_assessed(self):
+        skipped = [{"method": "a", "reason": "no network"}]
+        planned = ["a", "b"]  # a tie for the majority rule
+        for severities in ([], ["low"], ["med"]):
+            with self.subTest(severities=severities):
+                self.assertEqual(
+                    self.verdict(
+                        severities=severities,
+                        planned=planned,
+                        skipped=skipped,
+                        primary=["a"],
+                    ),
+                    ("not_assessed", "primary method(s) not run: a: no network"),
+                )
+        self.assertEqual(
+            self.verdict(planned=planned, skipped=skipped, primary=["b"]),
+            ("ready", None),
+        )
+        self.assertEqual(
+            self.verdict(
+                severities=["blocker"], planned=planned, skipped=skipped, primary=["a"]
             ),
             ("not_ready", None),
         )
