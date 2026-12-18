@@ -11,6 +11,7 @@ Run: python3 -B shared/audit/migration_matrix.test.py
 
 from __future__ import annotations
 
+import ast
 import re
 import tempfile
 import unittest
@@ -86,6 +87,20 @@ OPEN_GAPS = "### Open gaps"
 GAP_ISSUES = {"889", "890", "891", "892"}
 KEPT_DOMAINS = {"perf", "arch", "tests"}
 ORCHESTRATOR = "repo-audit"
+CHECK_SLUG = re.compile(r"[a-z][a-z0-9-]*")
+CHECK_COLLECTION = re.compile(r"(?:CHECK_IDS|CHECKS)$")
+# Playbook sections that hold many rules or the whole flow, so none of them
+# pins one method: a row names the check, adapter or method section instead.
+GENERIC_SECTIONS = {
+    "Ground rules",
+    "Procedure",
+    "Report",
+    "Checks",
+    "Adapters",
+    "Modes",
+    "Composed runs",
+    "Verdict and coverage",
+}
 ACCOUNT_ROW = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|(.*)\|\s*$")
 CODE_SPAN = re.compile(r"^`([^`]+)`$")
 MODULE_DEST = re.compile(
@@ -106,10 +121,11 @@ def account_rows(body: str) -> list[tuple[str, list[str]]]:
 def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
     """Why `dest` is not one valid destination, or None when it is.
 
-    Valid forms: `<module>:<check id>` (the id is quoted in the module's
-    checks.py or in backticks in its playbook.md), `<module>#<heading>` (a
-    heading of its playbook.md), `repo-audit:<path>` (a file of the
-    orchestrator), `#<issue>` (one of GAP_ISSUES) and `kept: <domain>`.
+    Valid forms: `<module>:<check id>` (see module_check_ids),
+    `<module>#<heading>` (a heading of its playbook.md that names one method or
+    adapter; the generic containers in GENERIC_SECTIONS are refused),
+    `repo-audit:<path>` (a file of the orchestrator), `#<issue>` (one of
+    GAP_ISSUES) and `kept: <domain>`.
     """
     dest = dest.strip()
     if m := re.fullmatch(r"#(\d+)", dest):
@@ -135,30 +151,73 @@ def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
     if not m:
         return f"{dest!r} is not a destination form"
     module = engineering / m.group("module")
-    playbook, checks = module / "playbook.md", module / "checks.py"
+    playbook = module / "playbook.md"
     if not playbook.is_file():
         return f"no module {m.group('module')!r} with a playbook.md"
-    playbook_text = playbook.read_text()
     if m.group("check"):
         check = m.group("check")
-        quoted = checks.is_file() and re.search(
-            rf"[\"']{re.escape(check)}[\"']", checks.read_text()
-        )
-        if quoted or f"`{check}`" in playbook_text:
+        if check in module_check_ids(module):
             return None
-        return (
-            f"{check!r} is in neither checks.py nor playbook.md of {m.group('module')}"
-        )
+        return f"{check!r} is not a check id of {m.group('module')}"
     wanted = m.group("heading").strip()
-    headings = {
+    if wanted in GENERIC_SECTIONS:
+        return f"{wanted!r} is a generic section, not one method"
+    if wanted in playbook_headings(playbook.read_text()):
+        return None
+    return f"no heading {wanted!r} in {m.group('module')}/playbook.md"
+
+
+def playbook_headings(text: str) -> set[str]:
+    return {
         h.group(1).replace("`", "").strip()
-        for h in re.finditer(r"^#{1,6}\s+(.*?)\s*$", playbook_text, re.MULTILINE)
+        for h in re.finditer(r"^#{1,6}\s+(.*?)\s*$", text, re.MULTILINE)
     }
-    return (
-        None
-        if wanted in headings
-        else f"no heading {wanted!r} in {m.group('module')}/playbook.md"
-    )
+
+
+def module_check_ids(module: Path) -> set[str]:
+    """The check ids a module declares, from three places only.
+
+    A heading of its playbook.md that is one backticked id, a row of a table in
+    it whose first cell is one backticked id, and a string in a module-level
+    collection of its checks.py named `*CHECK_IDS` or `*CHECKS` (the elements
+    of a tuple, list or set; the keys and string values of a dict). A word that
+    merely appears in backticks or quotes, such as a status, an area, a tool or
+    an evidence kind, is not a check id.
+    """
+    ids: set[str] = set()
+    playbook = module / "playbook.md"
+    if playbook.is_file():
+        for line in playbook.read_text().splitlines():
+            m = re.fullmatch(r"#{2,6}\s+`([^`]+)`\s*", line) or re.match(
+                r"\|\s*`([^`]+)`\s*\|", line
+            )
+            if m:
+                ids.add(m.group(1))
+    checks = module / "checks.py"
+    if checks.is_file():
+        for node in ast.parse(checks.read_text()).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target, value = node.targets[0], node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                target, value = node.target, node.value
+            else:
+                continue
+            if not (
+                isinstance(target, ast.Name) and CHECK_COLLECTION.search(target.id)
+            ):
+                continue
+            if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+                members = value.elts
+            elif isinstance(value, ast.Dict):
+                members = [k for k in value.keys if k is not None] + value.values
+            else:
+                continue
+            ids.update(
+                n.value
+                for n in members
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            )
+    return {i for i in ids if CHECK_SLUG.fullmatch(i)}
 
 
 def destination_cell_error(cell: str, engineering: Path = ENGINEERING) -> str | None:
@@ -262,14 +321,20 @@ class AccountingTableTests(unittest.TestCase):
                 for cell in (cells[0], cells[1], cells[3]):
                     self.assertTrue(cell.strip())
 
-    def test_open_gap_rows_name_source_method_and_reason(self):
-        # A gap row has no destination column: it is not accounted for.
+    def test_open_gap_rows_name_a_module_source_method_and_reason(self):
+        # A gap row has no destination column: it is not accounted for. It says
+        # which module should carry it.
         for row_id, cells in GAP_LIST:
             with self.subTest(id=row_id):
-                self.assertEqual(
-                    len(cells), 3, "gap row does not have three more cells"
-                )
+                self.assertEqual(len(cells), 4, "gap row does not have four more cells")
                 self.assertTrue(all(c.strip() for c in cells))
+                module = ENGINEERING / cells[0]
+                self.assertTrue(
+                    cells[0].endswith("-audit")
+                    and cells[0] != ORCHESTRATOR
+                    and (module / "playbook.md").is_file(),
+                    f"{cells[0]!r} is not a module with a playbook.md",
+                )
 
 
 class DestinationFormTests(unittest.TestCase):
@@ -281,9 +346,21 @@ class DestinationFormTests(unittest.TestCase):
         cls.root = Path(cls._tmp.name)
         mod = cls.root / "demo-audit"
         mod.mkdir()
-        (mod / "checks.py").write_text("IDS = (\"quoted-check\", 'single-quoted')\n")
+        (mod / "checks.py").write_text(
+            "CHECK_IDS = ('collection-check',)\n"
+            "MODEL_CHECK_IDS = ['listed-model-check']\n"
+            "ACCESSIBILITY_CHECKS = {'dict-key-check': 1}\n"
+            "SCANNER_CHECK_IDS = {'scan tool': 'scanner-check'}\n"
+            "STATUSES = ('pass', 'fail')\n"
+            "AREAS = ('ops-release',)\n"
+            "AUTOMATED = ('axe', 'probe')\n"
+            "NOTE = 'mentioned-check'\n"
+        )
         (mod / "playbook.md").write_text(
-            "# Demo\n\n## Ground rules\n\n### `heading-check`\n\nUses `prose-check`.\n"
+            "# Demo\n\n## Ground rules\n\n### `heading-check`\n\n"
+            "Uses `prose-check`, `pass`, `axe` and `ops-release`.\n\n"
+            "## Adapters\n\n### Privacy adapter\n\n## Prohibited commands\n\n"
+            "| Check | Kind |\n| --- | --- |\n| `table-check` | static |\n"
         )
         orch = cls.root / ORCHESTRATOR
         (orch / "stages").mkdir(parents=True)
@@ -299,11 +376,14 @@ class DestinationFormTests(unittest.TestCase):
 
     def test_valid_forms_pass(self):
         for dest in (
-            "demo-audit:quoted-check",
-            "demo-audit:single-quoted",
-            "demo-audit:prose-check",
+            "demo-audit:collection-check",
+            "demo-audit:listed-model-check",
+            "demo-audit:dict-key-check",
+            "demo-audit:scanner-check",
             "demo-audit:heading-check",
-            "demo-audit#Ground rules",
+            "demo-audit:table-check",
+            "demo-audit#Privacy adapter",
+            "demo-audit#Prohibited commands",
             "demo-audit#heading-check",
             f"{ORCHESTRATOR}:stages/1-scope.md",
             "#889",
@@ -320,7 +400,7 @@ class DestinationFormTests(unittest.TestCase):
             "demo-audit:no-such-check",
             "demo-audit#No such heading",
             "demo-audit",
-            "other-audit:quoted-check",
+            "other-audit:collection-check",
             f"{ORCHESTRATOR}:stages/9-nope.md",
             f"{ORCHESTRATOR}:../outside.md",
             f"{ORCHESTRATOR}:",
@@ -334,8 +414,29 @@ class DestinationFormTests(unittest.TestCase):
             with self.subTest(dest=dest):
                 self.assertIsNotNone(self.error(dest))
 
+    def test_a_word_that_is_not_a_check_id_is_refused(self):
+        # Quoted in checks.py, backticked in the playbook or named by a
+        # collection that is not a check collection: still no check.
+        for dest in (
+            "demo-audit:mentioned-check",
+            "demo-audit:prose-check",
+            "demo-audit:pass",
+            "demo-audit:fail",
+            "demo-audit:ops-release",
+            "demo-audit:axe",
+            "demo-audit:scan tool",
+        ):
+            with self.subTest(dest=dest):
+                self.assertIsNotNone(self.error(dest))
+
+    def test_a_generic_section_is_refused_but_a_method_section_is_not(self):
+        for name in sorted(GENERIC_SECTIONS):
+            with self.subTest(section=name):
+                self.assertIsNotNone(self.error(f"demo-audit#{name}"))
+        self.assertIsNone(self.error("demo-audit#Prohibited commands"))
+
     def test_a_check_id_is_not_matched_inside_another_word(self):
-        self.assertIsNotNone(self.error("demo-audit:quoted"))
+        self.assertIsNotNone(self.error("demo-audit:collection"))
 
     def test_a_cell_must_be_exactly_one_code_span(self):
         for cell in (
