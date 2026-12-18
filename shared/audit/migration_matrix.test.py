@@ -2,7 +2,9 @@
 
 Checks that the matrix covers every rubric area id, that every row names a
 destination the matrix allows, and that the functions that are not areas each
-have a row. Standard library only.
+have a row. Also checks the retirement accounting table (#779): each row has
+exactly one destination of a valid form, resolved against the module code, the
+orchestrator files or the allowed gap and kept forms. Standard library only.
 
 Run: python3 -B shared/audit/migration_matrix.test.py
 """
@@ -10,12 +12,14 @@ Run: python3 -B shared/audit/migration_matrix.test.py
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RUBRIC = HERE.parents[1] / "skills" / "engineering" / "repo-audit" / "rubric.md"
 MATRIX = HERE / "migration-matrix.md"
+ENGINEERING = HERE.parents[1] / "skills" / "engineering"
 
 DOMAINS = {"hygiene", "infra", "security", "ux", "perf", "data", "arch", "tests"}
 # Orchestrator-kept functions name the orchestrator; `research` is the opt-in
@@ -73,6 +77,102 @@ AREA_LIST = row_list(section(MATRIX_TEXT, "Areas"))
 FUNCTION_LIST = row_list(section(MATRIX_TEXT, "Functions that are not areas"))
 AREA_ROWS = dict(AREA_LIST)
 FUNCTION_ROWS = dict(FUNCTION_LIST)
+
+
+ACCOUNTING = "Retirement accounting (#779)"
+OPEN_GAPS = "### Open gaps"
+# The gap issues a row may point at, and the domains whose old text is kept as
+# the parity reference. A new gap issue is added here when it is filed.
+GAP_ISSUES = {"889", "890", "891", "892"}
+KEPT_DOMAINS = {"perf", "arch", "tests"}
+ORCHESTRATOR = "repo-audit"
+ACCOUNT_ROW = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|(.*)\|\s*$")
+CODE_SPAN = re.compile(r"^`([^`]+)`$")
+MODULE_DEST = re.compile(
+    r"^(?P<module>[a-z]+-audit)(?::(?P<check>[a-z][a-z0-9-]*)|#(?P<heading>[^#].*))$"
+)
+
+
+def account_rows(body: str) -> list[tuple[str, list[str]]]:
+    """Each table row of `body` as (id, cells after the id)."""
+    out = []
+    for line in body.splitlines():
+        m = ACCOUNT_ROW.match(line)
+        if m:
+            out.append((m.group(1), [c.strip() for c in m.group(2).split("|")]))
+    return out
+
+
+def destination_error(dest: str, engineering: Path = ENGINEERING) -> str | None:
+    """Why `dest` is not one valid destination, or None when it is.
+
+    Valid forms: `<module>:<check id>` (the id is quoted in the module's
+    checks.py or in backticks in its playbook.md), `<module>#<heading>` (a
+    heading of its playbook.md), `repo-audit:<path>` (a file of the
+    orchestrator), `#<issue>` (one of GAP_ISSUES) and `kept: <domain>`.
+    """
+    dest = dest.strip()
+    if m := re.fullmatch(r"#(\d+)", dest):
+        return (
+            None
+            if m.group(1) in GAP_ISSUES
+            else f"issue #{m.group(1)} is not a gap issue"
+        )
+    if m := re.fullmatch(r"kept: ([a-z]+)", dest):
+        return (
+            None
+            if m.group(1) in KEPT_DOMAINS
+            else f"kept domain {m.group(1)!r} is not allowed"
+        )
+    if dest.startswith(f"{ORCHESTRATOR}:"):
+        rel = dest[len(ORCHESTRATOR) + 1 :]
+        root = (engineering / ORCHESTRATOR).resolve()
+        target = (root / rel).resolve()
+        if not rel or root not in target.parents or not target.is_file():
+            return f"no orchestrator file {rel!r}"
+        return None
+    m = MODULE_DEST.match(dest)
+    if not m:
+        return f"{dest!r} is not a destination form"
+    module = engineering / m.group("module")
+    playbook, checks = module / "playbook.md", module / "checks.py"
+    if not playbook.is_file():
+        return f"no module {m.group('module')!r} with a playbook.md"
+    playbook_text = playbook.read_text()
+    if m.group("check"):
+        check = m.group("check")
+        quoted = checks.is_file() and re.search(
+            rf"[\"']{re.escape(check)}[\"']", checks.read_text()
+        )
+        if quoted or f"`{check}`" in playbook_text:
+            return None
+        return (
+            f"{check!r} is in neither checks.py nor playbook.md of {m.group('module')}"
+        )
+    wanted = m.group("heading").strip()
+    headings = {
+        h.group(1).replace("`", "").strip()
+        for h in re.finditer(r"^#{1,6}\s+(.*?)\s*$", playbook_text, re.MULTILINE)
+    }
+    return (
+        None
+        if wanted in headings
+        else f"no heading {wanted!r} in {m.group('module')}/playbook.md"
+    )
+
+
+def destination_cell_error(cell: str, engineering: Path = ENGINEERING) -> str | None:
+    """A destination cell holds exactly one code span, and it must be valid."""
+    m = CODE_SPAN.match(cell.strip())
+    if not m:
+        return f"{cell!r} is not exactly one code span"
+    return destination_error(m.group(1), engineering)
+
+
+ACCOUNT_TEXT = section(MATRIX_TEXT, ACCOUNTING)
+ACCOUNT_MAIN, _, ACCOUNT_GAPS = ACCOUNT_TEXT.partition(OPEN_GAPS)
+ACCOUNT_LIST = account_rows(ACCOUNT_MAIN)
+GAP_LIST = account_rows(ACCOUNT_GAPS)
 
 
 class AreaCoverageTests(unittest.TestCase):
@@ -137,6 +237,117 @@ class CountLineTests(unittest.TestCase):
         for key in DOMAINS | {"retired", "deferred"}:
             with self.subTest(destination=key):
                 self.assertEqual(stated.get(key, 0), actual.get(key, 0))
+
+
+class AccountingTableTests(unittest.TestCase):
+    def test_table_and_open_gaps_parse_some_rows(self):
+        # Guards the parser: an empty list would make the checks below vacuous.
+        self.assertTrue(ACCOUNT_LIST)
+        self.assertIn(OPEN_GAPS, ACCOUNT_TEXT)
+
+    def test_no_row_id_repeats_across_the_accounting_tables(self):
+        ids = [row_id for row_id, _ in ACCOUNT_LIST + GAP_LIST]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_row_has_exactly_one_valid_destination(self):
+        for row_id, cells in ACCOUNT_LIST:
+            with self.subTest(id=row_id):
+                # Source, method, destination, evidence.
+                self.assertEqual(len(cells), 4, "row does not have four more cells")
+                self.assertIsNone(destination_cell_error(cells[2]))
+
+    def test_every_row_names_its_source_method_and_evidence(self):
+        for row_id, cells in ACCOUNT_LIST:
+            with self.subTest(id=row_id):
+                for cell in (cells[0], cells[1], cells[3]):
+                    self.assertTrue(cell.strip())
+
+    def test_open_gap_rows_name_source_method_and_reason(self):
+        # A gap row has no destination column: it is not accounted for.
+        for row_id, cells in GAP_LIST:
+            with self.subTest(id=row_id):
+                self.assertEqual(
+                    len(cells), 3, "gap row does not have three more cells"
+                )
+                self.assertTrue(all(c.strip() for c in cells))
+
+
+class DestinationFormTests(unittest.TestCase):
+    """The validator itself, over a throwaway engineering folder."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        mod = cls.root / "demo-audit"
+        mod.mkdir()
+        (mod / "checks.py").write_text("IDS = (\"quoted-check\", 'single-quoted')\n")
+        (mod / "playbook.md").write_text(
+            "# Demo\n\n## Ground rules\n\n### `heading-check`\n\nUses `prose-check`.\n"
+        )
+        orch = cls.root / ORCHESTRATOR
+        (orch / "stages").mkdir(parents=True)
+        (orch / "stages" / "1-scope.md").write_text("# Scope\n")
+        (cls.root / "outside.md").write_text("not an orchestrator file\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def error(self, dest: str) -> str | None:
+        return destination_error(dest, self.root)
+
+    def test_valid_forms_pass(self):
+        for dest in (
+            "demo-audit:quoted-check",
+            "demo-audit:single-quoted",
+            "demo-audit:prose-check",
+            "demo-audit:heading-check",
+            "demo-audit#Ground rules",
+            "demo-audit#heading-check",
+            f"{ORCHESTRATOR}:stages/1-scope.md",
+            "#889",
+            "#892",
+            "kept: perf",
+            "kept: arch",
+            "kept: tests",
+        ):
+            with self.subTest(dest=dest):
+                self.assertIsNone(self.error(dest))
+
+    def test_invalid_forms_fail(self):
+        for dest in (
+            "demo-audit:no-such-check",
+            "demo-audit#No such heading",
+            "demo-audit",
+            "other-audit:quoted-check",
+            f"{ORCHESTRATOR}:stages/9-nope.md",
+            f"{ORCHESTRATOR}:../outside.md",
+            f"{ORCHESTRATOR}:",
+            "#1",
+            "#8890",
+            "kept: ux",
+            "kept:perf",
+            "",
+            "new gap",
+        ):
+            with self.subTest(dest=dest):
+                self.assertIsNotNone(self.error(dest))
+
+    def test_a_check_id_is_not_matched_inside_another_word(self):
+        self.assertIsNotNone(self.error("demo-audit:quoted"))
+
+    def test_a_cell_must_be_exactly_one_code_span(self):
+        for cell in (
+            "`#889`, `#890`",
+            "`#889` and `kept: arch`",
+            "#889",
+            "",
+            "`#889` `#890`",
+        ):
+            with self.subTest(cell=cell):
+                self.assertIsNotNone(destination_cell_error(cell, self.root))
+        self.assertIsNone(destination_cell_error("`#889`", self.root))
 
 
 if __name__ == "__main__":
