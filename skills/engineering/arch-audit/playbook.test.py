@@ -219,6 +219,9 @@ class FixtureResultTests(FixtureTestCase):
                 self.assertEqual(
                     result["coverage"]["skipped_methods"], cover["skipped_methods"]
                 )
+                self.assertEqual(
+                    result["coverage"]["primary_methods"], cover["primary_methods"]
+                )
 
     def test_every_expected_finding_is_sound_and_a_valid_v2_document(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -1051,11 +1054,13 @@ class EvaluateTests(unittest.TestCase):
         ) in cases.items():
             with self.subTest(label):
                 self.assertEqual(
-                    checks.area_verdict(severities, gaps, failures, decided),
+                    checks.area_verdict(
+                        severities, gaps, failures, decided, primary=()
+                    ),
                     (verdict, reason),
                 )
         with self.assertRaises(ValueError):
-            checks.area_verdict(["critical"], [], 0, 1)
+            checks.area_verdict(["critical"], [], 0, 1, primary=())
 
     def test_a_failed_row_is_never_ready_and_a_gap_is_never_a_pass(self):
         failed = checks.evaluate({"checks": full(row("import-cycle", defect=True))})
@@ -1159,9 +1164,14 @@ class MixedRunTests(unittest.TestCase):
         with_pass = checks.evaluate(
             {"checks": full(checks.import_cycle_row(graph), row("test-seam"))}
         )
-        # One decided check and one open gap: rated from the decided, never ready.
-        self.assertEqual(with_pass["area"]["verdict"], "ready_with_fixes")
-        self.assertIsNone(with_pass["area"]["not_assessed_reason"])
+        # One decided check and the open gap is import-cycle, the primary check: the
+        # area is not assessed, never ready.
+        self.assertEqual(with_pass["area"]["verdict"], "not_assessed")
+        self.assertTrue(
+            with_pass["area"]["not_assessed_reason"].startswith(
+                "primary method(s) not run: import-cycle: "
+            )
+        )
         self.assertEqual(with_pass["run_state"], "partial")
         self.assertEqual(
             [m["method"] for m in with_pass["coverage"]["skipped_methods"]],
@@ -1170,12 +1180,22 @@ class MixedRunTests(unittest.TestCase):
 
     def test_a_tool_error_is_listed_as_a_gap_and_never_rolls_up_to_ready(self):
         result = checks.evaluate(
-            {"checks": full(row("test-seam"), row("import-cycle", error="crash"))}
+            {"checks": full(row("test-seam"), row("change-coupling", error="crash"))}
         )
         self.assertEqual(result["area"]["verdict"], "ready_with_fixes")
         self.assertEqual(
             result["coverage"]["skipped_methods"],
-            [{"method": "import-cycle", "reason": "crash"}],
+            [{"method": "change-coupling", "reason": "crash"}],
+        )
+
+    def test_an_import_cycle_tool_error_leaves_the_area_not_assessed(self):
+        result = checks.evaluate(
+            {"checks": full(row("test-seam"), row("import-cycle", error="crash"))}
+        )
+        self.assertEqual(result["area"]["verdict"], "not_assessed")
+        self.assertEqual(
+            result["area"]["not_assessed_reason"],
+            "primary method(s) not run: import-cycle: crash",
         )
 
     def test_ran_is_true_only_when_a_finding_rests_on_a_run(self):
@@ -2023,7 +2043,7 @@ class VerdictGateTests(unittest.TestCase):
             ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1), (0, 1)
         )
         for args in grid:
-            verdict, why = checks.area_verdict(*args)
+            verdict, why = checks.area_verdict(*args, primary=())
             with self.subTest(args=args, verdict=verdict):
                 doc = verdict_doc(
                     "architecture",
@@ -2069,6 +2089,28 @@ class PlannedMethodsTests(unittest.TestCase):
         ]["not_assessed_reason"]
         self.assertTrue(reason.startswith("5 of 8 planned methods not run: "))
 
+    def test_skipping_import_cycle_at_a_tie_is_not_assessed(self):
+        # 4 of 8 skipped (import-cycle among them) is a tie; a finding on another
+        # check would otherwise keep ready_with_fixes.
+        found = finding("pass-through-layer", "med")
+        given = row("pass-through-layer", defect=True)
+        result = self.verdict(4, given, findings=[found])
+        self.assertEqual(result["coverage"]["primary_methods"], ["import-cycle"])
+        self.assertEqual(result["area"]["verdict"], "not_assessed")
+        self.assertTrue(
+            result["area"]["not_assessed_reason"].startswith(
+                "primary method(s) not run: import-cycle: "
+            )
+        )
+        # With import-cycle run instead, the same tie keeps the verdict.
+        result = self.verdict(4, given, row("import-cycle"), findings=[found])
+        self.assertEqual(result["area"]["verdict"], "ready_with_fixes")
+
+    def test_without_import_cycle_every_planned_method_is_primary(self):
+        result = checks.evaluate({"checks": full(row("change-coupling"))})
+        self.assertEqual(result["coverage"]["planned_methods"], ["change-coupling"])
+        self.assertEqual(result["coverage"]["primary_methods"], ["change-coupling"])
+
     def test_a_blocker_stays_not_ready_with_most_checks_skipped(self):
         result = self.verdict(
             6,
@@ -2106,7 +2148,14 @@ class PlannedMethodsTests(unittest.TestCase):
                 self.assertEqual(left_out["run_state"], reported["run_state"])
                 self.assertEqual(left_out["coverage"], reported["coverage"])
                 self.assertEqual(left_out["run_state"], "partial")
-                self.assertEqual(left_out["area"]["verdict"], "ready_with_fixes")
+                # import-cycle is the primary check: without it the area is not
+                # assessed, whatever the other checks show.
+                self.assertEqual(
+                    left_out["area"]["verdict"],
+                    "not_assessed"
+                    if check_id == "import-cycle"
+                    else "ready_with_fixes",
+                )
 
     def test_a_not_applicable_row_is_in_neither_list(self):
         result = checks.evaluate({"checks": full(row("import-cycle"))})
@@ -2157,6 +2206,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": False,
                             "not_assessed_reason": area["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

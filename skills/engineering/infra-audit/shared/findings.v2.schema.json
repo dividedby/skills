@@ -333,6 +333,12 @@
               "type": "string"
             }
           },
+          "primary_methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "skipped_methods": {
             "type": "array",
             "items": {

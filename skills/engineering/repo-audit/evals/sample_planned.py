@@ -1,6 +1,7 @@
 """The sample's coverage rows as a current module prints them, for the strict gate.
 
-`sample-findings.json` is a 1.x document: it has no `planned_methods`, and
+`sample-findings.json` is a 1.x document: it has no `planned_methods` or
+`primary_methods`, and
 `shared/audit/migrate_findings.test.py` relies on that. A v2 copy of it that is to
 pass `aggregate.py write` (which runs `verdict_problems(require_planned=True)`)
 needs the lists a module prints, so a test calls `with_planned_methods` on its
@@ -52,6 +53,18 @@ PLANNED = {
     "external-facts": ["external-facts-by-source", "uncited-program-value"],
 }
 
+# The primary methods each module prints (`evals.test.py` ties them to the modules'
+# `checks.py`). An area whose methods are all primary lists every planned one.
+PRIMARY = {
+    "code-quality": ["read"],
+    "architecture": ["import-cycle"],
+    "tests": ["removed-behaviour-survives", "mutation-run"],
+    "security": ["secrets-in-repo", "dependency-advisories"],
+    "privacy": ["read"],
+    "performance": PLANNED["performance"],
+    "external-facts": ["external-facts-by-source"],
+}
+
 # test-audit plans `mutation-run` and skips it when no mutation run was requested
 TESTS_SKIPPED = {
     "method": "mutation-run",
@@ -60,13 +73,15 @@ TESTS_SKIPPED = {
 
 
 def with_planned_methods(doc: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a v2 sample document whose rated coverage rows carry `planned_methods`."""
+    """A copy of a v2 sample document whose rated coverage rows carry `planned_methods`
+    and `primary_methods`."""
     out = copy.deepcopy(doc)
     for row in out["coverage"]:
         area = row["area"]
         if area not in PLANNED:
             continue
         row["planned_methods"] = list(PLANNED[area])
+        row["primary_methods"] = list(PRIMARY[area])
         if area == "tests":
             row["skipped_methods"] = [dict(TESTS_SKIPPED)]
     return out

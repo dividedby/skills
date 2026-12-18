@@ -54,6 +54,35 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
   `skipped_methods` from a catalogue held in code, and a catalogue id with no result
   is planned and skipped, so the model copies the lists and does not author them.
 
+- **Primary methods (amended 2026-12-17, [#879](https://github.com/dividedby/skills/issues/879)).**
+  The majority rule's tie let a pass stand on an area whose one external check was
+  skipped (`data-audit`'s `external-facts` planned two methods, skipped
+  `external-facts-by-source` because the sandbox had no network, and read
+  `ready_with_fixes`). A coverage row gains an optional `primary_methods`, a list of
+  method ids that must be a subset of `planned_methods`. A pass verdict whose
+  primaries were **all** skipped is refused and settles to `not_assessed` with the
+  reason "primary method(s) not run: `<ids>`: `<first skipped reason>`", even at a tie
+  (`status.primary_skipped`, `settle_verdict`); the majority reason wins when both
+  apply, and `not_ready` is never downgraded. The gate also refuses a primary that is
+  not planned and an empty `primary_methods`, in both modes; strict mode
+  (`--require-planned`) refuses a pass area with `planned_methods` but no
+  `primary_methods`, while lenient mode applies no primary rule when the field is
+  absent, so older documents still pass.
+- **Primaries are decided in code.** Each module holds a catalogue constant per area;
+  the row's `primary_methods` is the catalogue primaries that are planned (a
+  `not-applicable` primary is not planned, so never skipped), in catalogue order
+  (`coverage.primary_methods`). When none is planned, every planned method is primary,
+  so the field is empty only when nothing is planned. A `--judged` input never sets
+  them. Areas with only judged or heuristic methods make every planned method primary
+  (hygiene `agent-readiness` and `feature-completeness`, data `data-integrity`, ux
+  `usability` and `content-branding`, and every planned perf lab and field run). The
+  rest: hygiene `repo-hygiene` (`ci-tests-wired`, `workflow-parse`, `lockfile`,
+  `duplicate-file`); infra `ops-release` (everything but `exposure` and
+  `rollout-rollback`); security (`secrets-in-repo`, `dependency-advisories`); data
+  `external-facts` (`external-facts-by-source`); ux `accessibility` (`contrast-minimum`,
+  `no-keyboard-trap`); arch (`import-cycle`); test (`removed-behaviour-survives`,
+  `mutation-run`).
+
 ## Options rejected
 
 - **A skipped-share threshold as a field on the document.** Rejected: a threshold
@@ -67,6 +96,15 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
   data source) is `not-applicable` instead.
 - **Strict by default in this change.** Rejected: every existing module and eval
   document would fail until it emits the field.
+- **A tie fails instead of passing (#879).** Rejected: it would move every area at
+  exactly half (`ux` `usability` 2 of 4, `infra` `ops-release` 3 of 6) whether or not
+  the skipped half mattered.
+- **A minimum planned count, below which any skip blocks a pass (#879).** Rejected: it
+  counts methods rather than asking which one was skipped, and blocks areas whose
+  skipped method is incidental.
+- **A data-audit-only rule (#879).** Rejected: the same shape exists in every module
+  (an area's one decisive check skipped beside cheaper ones), so it belongs in the
+  shared gate.
 - **Downgrade in the gate.** Rejected: the gate refuses; the module that writes the
   verdict settles it, so the page and the gate agree.
 
@@ -82,6 +120,15 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
 - The modules build their coverage rows, and validate their `--judged` entries, through
   `shared/audit/coverage.py` (#875), which counts with `status.method_coverage`; it is
   bundled beside `status.py`. A change to the rule is made there once.
+
+- A pass verdict can no longer rest on an area whose primary methods were all skipped.
+  Where a module has a single primary, skipping it is Not assessed at any denominator:
+  `arch-audit` with an unreadable file in `import-cycle` is now `not_assessed` rather
+  than `ready_with_fixes`, and `test-audit` is `not_assessed` when neither
+  `removed-behaviour-survives` nor `mutation-run` ran.
+- `primary_methods` is bundled with the gate and the schema; `aggregate.py` carries it
+  through whole and refuses a pass area with no `primary_methods`, telling the user to
+  update the plugin or reinstall together.
 
 ## Open
 

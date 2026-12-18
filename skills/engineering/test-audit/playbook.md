@@ -117,8 +117,9 @@ reason names that stack (`no <stack> tests`). A repo with no tests is
    `python3 shared/status.py check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped
@@ -316,7 +317,9 @@ The scorecard has one area, `tests`. The area verdict is `area_verdict` in
 - last, a `ready` or `ready_with_fixes` verdict with more than half of the planned
   methods skipped (a tie passes) becomes `not_assessed` with the reason "`<n>` of
   `<m>` planned methods not run: `<first skipped reason>`", the findings still
-  listed. `not_ready` is never downgraded.
+  listed. So does a pass verdict whose primary methods were all skipped, even at a
+  tie, with the reason "primary method(s) not run: `<ids>`: `<first skipped
+reason>`". `not_ready` is never downgraded.
 
 The `mutation-run` row never decides the verdict from its own result, but it is a
 planned method: when it was not requested or could not finish it counts as skipped.
@@ -324,7 +327,9 @@ Coverage records that the area was read, whether it was run (`ran` is true when 
 decided check rests on a removal run or a finished mutation run), and `measured`
 and `browsed` false. `rollup` prints `planned_methods` (every check with a row that
 is not `not-applicable`) and `skipped_methods` (each planned check with no passing
-or failing row, with its reason); copy both as printed. A check you sent no row for
+or failing row, with its reason) and `primary_methods` (`removed-behaviour-survives`
+and `mutation-run`, those planned, or every planned method when neither is; `rollup`
+sets it, never your rows); copy all three as printed. A check you sent no row for
 is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the area is never `ready`, and the row
 does not by itself make the run `partial`), so send a row for
 every check.

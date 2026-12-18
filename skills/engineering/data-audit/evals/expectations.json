@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a data-audit run on each fixture, with data-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. external_facts lists one entry per authoritative source, not per value (#749 Q11-1); a source read records its URL, effective year and revision read, and a source that cannot be read is not-assessed with a reason and no revision (#749 Q11-2). A hard-coded program value with no citation would be a finding of check uncited-program-value. An area whose only substantive check is not-assessed has verdict not_assessed, never ready. planned_methods is each area's checks that apply (shared/audit/status.py method_coverage); no fixture area has more than half its planned methods skipped.",
+  "note": "Expected result of a data-audit run on each fixture, with data-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. external_facts lists one entry per authoritative source, not per value (#749 Q11-1); a source read records its URL, effective year and revision read, and a source that cannot be read is not-assessed with a reason and no revision (#749 Q11-2). A hard-coded program value with no citation would be a finding of check uncited-program-value. An area whose only substantive check is not-assessed has verdict not_assessed, never ready. planned_methods is each area's checks that apply (shared/audit/status.py method_coverage); no fixture area has more than half its planned methods skipped. primary_methods is the area's primary checks that are planned (PRIMARY_OF in checks.py), or every planned method when none is: external-facts-by-source for external-facts and every planned check for data-integrity; no fixture area has every primary skipped.",
   "checks": {
     "schema-drift": {
       "area": "data-integrity",
@@ -212,6 +212,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["schema-drift"],
+            "primary_methods": ["schema-drift"],
             "skipped_methods": []
           },
           {
@@ -222,6 +223,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -385,6 +387,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["idempotent-ingest"],
+            "primary_methods": ["idempotent-ingest"],
             "skipped_methods": []
           },
           {
@@ -395,6 +398,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -562,6 +566,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["pagination-complete"],
+            "primary_methods": ["pagination-complete"],
             "skipped_methods": []
           },
           {
@@ -572,6 +577,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -735,6 +741,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["time-zone-boundary"],
+            "primary_methods": ["time-zone-boundary"],
             "skipped_methods": []
           },
           {
@@ -745,6 +752,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -908,6 +916,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["rounding-boundary"],
+            "primary_methods": ["rounding-boundary"],
             "skipped_methods": []
           },
           {
@@ -918,6 +927,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -1081,6 +1091,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["source-unavailable-handling"],
+            "primary_methods": ["source-unavailable-handling"],
             "skipped_methods": []
           },
           {
@@ -1091,6 +1102,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -1254,6 +1266,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["sync-deletion-safety"],
+            "primary_methods": ["sync-deletion-safety"],
             "skipped_methods": []
           },
           {
@@ -1264,6 +1277,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -1392,6 +1406,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["sync-deletion-safety"],
+            "primary_methods": ["sync-deletion-safety"],
             "skipped_methods": []
           },
           {
@@ -1402,6 +1417,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no hard-coded program values",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           }
         ]
@@ -1535,6 +1551,7 @@
             "browsed": false,
             "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
             "planned_methods": [],
+            "primary_methods": [],
             "skipped_methods": []
           },
           {
@@ -1548,6 +1565,7 @@
               "external-facts-by-source",
               "uncited-program-value"
             ],
+            "primary_methods": ["external-facts-by-source"],
             "skipped_methods": [
               {
                 "method": "external-facts-by-source",

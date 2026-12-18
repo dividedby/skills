@@ -180,9 +180,10 @@ results, owners)` in a short Python call that reads a scratchpad JSON file.
    `render.py` turns that into the page shape itself. The scorecard and coverage
    rows of an area are the worker's own rows where it rated the area, else the
    Not-assessed rows above; `overall` follows [`rubric.md`](../rubric.md). Copy a
-   worker's coverage row with its `planned_methods` and `skipped_methods` as the
-   worker printed them; Stage 6 says what the orchestrator adds. A row with no
-   `planned_methods` means that module was installed before the field existed:
+   worker's coverage row with its `planned_methods`, `primary_methods` and
+   `skipped_methods` as the worker printed them; Stage 6 says what the orchestrator
+   adds. A row with no `planned_methods` or `primary_methods` means that module was
+   installed before the field existed:
    stop, tell the user to update the `dividedby-skills` plugin, or to reinstall
    `repo-audit` and the audit skills they use together, and do not write the list
    by hand.

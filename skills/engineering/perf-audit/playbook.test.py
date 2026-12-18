@@ -562,7 +562,13 @@ class EvaluateTests(unittest.TestCase):
                     area["not_assessed_reason"], card["not_assessed_reason"]
                 )
                 self.assertEqual(area["unmatched_failures"], [])
-                for key in ("ran", "measured", "browsed", "skipped_methods"):
+                for key in (
+                    "ran",
+                    "measured",
+                    "browsed",
+                    "primary_methods",
+                    "skipped_methods",
+                ):
                     self.assertEqual(out["coverage"][key], cover[key])
 
     def test_a_below_floor_set_gets_no_verdict_even_when_it_looks_like_a_regression(
@@ -774,19 +780,23 @@ class EvaluateTests(unittest.TestCase):
 
     def test_a_gap_is_never_rolled_up_into_ready(self):
         self.assertEqual(
-            checks.area_verdict([], ["No field data"]),
+            checks.area_verdict([], ["No field data"], primary=()),
             ("not_assessed", "No field data"),
         )
         self.assertEqual(
-            checks.area_verdict(["low"], ["No field data"])[0], "not_assessed"
+            checks.area_verdict(["low"], ["No field data"], primary=())[0],
+            "not_assessed",
         )
         self.assertEqual(
-            checks.area_verdict(["low"], [], failures=1)[0], "ready_with_fixes"
+            checks.area_verdict(["low"], [], failures=1, primary=())[0],
+            "ready_with_fixes",
         )
-        self.assertEqual(checks.area_verdict(["high", "blocker"], [])[0], "not_ready")
-        self.assertEqual(checks.area_verdict([], []), ("ready", None))
+        self.assertEqual(
+            checks.area_verdict(["high", "blocker"], [], primary=())[0], "not_ready"
+        )
+        self.assertEqual(checks.area_verdict([], [], primary=()), ("ready", None))
         with self.assertRaises(ValueError):
-            checks.area_verdict(["huge"], [])
+            checks.area_verdict(["huge"], [], primary=())
 
 
 class MetricTests(unittest.TestCase):
@@ -3934,7 +3944,7 @@ class VerdictGateTests(unittest.TestCase):
             ([], ["low"], ["med"], ["blocker"]), ([], ["no tool"]), (0, 1)
         )
         for args in grid:
-            verdict, why = checks.area_verdict(*args)
+            verdict, why = checks.area_verdict(*args, primary=())
             with self.subTest(args=args, verdict=verdict):
                 doc = verdict_doc(
                     "performance", {"verdict": verdict, "not_assessed_reason": why}, why
@@ -3992,6 +4002,34 @@ class PlannedMethodsTests(unittest.TestCase):
                     {"comparisons": rows, "findings": [self.finding()]}
                 )
                 self.assertEqual(self.area(out)["verdict"], want)
+
+    def test_every_planned_lab_and_field_run_is_primary(self):
+        out = checks.evaluate(
+            {
+                "comparisons": [self.REGRESSION, *gapped("micro-a")],
+                "field": {"lcp": 1000},
+                "findings": [self.finding()],
+            }
+        )
+        self.assertEqual(len(out["coverage"]["planned_methods"]), 3)
+        self.assertEqual(
+            out["coverage"]["primary_methods"], out["coverage"]["planned_methods"]
+        )
+
+    def test_a_pass_whose_primary_methods_were_all_skipped_is_not_assessed(self):
+        skipped = [{"method": LAB, "reason": "tool missing"}]
+        self.assertEqual(
+            checks.area_verdict(
+                ["med"], [], 0, [LAB, "field-lcp"], skipped, primary=[LAB]
+            ),
+            ("not_assessed", "primary method(s) not run: " + LAB + ": tool missing"),
+        )
+        self.assertEqual(
+            checks.area_verdict(
+                ["med"], [], 0, [LAB, "field-lcp"], skipped, primary=["field-lcp"]
+            ),
+            ("ready_with_fixes", None),
+        )
 
     def test_the_reason_counts_the_planned_and_skipped_methods(self):
         out = checks.evaluate(
@@ -4076,6 +4114,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": True,
                             "not_assessed_reason": area["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

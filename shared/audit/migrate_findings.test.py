@@ -99,12 +99,23 @@ class PlannedMethodsTests(unittest.TestCase):
                 v2["coverage"][0]["planned_methods"] = bad
                 self.assertNotEqual(mf.validate(v2), [])
 
+    def test_primary_methods_must_be_a_list_of_strings(self):
+        v2 = self._with_planned()
+        v2["coverage"][0]["primary_methods"] = ["build"]
+        self.assertEqual(mf.validate(v2), [])
+        for bad in ("build", [1], [["build"]]):
+            with self.subTest(bad=bad):
+                v2["coverage"][0]["primary_methods"] = bad
+                self.assertNotEqual(mf.validate(v2), [])
+
     def test_the_field_survives_downgrade_then_migrate(self):
         v2 = self._with_planned()
+        v2["coverage"][0]["primary_methods"] = ["build"]
         back = mf.downgrade(v2)
         self.assertEqual(
             back["coverage"][0]["planned_methods"], ["lint", "tests", "build"]
         )
+        self.assertEqual(back["coverage"][0]["primary_methods"], ["build"])
         again = mf.migrate(back)
         self.assertEqual(mf.validate(again), [])
         self.assertEqual(again["coverage"], v2["coverage"])
@@ -115,6 +126,7 @@ class PlannedMethodsTests(unittest.TestCase):
         v2 = mf.migrate(SAMPLE)
         for row in v2["coverage"]:
             self.assertNotIn("planned_methods", row)
+            self.assertNotIn("primary_methods", row)
         self.assertEqual(status.verdict_problems(v2), [])
 
 

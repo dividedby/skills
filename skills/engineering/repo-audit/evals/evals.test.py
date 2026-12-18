@@ -3969,6 +3969,23 @@ class SamplePlannedMethods(unittest.TestCase):
             with self.subTest(area):
                 self.assertEqual(sorted(sample_planned.PLANNED[area]), expected)
 
+    def test_each_primary_row_follows_its_modules_primary_checks(self):
+        arch, tests = self.module("arch-audit"), self.module("test-audit")
+        data, sec = self.module("data-audit"), self.module("security-audit")
+        cases = {
+            "architecture": list(arch.PRIMARY_CHECKS),
+            "tests": list(tests.PRIMARY_CHECKS),
+            "security": list(sec.PRIMARY_CHECKS),
+            "external-facts": list(data.PRIMARY_OF["external-facts"]),
+        }
+        for area, expected in cases.items():
+            with self.subTest(area):
+                self.assertEqual(sample_planned.PRIMARY[area], expected)
+                self.assertLessEqual(
+                    set(sample_planned.PRIMARY[area]),
+                    set(sample_planned.PLANNED[area]),
+                )
+
     def test_performance_row_names_a_page_load_comparison(self):
         # perf-audit has no static catalogue: the run names its comparisons with
         # the prefix its checks.py holds. `benchmark` is the orchestrator's.

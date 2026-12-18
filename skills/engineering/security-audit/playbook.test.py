@@ -1449,6 +1449,44 @@ class PlannedMethodsTests(unittest.TestCase):
                     else None,
                 )
 
+    def test_skipping_exactly_the_primaries_leaves_the_area_not_assessed(self):
+        # A tie (2 of 4) the majority rule passes, but both primary checks are gone.
+        results = self.results(
+            secrets_in_repo="not-assessed", dependency_advisories="error"
+        )
+        cover = checks.coverage(results, self.judged("pass"))
+        self.assertEqual(cover["primary_methods"], list(checks.PRIMARY_CHECKS))
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            "primary method(s) not run: secrets-in-repo, dependency-advisories: no tool",
+        )
+
+    def test_one_primary_running_or_a_not_applicable_primary_keeps_the_area(self):
+        one = self.results(secrets_in_repo="not-assessed")
+        self.assertFalse(checks.coverage(one, self.judged("pass"))["mostly_skipped"])
+        # dependency-advisories not applicable: secrets-in-repo is the only primary.
+        gone = self.results(
+            secrets_in_repo="not-assessed", dependency_advisories="not-applicable"
+        )
+        cover = checks.coverage(gone, self.judged("pass"))
+        self.assertEqual(cover["primary_methods"], ["secrets-in-repo"])
+        self.assertTrue(cover["mostly_skipped"])
+
+    def test_the_judged_input_cannot_set_primaries(self):
+        judged: list[dict[str, Any]] = self.judged("pass")
+        judged[0]["primary_methods"] = ["object-authorization"]
+        cover = checks.coverage(self.results(), judged)
+        self.assertEqual(cover["primary_methods"], list(checks.PRIMARY_CHECKS))
+
+    def test_each_expectations_primaries_follow_the_codes_rule(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cover in exp["findings_json"]["coverage"]:
+                with self.subTest(fixture=name):
+                    planned = cover["planned_methods"]
+                    want = [m for m in checks.PRIMARY_CHECKS if m in planned]
+                    self.assertEqual(cover["primary_methods"], want or planned)
+
     def test_a_not_applicable_row_is_in_neither_list(self):
         results = self.results(dependency_advisories="not-applicable")
         cover = checks.coverage(results, self.judged("pass"))
@@ -1572,6 +1610,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": False,
                             "not_assessed_reason": cover["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

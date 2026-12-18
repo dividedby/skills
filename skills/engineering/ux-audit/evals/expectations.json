@@ -294,6 +294,7 @@
               "reflow",
               "reflow-real-device"
             ],
+            "primary_methods": ["contrast-minimum", "no-keyboard-trap"],
             "skipped_methods": []
           }
         ]
@@ -509,6 +510,7 @@
               "reflow",
               "reflow-real-device"
             ],
+            "primary_methods": ["contrast-minimum", "no-keyboard-trap"],
             "skipped_methods": [
               {
                 "method": "focus-visible-real-device",
@@ -691,6 +693,7 @@
               "reflow",
               "reflow-real-device"
             ],
+            "primary_methods": ["contrast-minimum", "no-keyboard-trap"],
             "skipped_methods": []
           }
         ]
@@ -842,6 +845,7 @@
               "reflow",
               "reflow-real-device"
             ],
+            "primary_methods": ["contrast-minimum", "no-keyboard-trap"],
             "skipped_methods": [
               {
                 "method": "contrast-minimum",

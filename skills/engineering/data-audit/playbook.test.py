@@ -207,7 +207,9 @@ class FixtureResultTests(FixtureCase):
                 ]
                 with self.subTest(fixture=name, area=area):
                     self.assertEqual(
-                        checks.area_verdict(rows, severities),
+                        checks.area_verdict(
+                            rows, severities, primary=checks.PRIMARY_OF[area]
+                        ),
                         {
                             "applies": card["applies"],
                             "verdict": card["verdict"],
@@ -220,7 +222,7 @@ class FixtureResultTests(FixtureCase):
             checks.CheckResult("external-facts-by-source", checks.NOT_ASSESSED, "r"),
             checks.CheckResult("uncited-program-value", checks.PASS),
         ]
-        verdict = checks.area_verdict(rows, [])
+        verdict = checks.area_verdict(rows, [], primary=())
         self.assertEqual(verdict["verdict"], "not_assessed")
         self.assertEqual(verdict["not_assessed_reason"], "r")
 
@@ -594,39 +596,48 @@ class AreaVerdictTests(unittest.TestCase):
             (["med", "blocker"], "not_ready"),
         ):
             with self.subTest(severities=severities):
-                self.assertEqual(checks.area_verdict(rows, severities)["verdict"], want)
+                self.assertEqual(
+                    checks.area_verdict(rows, severities, primary=())["verdict"], want
+                )
 
     def test_all_pass_is_ready_and_an_error_is_not_assessed(self):
         self.assertEqual(
-            checks.area_verdict(self.rows("pass", "pass"), [])["verdict"], "ready"
+            checks.area_verdict(self.rows("pass", "pass"), [], primary=())["verdict"],
+            "ready",
         )
-        out = checks.area_verdict(self.rows("pass", "error"), [])
+        out = checks.area_verdict(self.rows("pass", "error"), [], primary=())
         self.assertEqual(
             (out["verdict"], out["not_assessed_reason"]), ("not_assessed", "why 1")
         )
 
     def test_a_low_finding_never_overrides_a_row_nobody_could_read(self):
-        out = checks.area_verdict(self.rows("fail", "not-assessed"), ["low"])
+        out = checks.area_verdict(
+            self.rows("fail", "not-assessed"), ["low"], primary=()
+        )
         self.assertEqual(
             (out["verdict"], out["not_assessed_reason"]), ("not_assessed", "why 1")
         )
-        out = checks.area_verdict(self.rows("fail", "pass"), ["low"])
+        out = checks.area_verdict(self.rows("fail", "pass"), ["low"], primary=())
         self.assertEqual((out["verdict"], out["not_assessed_reason"]), ("ready", None))
 
     def test_a_higher_finding_keeps_its_verdict_beside_a_row_nobody_could_read(self):
-        out = checks.area_verdict(self.rows("fail", "not-assessed"), ["high"])
+        out = checks.area_verdict(
+            self.rows("fail", "not-assessed"), ["high"], primary=()
+        )
         self.assertEqual(
             (out["verdict"], out["not_assessed_reason"]), ("ready_with_fixes", None)
         )
 
     def test_every_row_not_applicable_does_not_apply(self):
-        out = checks.area_verdict(self.rows("not-applicable", "not-applicable"), [])
+        out = checks.area_verdict(
+            self.rows("not-applicable", "not-applicable"), [], primary=()
+        )
         self.assertFalse(out["applies"])
         self.assertTrue(out["not_assessed_reason"].startswith("Not applicable: "))
 
     def test_a_failed_check_with_no_finding_is_refused(self):
         with self.assertRaises(ValueError):
-            checks.area_verdict(self.rows("fail"), [])
+            checks.area_verdict(self.rows("fail"), [], primary=())
 
 
 class RunStateTests(unittest.TestCase):
@@ -1063,7 +1074,9 @@ class VerdictGateTests(unittest.TestCase):
                 checks.CheckResult(checks.CHECK_IDS[0], first, "no official source"),
                 checks.CheckResult(checks.CHECK_IDS[1], second, "unreadable"),
             ]
-            card = checks.area_verdict(rows, sev)
+            card = checks.area_verdict(
+                rows, sev, primary=checks.PRIMARY_OF["external-facts"]
+            )
             with self.subTest(rows=(first, second), severities=sev, card=card):
                 doc = verdict_doc("external-facts", card, card["not_assessed_reason"])
                 self.assertEqual(VERDICT_GATE.verdict_problems(doc), [])
@@ -1136,7 +1149,7 @@ class PlannedMethodsTests(unittest.TestCase):
         planned, skipped = status.method_coverage(
             (r.check_id, r.status, r.reason) for r in rows
         )
-        out = checks.area_verdict(rows, ["med"], planned, skipped)
+        out = checks.area_verdict(rows, ["med"], planned, skipped, primary=planned)
         self.assertEqual(out["verdict"], "not_assessed")
         self.assertEqual(
             out["not_assessed_reason"], "5 of 7 planned methods not run: no tool"
@@ -1146,9 +1159,81 @@ class PlannedMethodsTests(unittest.TestCase):
             (r.check_id, r.status, r.reason) for r in rows
         )
         self.assertEqual(
-            checks.area_verdict(rows, ["blocker"], planned, skipped)["verdict"],
+            checks.area_verdict(rows, ["blocker"], planned, skipped, primary=planned)[
+                "verdict"
+            ],
             "not_ready",
         )
+
+    def test_an_unread_external_source_cannot_hold_a_pass_verdict(self):
+        # The #879 case: the only external check was skipped (no network) and the
+        # other row only read the code's citations, a tie the majority rule passes.
+        rows = [
+            checks.CheckResult(
+                "external-facts-by-source",
+                checks.NOT_ASSESSED,
+                "23 of 23 sources not verified",
+            ),
+            checks.CheckResult("uncited-program-value", checks.FAIL),
+        ]
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        self.assertEqual((len(planned), len(skipped)), (2, 1))
+        primary = checks.PRIMARY_OF["external-facts"]
+        out = checks.area_verdict(rows, ["med"], planned, skipped, primary=primary)
+        self.assertEqual(
+            out["not_assessed_reason"],
+            "primary method(s) not run: external-facts-by-source: 23 of 23 sources not verified",
+        )
+        self.assertEqual(
+            checks.area_verdict(rows, ["blocker"], planned, skipped, primary=primary)[
+                "verdict"
+            ],
+            "not_ready",
+        )
+        # The same rows with the source verified are not affected.
+        rows[0] = checks.CheckResult("external-facts-by-source", checks.PASS)
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        out = checks.area_verdict(rows, ["med"], planned, skipped, primary=primary)
+        self.assertEqual(out["verdict"], "ready_with_fixes")
+
+    def test_the_printed_external_facts_coverage_names_the_primary(self):
+        rows = [
+            checks.CheckResult(
+                "external-facts-by-source", checks.NOT_ASSESSED, "no network"
+            ),
+            checks.CheckResult("uncited-program-value", checks.PASS),
+        ]
+        cover = checks.area_coverage(rows)[1]
+        self.assertEqual(cover["area"], "external-facts")
+        self.assertEqual(cover["primary_methods"], ["external-facts-by-source"])
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            "primary method(s) not run: external-facts-by-source: no network",
+        )
+
+    def test_every_planned_data_integrity_check_is_primary(self):
+        cover = area(checks.run([]), "data-integrity")
+        self.assertEqual(cover["primary_methods"], cover["planned_methods"])
+        given: list[dict[str, Any]] = [
+            {"check_id": c, "status": "pass", "reason": "no tool"}
+            for c in checks.MODEL_CHECK_IDS
+        ]
+        given[0]["primary_methods"] = ["schema-drift"]
+        cover = area(checks.run([], None, 30, given), "data-integrity")
+        self.assertEqual(cover["primary_methods"], list(checks.MODEL_CHECK_IDS))
+
+    def test_each_expectations_primaries_follow_the_codes_rule(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cover in exp["findings_json"]["coverage"]:
+                with self.subTest(fixture=name, area=cover["area"]):
+                    planned = cover["planned_methods"]
+                    want = [m for m in checks.PRIMARY_OF[cover["area"]] if m in planned]
+                    self.assertEqual(cover["primary_methods"], want or planned)
 
     def test_the_printed_coverage_passes_the_strict_gate(self):
         for gaps in range(8):
@@ -1185,6 +1270,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": False,
                             "not_assessed_reason": cover["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

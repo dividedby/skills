@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of an arch-audit run on each fixture, with arch-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. v2 has no candidate field, so a lead is a finding at severity low, confidence low, verification unverified, with a limitation saying so; High needs a reproduced consequence (proof type reproduction, verification verified). A cycle that fails to load is a consequence; a cycle that loads either way is not. Co-change is Not assessed on every fixture: each has 3 commits, under the 30 that #751 Q12-1 needs. An area is not_assessed only when none of its checks was decided; a skipped check is listed in skipped_methods. The five checks the playbook judges are decided from each fixture's files: the adapter fixture passes dependency-direction (orders and the adapter both depend on the Notifier port, as the ADR says), boundary-crossing and failure-isolation (the vendor call sits behind one adapter and a failure raises to the caller of confirm) and test-seam (RecordingNotifier is a second implementation of the port); the initialization-cycle fixture passes state-ownership (registry.FORMATTERS is written only through registry.register); every other judged check is not-applicable with the reason checks.py gives for a repo that lacks what the check needs, which is literally true of that fixture (no layers, no boundary, no external call or background job, no test suite, no shared mutable state). planned_methods is every check that applies (shared/audit/status.py method_coverage); the short-history co-change skip is planned and skipped, and no fixture has more than half its planned methods skipped.",
+  "note": "Expected result of an arch-audit run on each fixture, with arch-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. v2 has no candidate field, so a lead is a finding at severity low, confidence low, verification unverified, with a limitation saying so; High needs a reproduced consequence (proof type reproduction, verification verified). A cycle that fails to load is a consequence; a cycle that loads either way is not. Co-change is Not assessed on every fixture: each has 3 commits, under the 30 that #751 Q12-1 needs. An area is not_assessed only when none of its checks was decided; a skipped check is listed in skipped_methods. The five checks the playbook judges are decided from each fixture's files: the adapter fixture passes dependency-direction (orders and the adapter both depend on the Notifier port, as the ADR says), boundary-crossing and failure-isolation (the vendor call sits behind one adapter and a failure raises to the caller of confirm) and test-seam (RecordingNotifier is a second implementation of the port); the initialization-cycle fixture passes state-ownership (registry.FORMATTERS is written only through registry.register); every other judged check is not-applicable with the reason checks.py gives for a repo that lacks what the check needs, which is literally true of that fixture (no layers, no boundary, no external call or background job, no test suite, no shared mutable state). planned_methods is every check that applies (shared/audit/status.py method_coverage); the short-history co-change skip is planned and skipped, and no fixture has more than half its planned methods skipped. primary_methods is import-cycle (PRIMARY_CHECKS in checks.py), or every planned method when it does not apply; no fixture has it skipped.",
   "checks": {
     "import-cycle": {
       "area": "architecture",
@@ -200,6 +200,7 @@
               "change-coupling",
               "state-ownership"
             ],
+            "primary_methods": ["import-cycle"],
             "skipped_methods": [
               {
                 "method": "change-coupling",
@@ -328,6 +329,7 @@
               "failure-isolation",
               "test-seam"
             ],
+            "primary_methods": ["import-cycle"],
             "skipped_methods": [
               {
                 "method": "change-coupling",
@@ -490,6 +492,7 @@
             "browsed": false,
             "not_assessed_reason": null,
             "planned_methods": ["import-cycle", "change-coupling"],
+            "primary_methods": ["import-cycle"],
             "skipped_methods": [
               {
                 "method": "change-coupling",

@@ -771,6 +771,43 @@ class WriteCli(unittest.TestCase):
         )
         self.assertFalse(self.out.exists())
 
+    def test_refuses_a_pass_area_whose_primary_methods_were_all_skipped(self):
+        # 1 of 8 planned skipped is nowhere near a majority: only the primary rule
+        # can refuse it.
+        bad = copy.deepcopy(self.input)
+        card, cov = self.pass_row(bad)
+        self.assertEqual(cov["primary_methods"], ["import-cycle"])
+        cov["skipped_methods"] = [{"method": "import-cycle", "reason": "Needs a tool"}]
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(
+            f"{card['area']}: {card['verdict']} with every primary method skipped",
+            proc.stderr,
+        )
+        self.assertFalse(self.out.exists())
+
+    def test_a_primary_method_that_ran_keeps_the_area_and_survives_the_write(self):
+        doc = copy.deepcopy(self.input)
+        card, cov = self.pass_row(doc)
+        cov["skipped_methods"] = [{"method": "test-seam", "reason": "Needs a tool"}]
+        self.assertEqual(self.run_cli(doc).returncode, 0)
+        written = json.loads(self.out.read_text())
+        row = next(r for r in written["coverage"] if r["area"] == card["area"])
+        self.assertEqual(row["primary_methods"], ["import-cycle"])
+
+    def test_refuses_a_pass_area_with_no_primary_methods_and_says_to_reinstall(self):
+        bad = copy.deepcopy(self.input)
+        card, cov = self.pass_row(bad)
+        del cov["primary_methods"]
+        proc = self.run_cli(bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(
+            f"{card['area']}: {card['verdict']} with no primary_methods", proc.stderr
+        )
+        self.assertIn(ag.PRIMARY_REINSTALL_HINT, proc.stderr)
+        self.assertNotIn(ag.REINSTALL_HINT, proc.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_half_skipped_still_passes(self):
         doc = copy.deepcopy(self.input)
         _, cov = self.pass_row(doc)

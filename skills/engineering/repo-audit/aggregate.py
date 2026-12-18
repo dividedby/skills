@@ -25,8 +25,10 @@ What it decides
   comes from the verify stage, keyed by finding id; a module's own
   `verification` field never counts.
 - The `write` command's verdict gate is strict (`require_planned`): a pass
-  verdict needs the coverage row's `planned_methods` and no more than half of
-  them skipped.
+  verdict needs the coverage row's `planned_methods` and `primary_methods`, no
+  more than half of the planned methods skipped and not every primary method
+  skipped. Coverage rows are the workers' own and are carried through whole, so
+  `primary_methods` reaches the combined document as the module printed it.
 
 Merge rule (stages/4-verify.md, "Merge duplicates"): two findings from
 different domains are duplicates when they cite the same evidence, meaning the
@@ -581,12 +583,21 @@ REINSTALL_HINT = (
 )
 
 
+PRIMARY_REINSTALL_HINT = (
+    "primary_methods missing: an audit skill installed before this version of "
+    "repo-audit writes coverage rows without it. Update the dividedby-skills "
+    "plugin, or reinstall repo-audit and every audit skill you use together "
+    "(test-audit and research-audit are modules, installed only by the plugin), "
+    "then re-run the module; do not add the field by hand"
+)
+
+
 def _load_validator() -> Callable[[Any], list[str]] | None:
     """Schema validity, then the strict verdict gate: one callable listing every problem.
 
     The gate runs with `require_planned`: every area with a pass verdict must
-    carry its `planned_methods`, and a document that lists a Med or higher finding
-    may not be overall Ready. Combined coverage rows are the workers' own, so the
+    carry its `planned_methods` and `primary_methods`, and a document that lists a
+    Med or higher finding may not be overall Ready. Combined coverage rows are the workers' own, so the
     flag is all this step adds.
     """
     schema = _load_shared("migrate_findings.py", "validate")
@@ -599,6 +610,8 @@ def _load_validator() -> Callable[[Any], list[str]] | None:
         out = [*schema(doc), *(f"verdict gate: {p}" for p in gate)]
         if any(p.endswith("with no planned_methods") for p in gate):
             out.append(f"verdict gate: {REINSTALL_HINT}")
+        if any(p.endswith("with no primary_methods") for p in gate):
+            out.append(f"verdict gate: {PRIMARY_REINSTALL_HINT}")
         return out
 
     return validate

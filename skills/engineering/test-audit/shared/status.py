@@ -10,7 +10,7 @@ writing it: an area or package verdict never claims readiness its own coverage
 does not support (`verdict_problems`, or `status.py check-verdicts
 [--require-planned] <file>`). The counting helpers the gate shares with the
 modules that print a coverage row's `planned_methods` and `skipped_methods` are
-here too (`method_coverage`, `mostly_skipped`, `settle_verdict`).
+here too (`method_coverage`, `mostly_skipped`, `primary_skipped`, `settle_verdict`).
 
 Import: from status import validate_check_status, check_status_from_scanner
 """
@@ -157,19 +157,46 @@ def skipped_reason(planned: Sequence[str], skipped: Sequence[Mapping[str, str]])
     return f"{len(skipped)} of {len(planned)} planned methods not run: {first}"
 
 
+def primary_skipped(primary: Iterable[str], skipped: Iterable[str]) -> bool:
+    """True when `primary` is not empty and every id in it is in `skipped`.
+
+    A primary method is one the module's code names as the area's own check: an
+    area whose primaries were all skipped cannot hold a pass verdict, however few
+    of its other methods were skipped. An empty `primary` (no primaries recorded)
+    is never skipped.
+    """
+    wanted = list(primary)
+    gone = set(skipped)
+    return bool(wanted) and all(m in gone for m in wanted)
+
+
+def primary_reason(primary: Sequence[str], skipped: Sequence[Mapping[str, str]]) -> str:
+    """The Not-assessed reason for an area whose primary methods were all skipped."""
+    reasons = {s.get("method"): s.get("reason") for s in skipped}
+    first = reasons.get(primary[0]) or "no reason given"
+    return f"primary method(s) not run: {', '.join(primary)}: {first}"
+
+
 def settle_verdict(
     verdict: str,
     reason: str | None,
     planned: Sequence[str],
     skipped: Sequence[Mapping[str, str]],
+    primary: Sequence[str] = (),
 ) -> tuple[str, str | None]:
-    """A pass verdict that is mostly skipped becomes `not_assessed` with its reason.
+    """A pass verdict that is mostly skipped, or whose primary methods were all
+    skipped, becomes `not_assessed` with its reason.
 
-    Any other verdict and its reason are returned as given, so a `not_ready` area
-    stays `not_ready` and an area already Not assessed keeps its own reason.
+    The mostly-skipped reason wins when both apply. Any other verdict and its
+    reason are returned as given, so a `not_ready` area stays `not_ready` and an
+    area already Not assessed keeps its own reason. `primary` is the coverage
+    row's `primary_methods`; empty means the area has none recorded.
     """
-    if verdict in PASS_VERDICTS and mostly_skipped(len(planned), len(skipped)):
-        return "not_assessed", skipped_reason(planned, skipped)
+    if verdict in PASS_VERDICTS:
+        if mostly_skipped(len(planned), len(skipped)):
+            return "not_assessed", skipped_reason(planned, skipped)
+        if primary_skipped(primary, (s.get("method", "") for s in skipped)):
+            return "not_assessed", primary_reason(primary, skipped)
     return verdict, reason
 
 
@@ -187,9 +214,20 @@ def _planned_problems(
 ) -> list[str]:
     """The planned-methods rules for one area that holds a pass verdict."""
     planned = _names(cov.get("planned_methods")) if cov else []
-    if not planned:
-        return [f"{area}: {verdict} with no planned_methods"] if require_planned else []
+    primary = _names(cov.get("primary_methods")) if cov else []
+    has_primary = bool(cov) and cov.get("primary_methods") is not None
     problems = []
+    if has_primary and not primary:
+        problems.append(f"{area}: primary_methods is empty")
+    for method in primary:
+        if method not in planned:
+            problems.append(
+                f"{area}: primary method {method} is not in planned_methods"
+            )
+    if not planned:
+        if require_planned:
+            problems.append(f"{area}: {verdict} with no planned_methods")
+        return problems
     skipped = []
     asked = _names([r.get("method") for r in _rows((cov or {}).get("skipped_methods"))])
     for method in asked:
@@ -203,6 +241,10 @@ def _planned_problems(
         problems.append(
             f"{area}: {verdict} with {len(skipped)} of {len(planned)} planned methods skipped"
         )
+    elif primary_skipped(primary, skipped):
+        problems.append(f"{area}: {verdict} with every primary method skipped")
+    if require_planned and not has_primary:
+        problems.append(f"{area}: {verdict} with no primary_methods")
     return problems
 
 
@@ -233,9 +275,12 @@ def verdict_problems(doc: Any, require_planned: bool = False) -> list[str]:
 
     A coverage row that carries `planned_methods` is also held to them: a skipped
     method outside the planned list is refused, and so is a pass verdict with more
-    than half the planned methods skipped (a tie passes). By default an area with
-    no `planned_methods` (field absent, empty list or no coverage row) is not
-    checked, so a document written before the field existed still passes. With
+    than half the planned methods skipped (a tie passes). A row that carries
+    `primary_methods` is refused when a primary is not planned, when the list is
+    empty, or when a pass verdict has every primary skipped (a tie in the majority
+    rule does not save it). By default an area with no `planned_methods` (field
+    absent, empty list or no coverage row) or no `primary_methods` is not checked,
+    so a document written before those fields existed still passes. With
     `require_planned` such an area is refused, and so is an overall `ready` while a
     Med, High or Blocker finding is listed.
     """
