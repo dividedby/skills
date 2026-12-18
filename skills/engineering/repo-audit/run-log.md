@@ -138,7 +138,7 @@ process started                 | preview :52814 pid 5230 serving $B/publish | s
 
 ## Scrub
 
-One row per published file, from `scrub.py`'s own summary: what the scrub
+One row per published file, from `shared/scrub.py`'s own summary: what the scrub
 removed, by category, and what was still there afterwards. Counts and category
 names only; a value is never logged. The `run-log.md` row counts what the scrub
 removed before this section was written. The `demo data read` row is the

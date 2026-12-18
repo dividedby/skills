@@ -35,7 +35,7 @@ when first needed.
 Exit 0: page written (or inputs and page valid under --check). Exit 1: the
 inputs or the page are invalid; one message per line on stderr, nothing
 written. Exit 2: usage, or a file is missing, not UTF-8 or not JSON.
-Standard library only. The published page still goes through scrub.py.
+Standard library only. The published page still goes through shared/scrub.py.
 """
 
 from __future__ import annotations

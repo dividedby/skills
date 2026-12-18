@@ -22,10 +22,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import scrub
 
-REPO_AUDIT_SCRUB = (
-    HERE.parents[1] / "skills" / "engineering" / "repo-audit" / "scrub.py"
-)
-
 # A fixed context: no environment lookups, so the tests do not depend on who runs them.
 CTX = scrub.Context(usernames=["zelda"], hostnames=["zelda-box"])
 
@@ -580,20 +576,6 @@ class FileTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(first.read_text(), "/Users/jdoe/x")
             self.assertEqual(last.read_text(), "/Users/jdoe/y")
-
-
-class RepoAuditCopyDriftTests(unittest.TestCase):
-    """Delete this class when #779 removes repo-audit's scrub.py.
-
-    Until then repo-audit still runs its own copy; the two must stay identical.
-    """
-
-    def test_the_repo_audit_copy_is_byte_identical(self):
-        self.assertEqual(
-            REPO_AUDIT_SCRUB.read_bytes(),
-            Path(scrub.__file__).read_bytes(),
-            "shared/audit/scrub.py and skills/engineering/repo-audit/scrub.py differ",
-        )
 
 
 if __name__ == "__main__":

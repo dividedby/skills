@@ -4005,5 +4005,59 @@ class SamplePlannedMethods(unittest.TestCase):
                 self.assertEqual(sample_planned.PLANNED[area], ["read"])
 
 
+class EvalFixtureScrubTests(unittest.TestCase):
+    """The fixtures plant a fake token and use @example.invalid addresses; the
+    scrub that runs on them is the copy a copy-installed skill carries."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = SKILL_DIR / "shared" / "scrub.py"
+        spec = importlib.util.spec_from_file_location("_repo_audit_shared_scrub", path)
+        assert spec is not None and isinstance(spec.loader, SourceFileLoader), path
+        cls.scrub = importlib.util.module_from_spec(spec)
+        sys.modules["_repo_audit_shared_scrub"] = cls.scrub  # dataclasses look it up
+        spec.loader.exec_module(cls.scrub)
+        # A fixed context: no environment lookups, so the result is the same for any runner.
+        cls.ctx = cls.scrub.Context(usernames=["zelda"], hostnames=["zelda-box"])
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.repos = fixtures.generate(
+            Path(tmp.name) / "fx", only=["single-script", "docs-only"]
+        )
+
+    def files(self, repo: Path):
+        return [p for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts]
+
+    def test_the_planted_token_is_found_wherever_it_appears_in_text(self):
+        token = fixtures.fake_token()
+        for name, repo in self.repos.items():
+            hits = [p for p in self.files(repo) if token in p.read_text()]
+            self.assertTrue(hits, name)
+            for path in hits:
+                with self.subTest(f"{name}/{path.name}"):
+                    cleaned, counts = self.scrub.scrub_text(path.read_text(), self.ctx)
+                    self.assertGreaterEqual(counts.get("token", 0), 1)
+                    self.assertNotIn(token, cleaned)
+
+    def test_fixture_files_hold_nothing_else_to_remove(self):
+        for name, repo in self.repos.items():
+            for path in self.files(repo):
+                with self.subTest(f"{name}/{path.name}"):
+                    found = set(self.scrub.scan_text(path.read_text(), self.ctx))
+                    self.assertLessEqual(found, {"token"})
+
+    def test_example_invalid_addresses_are_not_flagged(self):
+        for name, repo in self.repos.items():
+            with self.subTest(name):
+                log = subprocess.run(
+                    ["git", "-C", str(repo), "log", "--format=%an <%ae> %cn <%ce>"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertIn("@example.invalid", log)
+                self.assertEqual(self.scrub.scan_text(log, self.ctx), {})
+
+
 if __name__ == "__main__":
     unittest.main()
