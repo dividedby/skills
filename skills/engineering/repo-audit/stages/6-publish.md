@@ -119,7 +119,9 @@ nothing: fix the input and run it again. The sections and the finding fields:
 - `coverage`: one object per rubric area: `area`; `read`, `ran`, `measured` and
   `browsed` (booleans for the methods used); `not_assessed_reason`, the same as
   the scorecard's; `planned_methods`, the list of method ids the area planned, copied
-  from the worker's row; and `skipped_methods`, a list of `{method, reason}` for each
+  from the worker's row; `primary_methods`, the planned methods that are the
+  area's own checks, copied from the worker's row and never written by you; and
+  `skipped_methods`, a list of `{method, reason}` for each
   method the area lists and the run did not use, a baseline tool or gate that
   did not run included, with its reason from the digest's Not run table. Every
   method you add to `skipped_methods` (a baseline tool, a probe dimension, the
@@ -128,8 +130,11 @@ nothing: fix the input and run it again. The sections and the finding fields:
   of an area's planned methods are skipped, the area is `not_assessed` with the
   reason "N of M planned methods not run: <first reason>" on both its scorecard
   and coverage rows, unless it is `not_ready`; a Med or higher finding under it
-  keeps `overall` at `ready_with_fixes`. `aggregate.py write` refuses a pass
-  verdict that has no `planned_methods` or mostly skipped ones, and an overall
+  keeps `overall` at `ready_with_fixes`. The same holds when every one of an
+  area's `primary_methods` is skipped, whatever share of the rest ran: the reason
+  is "primary method(s) not run: <ids>: <first reason>". `aggregate.py write`
+  refuses a pass verdict that has no `planned_methods` or `primary_methods`,
+  mostly skipped ones or every primary skipped, and an overall
   `ready` with a Med or higher finding listed.
   `measured` and `browsed` are true for `accessibility`, `content-branding`,
   `usability` and `performance` when probe cells ran for them, and

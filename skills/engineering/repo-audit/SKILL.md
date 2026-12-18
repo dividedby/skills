@@ -26,8 +26,8 @@ Defers:
   the findings contract (schema version 2, check statuses and run states, the
   scrub) its worker writes to. Install and update `repo-audit` together with
   every audit skill you use: `aggregate.py write` refuses a pass verdict whose
-  coverage row has no `planned_methods`, which is what a module installed before
-  that field wrote. The refusal says to update the `dividedby-skills` plugin, or
+  coverage row has no `planned_methods` or `primary_methods`, which is what a
+  module installed before those fields wrote. The refusal says to update the `dividedby-skills` plugin, or
   to reinstall `repo-audit` and the audit skills (`arch-audit`, `data-audit`,
   `hygiene-audit`, `infra-audit`, `perf-audit`, `security-audit`, `ux-audit`)
   together, and run the module again. `test-audit` and `research-audit` have no

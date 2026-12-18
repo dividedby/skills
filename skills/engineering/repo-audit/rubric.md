@@ -604,7 +604,10 @@ listed beside it, so a Ready overall never hides an area nobody looked at.
 An area whose planned methods were mostly skipped is Not assessed, not Ready or
 Ready with fixes: a pass verdict is refused when more than half of the area's
 `planned_methods` sit under its `skipped_methods` (a tie passes), and the reason
-reads "N of M planned methods not run: <first reason>". A Not-assessed area keeps
+reads "N of M planned methods not run: <first reason>". So is an area whose
+primary methods (`primary_methods`: the module's own check for the area, set by
+its code) were all skipped, even at a tie; the reason reads "primary method(s) not
+run: <ids>: <first reason>". A Not-assessed area keeps
 its findings and they are listed. A Med or higher finding under a Not-assessed
 area keeps the overall verdict from Ready: it is Ready with fixes. `not_ready`
 is never downgraded.
