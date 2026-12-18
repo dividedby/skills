@@ -68,7 +68,11 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    `planned_methods`, every check of the area that applies and, as
    `skipped_methods`, each of those with no pass or fail; a model check with no
    entry is planned and skipped ("Needs the model's result for this check"). Copy
-   both lists as printed. When an area's `mostly_skipped` is true the area is
+   both lists and `primary_methods` as printed. The script sets the primaries, never
+   your `--judged` file: `repo-hygiene` has `ci-tests-wired`, `workflow-parse`,
+   `lockfile` and `duplicate-file`, and in the other two areas every planned method
+   is primary. An area whose primaries were all skipped is not passed, whatever
+   share of its other methods ran. When an area's `mostly_skipped` is true the area is
    `not_assessed` with the printed `not_assessed_reason`, unless a Blocker makes it
    `not_ready`; the findings stay listed.
 4. **Fleet standards**, for a fleet repo (see `fleet-standards`).
@@ -82,8 +86,9 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`):
    `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped

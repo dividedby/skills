@@ -1409,6 +1409,50 @@ class PlannedMethodsTests(FixtureCase):
                     else None,
                 )
 
+    def test_skipping_every_primary_leaves_the_area_not_assessed_without_a_majority(
+        self,
+    ):
+        # Six passing scanner rows and the two judged checks ran: 7 of 15 planned
+        # skipped is no majority, but no primary check ran.
+        gaps = {c.replace("-", "_"): "not-assessed" for c in checks.CHECK_IDS}
+        scanners = [
+            {"check_id": f"s{i}", "status": "pass", "reason": None} for i in range(6)
+        ]
+        cover = checks.coverage(self.results(**gaps), scanners, self.judged())
+        self.assertEqual(len(cover["planned_methods"]), 15)
+        self.assertEqual(cover["primary_methods"], list(checks.CHECK_IDS))
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            "primary method(s) not run: " + ", ".join(checks.CHECK_IDS) + ": no tool",
+        )
+
+    def test_one_primary_running_keeps_the_area_assessed(self):
+        scanners = [
+            {"check_id": f"s{i}", "status": "pass", "reason": None} for i in range(6)
+        ]
+        gaps = {
+            c.replace("-", "_"): "not-assessed"
+            for c in checks.CHECK_IDS
+            if c != "iac-validate"
+        }
+        cover = checks.coverage(self.results(**gaps), scanners, self.judged())
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_the_judged_input_cannot_set_primaries(self):
+        judged = self.judged()
+        judged[0]["primary_methods"] = ["exposure"]
+        cover = checks.coverage(self.results(), None, judged)
+        self.assertEqual(cover["primary_methods"], list(checks.CHECK_IDS))
+
+    def test_each_expectations_primaries_follow_the_codes_rule(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cover in exp["findings_json"]["coverage"]:
+                with self.subTest(fixture=name):
+                    planned = cover["planned_methods"]
+                    want = [m for m in checks.PRIMARY_CHECKS if m in planned]
+                    self.assertEqual(cover["primary_methods"], want or planned)
+
     def test_a_not_applicable_row_is_in_neither_list(self):
         results = self.results(iac_drift="not-applicable")
         cover = checks.coverage(results, None, self.judged(exposure="not-applicable"))
@@ -1515,6 +1559,7 @@ class PlannedMethodsTests(FixtureCase):
                             "browsed": False,
                             "not_assessed_reason": cover["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

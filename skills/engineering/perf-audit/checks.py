@@ -22,7 +22,9 @@ runs are here:
 - `evaluate`: the rows, run state, area verdict and coverage for a run. Coverage
   lists every check that applies as a planned method and each planned check with
   no pass or fail as skipped (`status.method_coverage`); a pass verdict with more
-  than half of them skipped is `not_assessed` with the count in its reason.
+  than half of them skipped is `not_assessed` with the count in its reason. Every
+  planned lab and field run is primary (`PRIMARY_CHECKS` is empty, so
+  `primary_methods` is every planned method).
 - `validate_finding`: the perf finding rules on top of the v2 schema.
 - `is_loopback_host`, `local_only_problems`: every host a command names is
   loopback, everywhere; outside the playbook's Setup section a command runs only
@@ -70,6 +72,9 @@ from urllib.parse import urlsplit
 
 DOMAIN = "perf"
 AREA = "performance"
+# Every planned lab and field run is primary, so no row is picked out: an empty
+# list makes `primary_methods` every planned method.
+PRIMARY_CHECKS: tuple[str, ...] = ()
 
 # Core Web Vitals "good" thresholds at the 75th percentile (S13 in
 # shared/audit/sources.md, re-read each run): LCP and INP in ms, CLS a score.
@@ -1873,6 +1878,7 @@ def area_verdict(
     failures: int = 0,
     planned: Sequence[str] | None = None,
     skipped: Sequence[Mapping[str, str]] = (),
+    primary: Sequence[str] = (),
 ) -> tuple[str, str | None]:
     """The area's (verdict, not_assessed_reason).
 
@@ -1886,11 +1892,18 @@ def area_verdict(
     `planned` and `skipped` are the coverage lists. A `ready` or
     `ready_with_fixes` verdict with more than half of the planned methods skipped
     becomes `not_assessed` with the count in its reason (`status.settle_verdict`),
-    and a `ready` verdict with nothing planned (every row not applicable) is
+    and so does one with every `primary` method skipped, and a `ready` verdict
+    with nothing planned (every row not applicable) is
     `not_assessed` too; `not_ready` is never downgraded.
     """
     return _coverage.area_verdict(
-        severities, gap_reasons, failures, planned, skipped, NOTHING_PLANNED_REASON
+        severities,
+        gap_reasons,
+        failures,
+        planned,
+        skipped,
+        NOTHING_PLANNED_REASON,
+        primary,
     )
 
 
@@ -1932,12 +1945,14 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     planned, skipped = _status.method_coverage(
         (r["check_id"], r["status"], r["reason"]) for r in rows
     )
+    primary = _coverage.primary_methods(PRIMARY_CHECKS, planned)
     verdict, why = area_verdict(
         [f["severity"] for f in findings],
         [r["reason"] for r in gaps],
         len(failed),
         planned,
         skipped,
+        primary,
     )
     # Ran, measured and browsed go together: a lab run backs a row, or none did.
     lab_run = any(
@@ -1962,6 +1977,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
             "measured": lab_run,
             "browsed": lab_run,
             "planned_methods": planned,
+            "primary_methods": primary,
             "skipped_methods": skipped,
         },
     }

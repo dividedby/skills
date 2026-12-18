@@ -18,8 +18,8 @@ The model hands its result for each model-judged check back with `--judged`
 (`check_id`, `status`, `reason`). With them the document's `coverage` lists, per
 area, every check that applies as a planned method and each planned check with no
 pass or fail as skipped, so the model copies both lists and cannot shorten them;
-an area with more than half its planned methods skipped is `mostly_skipped`, with
-the Not-assessed reason to use.
+an area with more than half its planned methods skipped, or every primary method
+(`PRIMARY_OF`) skipped, is `mostly_skipped`, with the Not-assessed reason to use.
 
 Run: python3 checks.py <repo> [--gate-table FILE] [--fleet FILE] [--exempt IDS]
      [--gate-job NAME] [--judged FILE]
@@ -71,6 +71,14 @@ AREA_OF = {
     "lockfile": "repo-hygiene",
     "duplicate-file": "repo-hygiene",
     "fleet-standards": "repo-hygiene",
+}
+# The checks whose skip stops an area holding a pass verdict, set here and never
+# by the model's `--judged` input. An area with none listed has only judged or
+# heuristic checks, so every planned method is primary.
+PRIMARY_OF: dict[str, tuple[str, ...]] = {
+    "repo-hygiene": ("ci-tests-wired", "workflow-parse", "lockfile", "duplicate-file"),
+    "agent-readiness": (),
+    "feature-completeness": (),
 }
 NO_JUDGMENT = "Needs the model's result for this check"
 # The only reasons a judged check may be `not-applicable` for (the playbook's),
@@ -1261,6 +1269,7 @@ def area_coverage(
                 for r in rows
                 if AREA_OF[r.check_id] == area
             ),
+            PRIMARY_OF[area],
         )
         for area in AREAS
     ]

@@ -13,10 +13,10 @@ prose in playbook.md; the rules that must not drift between runs are here:
 - `device_plan`: whether the real-device rows run, from the one question the
   playbook asks per run, and what a skipped row reports.
 - `run_state`, `area_verdict`: roll-ups, one verdict per area. A gap is never rolled up into "ready".
-  `evaluate` also prints each area's `planned_methods` and `skipped_methods`, from
-  the catalogue in code plus the rows given (a floor check with no row is planned
-  and skipped), and a pass verdict with more than half of them skipped is
-  `not_assessed` with the count.
+  `evaluate` also prints each area's `planned_methods`, `primary_methods` and
+  `skipped_methods`, from the catalogue in code plus the rows given (a floor check
+  with no row is planned and skipped), and a pass verdict with more than half of
+  them skipped, or every primary one, is `not_assessed`.
 - `finding_class`, `validate_finding`: objective findings name a WCAG 2.2
   success criterion and level; heuristic findings never pose as one.
 - `conformance_claims`: the string test for a report.
@@ -269,6 +269,14 @@ _WCAG_TEXT = re.compile(
 
 # The three assessments, and the area each reports under.
 AREAS = ("accessibility", "usability", "content-branding")
+# The checks whose skip stops an area holding a pass verdict, set here and never
+# by a report's rows. Usability and content-branding have only heuristic checks, so
+# every planned one is primary.
+PRIMARY_OF: dict[str, tuple[str, ...]] = {
+    "accessibility": ("contrast-minimum", "no-keyboard-trap"),
+    "usability": (),
+    "content-branding": (),
+}
 
 
 class HelperNotFound(Exception):
@@ -467,6 +475,7 @@ def area_verdict(
     failures: int = 0,
     planned: Sequence[str] | None = None,
     skipped: Sequence[Mapping[str, str]] = (),
+    primary: Sequence[str] = (),
 ) -> tuple[str, str | None]:
     """An area's (verdict, not_assessed_reason).
 
@@ -480,11 +489,18 @@ def area_verdict(
     `planned` and `skipped` are the area's coverage lists. A `ready` or
     `ready_with_fixes` verdict with more than half of the planned methods skipped
     becomes `not_assessed` with the count in its reason (`status.settle_verdict`),
+    and so does one with every `primary` method skipped (see `PRIMARY_OF`),
     and a `ready` verdict with nothing planned (every row not applicable) is
     `not_assessed` too; `not_ready` is never downgraded.
     """
     return _coverage.area_verdict(
-        severities, gap_reasons, failures, planned, skipped, NOTHING_PLANNED_REASON
+        severities,
+        gap_reasons,
+        failures,
+        planned,
+        skipped,
+        NOTHING_PLANNED_REASON,
+        primary,
     )
 
 
@@ -755,19 +771,25 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         planned, skipped = _status.method_coverage(
             (r["check_id"], r["status"], r["reason"]) for r in mine
         )
+        primary = _coverage.primary_methods(PRIMARY_OF[area], planned)
         verdict, why = area_verdict(
             severities,
             [r["reason"] for r in mine if r["status"] in _GAP_STATUSES],
             len(failed),
             planned,
             skipped,
+            primary,
         )
         areas[area] = {
             "verdict": verdict,
             "not_assessed_reason": why,
             "unmatched_failures": unmatched,
         }
-        coverage[area] = {"planned_methods": planned, "skipped_methods": skipped}
+        coverage[area] = {
+            "planned_methods": planned,
+            "primary_methods": primary,
+            "skipped_methods": skipped,
+        }
     return {
         "run_state": state,
         "checks": rows,

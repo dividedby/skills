@@ -27,8 +27,9 @@ The seven data-integrity checks are judged by the model, which hands its results
 in with `--judged` (`check_id`, `status`, `reason`). With them the document's
 `coverage` lists, per area, every check that applies as a planned method and each
 planned check with no pass or fail as skipped, so the model copies both lists and
-cannot shorten them; an area with more than half its planned methods skipped is
-`mostly_skipped` and carries the Not-assessed reason to use.
+cannot shorten them; an area with more than half its planned methods skipped, or
+every primary method (`PRIMARY_OF`) skipped, is `mostly_skipped` and carries the
+Not-assessed reason to use.
 
 Run: python3 checks.py --candidates FILE [--reads FILE] [--judged FILE] [--cap N]
      python3 checks.py --validate-facts FILE
@@ -70,6 +71,13 @@ AREA_OF = {
     **{check: "external-facts" for check in CHECK_IDS},
 }
 AREAS = ("data-integrity", "external-facts")
+# The checks whose skip stops an area holding a pass verdict, set here and never by
+# the model's `--judged` input. The data-integrity checks are all judged, so every
+# planned one is primary.
+PRIMARY_OF: dict[str, tuple[str, ...]] = {
+    "data-integrity": (),
+    "external-facts": ("external-facts-by-source",),
+}
 NO_JUDGMENT = "Needs the model's result for this check"
 # The only reasons a judged check may be `not-applicable` for (the playbook's),
 NA_REASONS: dict[str, tuple[str, ...]] = {
@@ -644,6 +652,7 @@ def area_coverage(rows: Iterable[CheckResult]) -> list[dict[str, Any]]:
                 for r in items
                 if AREA_OF[r.check_id] == area
             ),
+            PRIMARY_OF[area],
         )
         for area in AREAS
     ]
@@ -654,6 +663,7 @@ def area_verdict(
     severities: Iterable[str],
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
+    primary: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The scorecard entry for one area from its check rows and its findings'
     severities. Every row not applicable: the area does not apply and is
@@ -663,8 +673,9 @@ def area_verdict(
     unless a finding already sets a worse verdict: a fact nobody could read is
     never `ready`, so a Low finding never overrides it (the findings still list).
     Last, a `ready` or `ready_with_fixes` verdict with more than half of the
-    `planned` methods in `skipped` becomes `not_assessed` with the count in its
-    reason (`status.settle_verdict`); `not_ready` is never downgraded."""
+    `planned` methods in `skipped`, or with every `primary` method in `skipped`,
+    becomes `not_assessed` with the count or the primary methods in its reason
+    (`status.settle_verdict`); `not_ready` is never downgraded."""
     items = list(rows)
     ranked = sorted(severities, key=list(SEVERITY_VERDICT).index)
     if all(r.status == NOT_APPLICABLE for r in items):
@@ -681,7 +692,7 @@ def area_verdict(
     reason = None
     if verdict == "ready" and gaps:
         verdict, reason = "not_assessed", gaps[0].reason
-    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped)
+    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped, primary)
     return {"applies": True, "verdict": verdict, "not_assessed_reason": reason}
 
 

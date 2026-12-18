@@ -110,8 +110,10 @@ something to work around.
    writing: each area's `coverage` entry then lists, as `planned_methods`, every
    check of the area that applies, and as `skipped_methods` each of those with no
    pass or fail. A check you gave no entry is planned and skipped ("Needs the
-   model's result for this check"). Copy both lists as printed, and the area's
-   `mostly_skipped` and `not_assessed_reason` with them.
+   model's result for this check"). Copy both lists as printed, with the area's
+   `primary_methods`, `mostly_skipped` and `not_assessed_reason`. The script sets
+   the primaries, never your `--judged` file: `external-facts-by-source` for
+   `external-facts`, and every planned check for `data-integrity`.
 
 7. **Write** `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a
    short Markdown report in the scratchpad. One finding per failed check and
@@ -124,8 +126,9 @@ something to work around.
    `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped
@@ -346,7 +349,9 @@ The scorecard has the areas `data-integrity` and `external-facts`. The area verd
   planned methods skipped (a tie passes) becomes `not_assessed` with the reason
   "`<n>` of `<m>` planned methods not run: `<first skipped reason>`" (printed as
   the area's `not_assessed_reason` when `mostly_skipped` is true), the findings
-  still listed. `not_ready` is never downgraded.
+  still listed. So does a pass verdict whose primary methods were all skipped, even
+  at a tie, with the reason "primary method(s) not run: `<ids>`: `<first skipped
+reason>`". `not_ready` is never downgraded.
 
 Coverage records, per area, that it was read and that it was not run (`ran: false`,
 `measured: false`, `browsed: false`; the official pages read are recorded as the

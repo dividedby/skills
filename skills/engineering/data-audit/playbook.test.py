@@ -1150,6 +1150,76 @@ class PlannedMethodsTests(unittest.TestCase):
             "not_ready",
         )
 
+    def test_an_unread_external_source_cannot_hold_a_pass_verdict(self):
+        # The #879 case: the only external check was skipped (no network) and the
+        # other row only read the code's citations, a tie the majority rule passes.
+        rows = [
+            checks.CheckResult(
+                "external-facts-by-source",
+                checks.NOT_ASSESSED,
+                "23 of 23 sources not verified",
+            ),
+            checks.CheckResult("uncited-program-value", checks.FAIL),
+        ]
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        self.assertEqual((len(planned), len(skipped)), (2, 1))
+        primary = checks.PRIMARY_OF["external-facts"]
+        out = checks.area_verdict(rows, ["med"], planned, skipped, primary)
+        self.assertEqual(
+            out["not_assessed_reason"],
+            "primary method(s) not run: external-facts-by-source: 23 of 23 sources not verified",
+        )
+        self.assertEqual(
+            checks.area_verdict(rows, ["blocker"], planned, skipped, primary)[
+                "verdict"
+            ],
+            "not_ready",
+        )
+        # The same rows with the source verified are not affected.
+        rows[0] = checks.CheckResult("external-facts-by-source", checks.PASS)
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        out = checks.area_verdict(rows, ["med"], planned, skipped, primary)
+        self.assertEqual(out["verdict"], "ready_with_fixes")
+
+    def test_the_printed_external_facts_coverage_names_the_primary(self):
+        rows = [
+            checks.CheckResult(
+                "external-facts-by-source", checks.NOT_ASSESSED, "no network"
+            ),
+            checks.CheckResult("uncited-program-value", checks.PASS),
+        ]
+        cover = checks.area_coverage(rows)[1]
+        self.assertEqual(cover["area"], "external-facts")
+        self.assertEqual(cover["primary_methods"], ["external-facts-by-source"])
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            "primary method(s) not run: external-facts-by-source: no network",
+        )
+
+    def test_every_planned_data_integrity_check_is_primary(self):
+        cover = area(checks.run([]), "data-integrity")
+        self.assertEqual(cover["primary_methods"], cover["planned_methods"])
+        given: list[dict[str, Any]] = [
+            {"check_id": c, "status": "pass", "reason": "no tool"}
+            for c in checks.MODEL_CHECK_IDS
+        ]
+        given[0]["primary_methods"] = ["schema-drift"]
+        cover = area(checks.run([], None, 30, given), "data-integrity")
+        self.assertEqual(cover["primary_methods"], list(checks.MODEL_CHECK_IDS))
+
+    def test_each_expectations_primaries_follow_the_codes_rule(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cover in exp["findings_json"]["coverage"]:
+                with self.subTest(fixture=name, area=cover["area"]):
+                    planned = cover["planned_methods"]
+                    want = [m for m in checks.PRIMARY_OF[cover["area"]] if m in planned]
+                    self.assertEqual(cover["primary_methods"], want or planned)
+
     def test_the_printed_coverage_passes_the_strict_gate(self):
         for gaps in range(8):
             ids = list(checks.MODEL_CHECK_IDS)
@@ -1185,6 +1255,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": False,
                             "not_assessed_reason": cover["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

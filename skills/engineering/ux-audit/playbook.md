@@ -98,7 +98,7 @@ draft and is never cited as a requirement.
    defect into a JSON file and run
    `python3 "${CLAUDE_SKILL_DIR}/checks.py" evaluate <file>`; it prints the
    status and reason per check, the run state, the area verdict and each area's
-   coverage (`planned_methods` and `skipped_methods`). Give a check the surface
+   coverage (`planned_methods`, `primary_methods` and `skipped_methods`). Give a check the surface
    does not have as `"applicable": false` with a `reason` (status `not-applicable`,
    in neither list); a check of an area's floor (the six accessibility checks, the
    usability and visual checks named below) that you give no row is added as
@@ -115,8 +115,9 @@ draft and is never cited as a requirement.
    `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped
@@ -322,11 +323,15 @@ When more than half of an area's planned methods are skipped (a tie passes), a
 `ready` or `ready_with_fixes` verdict becomes `not_assessed` with the reason "`<n>`
 of `<m>` planned methods not run: `<first skipped reason>`", the findings still
 listed; `evaluate` prints it that way, and a `not_ready` verdict is never
-downgraded. Usability and visual checks go
+downgraded. The same holds when every primary method of the area was skipped, even
+at a tie: for accessibility the primaries are `contrast-minimum` and
+`no-keyboard-trap` (those planned), and for usability and content-branding every
+planned method is primary. `evaluate` sets them; your rows never do. Usability and visual checks go
 into `evaluate` as rows too, so their area has a verdict; an area with no row and
 no finding is left out. Coverage's `planned_methods` lists every check of the area
-that applies and `skipped_methods` each planned check with no pass or fail, with its
-reason; copy both as `evaluate` prints them.
+that applies, `primary_methods` the area's primary ones and `skipped_methods` each
+planned check with no pass or fail, with its reason; copy all three as `evaluate`
+prints them.
 `ran`, `measured` and `browsed` are true when a probe or axe result is behind a
 row.
 

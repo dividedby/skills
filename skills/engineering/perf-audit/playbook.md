@@ -205,8 +205,9 @@ checks a file of finished records, for a repo that commits its own.
    `python3 "${CLAUDE_SKILL_DIR}/isolate.py" run $B/net -- python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped
@@ -482,8 +483,9 @@ never `ready`; a failed row is `ready_with_fixes` even when its finding is `low`
 and only a low finding with no failed check is `ready`), `ran`, `measured` and `browsed` are true when a lab run is
 behind a row, `planned_methods` lists every check that applies (a field row with no
 field data is `not-applicable` and is in neither list), and `skipped_methods` lists
-each planned check with no pass or fail, with its reason; copy both as `evaluate`
-prints them. A `ready` or `ready_with_fixes` verdict with more than half of the
+each planned check with no pass or fail, with its reason, and `primary_methods`
+lists every planned method too (every planned lab and field run is primary);
+copy all three as `evaluate` prints them. A `ready` or `ready_with_fixes` verdict with more than half of the
 planned methods skipped (a tie passes) is `not_assessed` with the reason "`<n>` of
 `<m>` planned methods not run: `<first skipped reason>`", the findings still listed;
 `evaluate` prints it that way, and a `not_ready` verdict is never downgraded.

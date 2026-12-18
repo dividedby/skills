@@ -31,7 +31,9 @@ The model hands its result for `exposure` and `rollout-rollback` back with
 lists every check that applies as a planned method (the live-collector rows and
 each scanner with input files included) and each planned check with no pass or
 fail as skipped, so the model copies both lists and cannot shorten them; more than
-half skipped is `mostly_skipped`, with the Not-assessed reason to use.
+half skipped, or every primary method (`PRIMARY_CHECKS`: all but `exposure` and
+`rollout-rollback`) skipped, is `mostly_skipped`, with the Not-assessed reason to
+use.
 
 Run: python3 checks.py <repo> [--mode static|sandboxed] [--docker-version V]
      [--cis-benchmark VERSION:DOCKER_MAJOR] [--cis-row RECOMMENDATION=PREDICATE]
@@ -77,6 +79,9 @@ COLLECTOR_CHECKS = ("iac-drift", "deployed-tls", "backup-history", "restore-evid
 # The checks the model judges and hands in with --judged; the one area.
 MODEL_CHECK_IDS = ("exposure", "rollout-rollback")
 AREA = "ops-release"
+# The checks whose skip stops the area holding a pass verdict: everything but the
+# two the model judges. Set here, never by the model's `--judged` input.
+PRIMARY_CHECKS = CHECK_IDS
 NO_JUDGMENT = "Needs the model's result for this check"
 # The only reasons a judged check may be `not-applicable` for (the playbook's),
 NA_REASONS: dict[str, tuple[str, ...]] = {
@@ -1008,7 +1013,7 @@ def coverage(
         *((r["check_id"], r["status"], r["reason"]) for r in scanners or []),
         *((r.check_id, r.status, r.reason) for r in judged_rows(judged)),
     ]
-    return _coverage.coverage_row(AREA, rows)
+    return _coverage.coverage_row(AREA, rows, PRIMARY_CHECKS)
 
 
 def report(

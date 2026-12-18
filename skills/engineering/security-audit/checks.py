@@ -34,7 +34,8 @@ The model hands its result for `object-authorization`, and for an
 (`check_id`, `status`, `reason`). With them the document's `coverage` lists every
 check that applies as a planned method and each planned check with no pass or fail
 as skipped, so the model copies both lists and cannot shorten them; more than half
-skipped is `mostly_skipped`, with the Not-assessed reason to use.
+skipped, or every primary check (`PRIMARY_CHECKS`) skipped, is `mostly_skipped`,
+with the Not-assessed reason to use.
 
 Run: python3 checks.py <repo> [--depth quick|standard] [--profile FACT,...]
      [--exclude CHAPTER=REASON] [--scanner-results FILE] [--judged FILE]
@@ -69,6 +70,9 @@ ADVISORY_UNAVAILABLE = "advisory source unavailable"
 CHECK_IDS = ("secrets-in-repo", "dependency-advisories", "untrusted-instructions")
 MODEL_CHECK_IDS = ("object-authorization",)
 AREA = "security"
+# The checks whose skip stops the area holding a pass verdict. Set here, never by
+# the model's `--judged` input.
+PRIMARY_CHECKS = ("secrets-in-repo", "dependency-advisories")
 AREA_OF = {check: AREA for check in (*MODEL_CHECK_IDS, *CHECK_IDS)}
 NO_JUDGMENT = "Needs the model's result for this check"
 # The only reasons a judged check may be `not-applicable` for (the playbook's),
@@ -1391,7 +1395,7 @@ def coverage(results: Iterable[CheckResult], judged: Any = None) -> dict[str, An
     when more than half were skipped, the Not-assessed reason to give the area."""
     rows = judged_rows(judged, results)
     return _coverage.coverage_row(
-        AREA, ((r.check_id, r.status, r.reason) for r in rows)
+        AREA, ((r.check_id, r.status, r.reason) for r in rows), PRIMARY_CHECKS
     )
 
 

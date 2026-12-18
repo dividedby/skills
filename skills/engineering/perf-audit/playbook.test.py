@@ -562,7 +562,13 @@ class EvaluateTests(unittest.TestCase):
                     area["not_assessed_reason"], card["not_assessed_reason"]
                 )
                 self.assertEqual(area["unmatched_failures"], [])
-                for key in ("ran", "measured", "browsed", "skipped_methods"):
+                for key in (
+                    "ran",
+                    "measured",
+                    "browsed",
+                    "primary_methods",
+                    "skipped_methods",
+                ):
                     self.assertEqual(out["coverage"][key], cover[key])
 
     def test_a_below_floor_set_gets_no_verdict_even_when_it_looks_like_a_regression(
@@ -3993,6 +3999,32 @@ class PlannedMethodsTests(unittest.TestCase):
                 )
                 self.assertEqual(self.area(out)["verdict"], want)
 
+    def test_every_planned_lab_and_field_run_is_primary(self):
+        out = checks.evaluate(
+            {
+                "comparisons": [self.REGRESSION, *gapped("micro-a")],
+                "field": {"lcp": 1000},
+                "findings": [self.finding()],
+            }
+        )
+        self.assertEqual(len(out["coverage"]["planned_methods"]), 3)
+        self.assertEqual(
+            out["coverage"]["primary_methods"], out["coverage"]["planned_methods"]
+        )
+
+    def test_a_pass_whose_primary_methods_were_all_skipped_is_not_assessed(self):
+        skipped = [{"method": LAB, "reason": "tool missing"}]
+        self.assertEqual(
+            checks.area_verdict(["med"], [], 0, [LAB, "field-lcp"], skipped, [LAB]),
+            ("not_assessed", "primary method(s) not run: " + LAB + ": tool missing"),
+        )
+        self.assertEqual(
+            checks.area_verdict(
+                ["med"], [], 0, [LAB, "field-lcp"], skipped, ["field-lcp"]
+            ),
+            ("ready_with_fixes", None),
+        )
+
     def test_the_reason_counts_the_planned_and_skipped_methods(self):
         out = checks.evaluate(
             {
@@ -4076,6 +4108,7 @@ class PlannedMethodsTests(unittest.TestCase):
                             "browsed": True,
                             "not_assessed_reason": area["not_assessed_reason"],
                             "planned_methods": cover["planned_methods"],
+                            "primary_methods": cover["primary_methods"],
                             "skipped_methods": cover["skipped_methods"],
                         }
                     ],

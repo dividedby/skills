@@ -172,8 +172,11 @@ set, and the control list says so.
    `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`; an id that
    is not a model-judged check is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only "single-user local tool; no remote exposure" or "no request handlers" for `object-authorization`, anything else is refused), and run step 6 again with
    `--judged <file>`. A model check with no entry is planned and skipped ("Needs
-   the model's result for this check"). Copy `planned_methods` and
-   `skipped_methods` into the coverage row as printed. When `mostly_skipped` is
+   the model's result for this check"). Copy `planned_methods`, `primary_methods`
+   and `skipped_methods` into the coverage row as printed. The script sets the
+   primaries, never your `--judged` file: `secrets-in-repo` and
+   `dependency-advisories`, when they apply. An area whose primaries were all
+   skipped is not passed, whatever share of its other methods ran. When `mostly_skipped` is
    true the area is `not_assessed` with the printed reason, unless a Blocker makes
    it `not_ready`; the findings stay listed.
 8. **Re-check every High** (see "Evidence and the verify step").
@@ -189,8 +192,9 @@ set, and the control list says so.
    `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
    while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods`, and each
-   one with more than half of its planned methods skipped (a tie passes). Fix the
+   or coverage row, records no method, or records no `planned_methods` or no
+   `primary_methods`, and each one with more than half of its planned methods
+   skipped (a tie passes) or every primary method skipped. Fix the
    document, never the gate: an area that is not applicable, or that could not be
    judged, is `not_assessed` with its reason; a gap in an area judged on its other
    checks goes under the coverage row's `skipped_methods`, and every skipped

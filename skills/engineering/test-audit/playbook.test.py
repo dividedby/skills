@@ -1388,6 +1388,26 @@ class PlannedMethodsTests(unittest.TestCase):
                 out = checks.rollup(rows_of(states), found)
                 self.assertEqual(out["area"]["verdict"], want)
 
+    def test_skipping_both_primaries_is_not_assessed_but_one_running_is_not(self):
+        found: list[Any] = [finding(severity="med")]
+        primaries = {c: "not-assessed" for c in checks.PRIMARY_CHECKS}
+        out = checks.rollup(rows_of(primaries), found)
+        # 2 of 5 skipped is no majority, but neither run check ran.
+        self.assertEqual(len(out["coverage"]["skipped_methods"]), 2)
+        self.assertEqual(
+            out["coverage"]["primary_methods"], list(checks.PRIMARY_CHECKS)
+        )
+        self.assertEqual(out["area"]["verdict"], "not_assessed")
+        self.assertEqual(
+            out["area"]["not_assessed_reason"],
+            "primary method(s) not run: removed-behaviour-survives, mutation-run: no runner",
+        )
+        for ran in checks.PRIMARY_CHECKS:
+            with self.subTest(ran=ran):
+                states = {c: s for c, s in primaries.items() if c != ran}
+                out = checks.rollup(rows_of(states), found)
+                self.assertEqual(out["area"]["verdict"], "ready_with_fixes")
+
     def test_the_reason_counts_the_skipped_methods(self):
         rows = rows_of({c: "not-assessed" for c in GAPS})
         out = checks.rollup(rows, [finding(severity="med")])

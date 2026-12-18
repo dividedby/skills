@@ -83,6 +83,9 @@ NEEDS = {
     "failure-isolation": "external call or background job",
     "test-seam": "test suite",
 }
+# The check whose skip stops the area holding a pass verdict. Set here, never by a
+# report's rows; when `import-cycle` does not apply, every planned method is primary.
+PRIMARY_CHECKS = ("import-cycle",)
 # Checks that are leads until a consequence is shown (#751 Q12-1, spec 12).
 LEAD_CHECKS = ("import-cycle", "change-coupling")
 EVIDENCE = ("parsed-imports", "history", "static", "reproduction")
@@ -978,6 +981,7 @@ def area_verdict(
     decided: int,
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
+    primary: Sequence[str] = (),
 ) -> tuple[str, str | None]:
     """The architecture area's (verdict, not_assessed_reason).
 
@@ -992,7 +996,8 @@ def area_verdict(
 
     Then a `ready` or `ready_with_fixes` verdict with more than half of the
     `planned` methods in `skipped` becomes `not_assessed` with the count in its
-    reason (`status.settle_verdict`); a `not_ready` verdict is never downgraded.
+    reason (`status.settle_verdict`), and so does one with every `primary` method
+    in `skipped`; a `not_ready` verdict is never downgraded.
     """
     for severity in severities:
         if severity not in SEVERITIES:
@@ -1007,7 +1012,7 @@ def area_verdict(
         verdict, why = "ready_with_fixes", None
     else:
         verdict, why = "ready", None
-    return _status.settle_verdict(verdict, why, planned, skipped)
+    return _status.settle_verdict(verdict, why, planned, skipped, primary)
 
 
 def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
@@ -1017,7 +1022,8 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     check in `NEEDS` with no row is added as a `not-assessed` row (a gap, so the
     run is `partial`, exactly as if the row had been reported so), and coverage
     carries `planned_methods` beside `skipped_methods`, both counted by
-    `status.method_coverage`.
+    `status.method_coverage`, and `primary_methods` (`import-cycle` when it applies,
+    else every planned method).
     """
     unknown = sorted(set(doc) - {"checks", "findings"})
     if unknown:
@@ -1073,6 +1079,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
     planned, skipped = _status.method_coverage(
         (r["check_id"], r["status"], r["reason"]) for r in rows
     )
+    primary = _coverage.primary_methods(PRIMARY_CHECKS, planned)
     verdict, why = area_verdict(
         [f["severity"] for f in findings],
         [r["reason"] for r in gaps],
@@ -1080,6 +1087,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
         decided,
         planned,
         skipped,
+        primary,
     )
     ranked = sorted(
         findings, key=lambda f: (SEVERITIES.index(f["severity"]), str(f["id"]))
@@ -1100,6 +1108,7 @@ def evaluate(doc: Mapping[str, Any]) -> dict[str, Any]:
                 (f.get("proof") or {}).get("type") == "reproduction" for f in findings
             ),
             "planned_methods": planned,
+            "primary_methods": primary,
             "skipped_methods": skipped,
         },
     }

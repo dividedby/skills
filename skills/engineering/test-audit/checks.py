@@ -44,6 +44,10 @@ from types import ModuleType
 from typing import Any, cast
 
 MUTATION_ROW = "mutation-run"
+# The checks whose skip stops the area holding a pass verdict: the two that run the
+# repo's tests. Set here, never by a report's rows. The area passes unless both were
+# skipped, so a run of either one keeps it.
+PRIMARY_CHECKS = ("removed-behaviour-survives", MUTATION_ROW)
 # How each check is decided (expectations.json `basis`): a run of the repo's own
 # tests in scratch, or a read. coverage.ran follows it.
 BASIS = {
@@ -359,6 +363,7 @@ def area_verdict(
     findings: Iterable[Mapping[str, Any]],
     planned: Sequence[str] = (),
     skipped: Sequence[Mapping[str, str]] = (),
+    primary: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The scorecard entry for the `tests` area.
 
@@ -371,7 +376,8 @@ def area_verdict(
     check nobody could run is never `ready`, and a Low finding does not override it.
     Last, a `ready` or `ready_with_fixes` verdict with more than half of the
     `planned` methods in `skipped` becomes `not_assessed` with the count in its
-    reason (`status.settle_verdict`); `not_ready` is never downgraded.
+    reason (`status.settle_verdict`), and so does one with every `primary` method in
+    `skipped`; `not_ready` is never downgraded.
     """
     decided = [r for r in rows if r.check_id != MUTATION_ROW]
     found = sorted(
@@ -396,7 +402,7 @@ def area_verdict(
         gaps = [r for r in decided if r.status in (NOT_ASSESSED, ERROR)]
         if gaps:
             verdict, reason = "not_assessed", gaps[0].reason
-    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped)
+    verdict, reason = _status.settle_verdict(verdict, reason, planned, skipped, primary)
     return {
         "area": "tests",
         "applies": True,
@@ -426,7 +432,8 @@ def rollup(
     planned, skipped = _status.method_coverage(
         (r.check_id, r.status, r.reason) for r in counted
     )
-    card = area_verdict(counted, findings, planned, skipped)
+    primary = _coverage.primary_methods(PRIMARY_CHECKS, planned)
+    card = area_verdict(counted, findings, planned, skipped, primary)
     return {
         "run_state": run_state(counted),
         "area": card,
@@ -438,6 +445,7 @@ def rollup(
             "browsed": False,
             "not_assessed_reason": card["not_assessed_reason"],
             "planned_methods": planned,
+            "primary_methods": primary,
             "skipped_methods": skipped,
         },
     }

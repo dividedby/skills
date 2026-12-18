@@ -1301,6 +1301,59 @@ class PlannedMethodsTests(unittest.TestCase):
         self.assertFalse(one["mostly_skipped"])
         self.assertIsNone(one["not_assessed_reason"])
 
+    def test_skipping_exactly_the_primaries_leaves_the_area_not_assessed(self):
+        # workflow-parse and lockfile do not apply, so the planned primaries are
+        # ci-tests-wired and duplicate-file; 2 of 5 planned skipped is no majority.
+        results = self.results(
+            ci_tests_wired="not-assessed",
+            duplicate_file="not-assessed",
+            workflow_parse="not-applicable",
+            lockfile="not-applicable",
+        )
+        cover = self.area(results, self.judged(), "repo-hygiene")
+        self.assertEqual(len(cover["planned_methods"]), 5)
+        self.assertEqual(cover["primary_methods"], ["ci-tests-wired", "duplicate-file"])
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            "primary method(s) not run: ci-tests-wired, duplicate-file: no tool",
+        )
+        # One primary running keeps the area assessed.
+        results = self.results(
+            ci_tests_wired="not-assessed",
+            workflow_parse="not-applicable",
+            lockfile="not-applicable",
+        )
+        self.assertFalse(
+            self.area(results, self.judged(), "repo-hygiene")["mostly_skipped"]
+        )
+
+    def test_an_area_with_no_planned_primary_makes_every_planned_method_primary(self):
+        results = self.results(
+            ci_tests_wired="not-applicable",
+            workflow_parse="not-applicable",
+            lockfile="not-applicable",
+            duplicate_file="not-applicable",
+        )
+        cover = self.area(results, self.judged(), "repo-hygiene")
+        self.assertEqual(cover["primary_methods"], cover["planned_methods"])
+        self.assertTrue(cover["primary_methods"])
+
+    def test_the_judged_input_cannot_set_primaries(self):
+        judged = self.judged()
+        judged[0]["primary_methods"] = ["onboarding"]
+        before = self.area(self.results(), self.judged(), "repo-hygiene")
+        after = self.area(self.results(), judged, "repo-hygiene")
+        self.assertEqual(before["primary_methods"], after["primary_methods"])
+
+    def test_each_expectations_primaries_follow_the_codes_rule(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for cover in exp["findings_json"]["coverage"]:
+                with self.subTest(fixture=name, area=cover["area"]):
+                    planned = cover["planned_methods"]
+                    want = [m for m in checks.PRIMARY_OF[cover["area"]] if m in planned]
+                    self.assertEqual(cover["primary_methods"], want or planned)
+
     def test_a_not_applicable_row_is_in_neither_list(self):
         cover = self.area(
             self.results(gate_rows="not-applicable"),
@@ -1416,6 +1469,7 @@ class PlannedMethodsTests(unittest.TestCase):
                                 "browsed": False,
                                 "not_assessed_reason": reason,
                                 "planned_methods": cover["planned_methods"],
+                                "primary_methods": cover["primary_methods"],
                                 "skipped_methods": cover["skipped_methods"],
                             }
                         ],
