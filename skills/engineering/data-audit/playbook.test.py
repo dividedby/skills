@@ -3,8 +3,10 @@
 Runs the external-facts bookkeeping over the #760 fixtures and over small inline
 cases, without a model, a network or the subject's code, and holds the playbook to
 what the fixtures and expectations.json say: values grouped by authoritative source
-(#749 Q11-1), the 30-value fallback only for values with no identifiable source, an
-uncited program value a finding (Q11-2), each external-fact result carrying its
+(#749 Q11-1), the 30-value fallback only for values with no identifiable source, the
+quick-depth cap on every value (#894), an uncited program value a finding (Q11-2), a
+missing update path a finding (#894), the persisted-store check's planned and skipped
+methods, each external-fact result carrying its
 source URL, effective year and revision read (AC-11-3), an unreadable source
 `not-assessed` with a reason and no revision, and the area verdict rule. It also
 holds the prose to the catalog and the outputs to the shared scrub.
@@ -56,7 +58,7 @@ status = load_status()
 EXPECTATIONS = json.loads((HERE / "evals" / "expectations.json").read_text())
 CATALOG = EXPECTATIONS["checks"]
 FIXTURE_EXPECTATIONS = EXPECTATIONS["fixtures"]
-OWNED = ("external-facts-by-source", "uncited-program-value")
+OWNED = ("external-facts-by-source", "uncited-program-value", "update-path-recorded")
 DOCS = ("SKILL.md", "playbook.md")
 LIMITS = "https://rules.example.invalid/sample-aid/limits"
 BULLETIN = "https://bulletins.example.invalid/sample-aid/enrollment"
@@ -66,6 +68,20 @@ def row_of(name: str, check_id: str) -> dict[str, Any]:
     return next(
         c for c in FIXTURE_EXPECTATIONS[name]["checks"] if c["check_id"] == check_id
     )
+
+
+def update_path_for(name: str) -> Any:
+    """The update path a model would record for a fixture (its expectations)."""
+    return FIXTURE_EXPECTATIONS[name]["update_path"]
+
+
+def judged_for(name: str) -> list[dict[str, Any]]:
+    """The model's `--judged` list for a fixture: its data-integrity rows."""
+    return [
+        {"check_id": c["check_id"], "status": c["status"], "reason": c["reason"]}
+        for c in FIXTURE_EXPECTATIONS[name]["checks"]
+        if c["check_id"] in checks.MODEL_CHECK_IDS
+    ]
 
 
 def candidates_for(repo: Path) -> list[checks.Candidate]:
@@ -139,12 +155,12 @@ class FixtureCase(unittest.TestCase):
 
 
 class FixtureResultTests(FixtureCase):
-    """The two external-facts rows, the source records and the area verdicts agree
+    """The external-facts rows, the source records and the area verdicts agree
     with expectations.json for every fixture."""
 
     def test_the_check_rows_match_the_expectations_for_every_fixture(self):
         for name, repo in self.repos.items():
-            out = checks.run(candidates_for(repo))
+            out = checks.run(candidates_for(repo), update_path=update_path_for(name))
             for row in out["checks"]:
                 want = row_of(name, row["check_id"])
                 with self.subTest(fixture=name, check=row["check_id"]):
@@ -205,10 +221,18 @@ class FixtureResultTests(FixtureCase):
                     for f in doc["findings"]
                     if CATALOG[f["check_id"]]["area"] == area
                 ]
+                cover = next(c for c in doc["coverage"] if c["area"] == area)
+                planned, skipped = status.method_coverage(
+                    (r.check_id, r.status, r.reason) for r in rows
+                )
                 with self.subTest(fixture=name, area=area):
                     self.assertEqual(
                         checks.area_verdict(
-                            rows, severities, primary=checks.PRIMARY_OF[area]
+                            rows,
+                            severities,
+                            planned,
+                            skipped,
+                            primary=cover["primary_methods"],
                         ),
                         {
                             "applies": card["applies"],
@@ -216,6 +240,25 @@ class FixtureResultTests(FixtureCase):
                             "not_assessed_reason": card["not_assessed_reason"],
                         },
                     )
+
+    def test_the_coverage_printed_for_each_fixture_matches_the_expectations(self):
+        for name, repo in self.repos.items():
+            out = checks.run(
+                candidates_for(repo),
+                judged=judged_for(name),
+                update_path=update_path_for(name),
+            )
+            want = FIXTURE_EXPECTATIONS[name]["findings_json"]["coverage"]
+            self.assertEqual(len(out["coverage"]), len(want), name)
+            for printed, expected in zip(out["coverage"], want):
+                with self.subTest(fixture=name, area=expected["area"]):
+                    self.assertEqual(printed["area"], expected["area"])
+                    for field in (
+                        "planned_methods",
+                        "primary_methods",
+                        "skipped_methods",
+                    ):
+                        self.assertEqual(printed[field], expected[field])
 
     def test_an_area_whose_only_substantive_check_is_not_assessed_is_never_ready(self):
         rows = [
@@ -887,6 +930,40 @@ class PlaybookDocTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase.lower(), text.lower())
 
+    def test_the_quick_depth_cap_the_playbook_states_is_the_one_the_script_uses(self):
+        self.assertEqual(checks.QUICK_EXTRA, 10)
+        text = self.flat(self.playbook)
+        for phrase in (
+            "--depth quick|standard",
+            "at most 10 more",
+            "marked value",
+            "over the quick-depth cap",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertIn("--depth quick|standard", self.flat(self.skill))
+
+    def test_the_store_aspects_and_severities_are_stated(self):
+        section = self.flat(
+            self.playbook.split("### `persisted-store-integrity`")[1].split("### `")[0]
+        )
+        for aspect in CATALOG["persisted-store-integrity"]["aspects"]:
+            with self.subTest(aspect=aspect):
+                self.assertIn(f"`{aspect}`", section)
+        self.assertIn("data:persisted-store-integrity:<path>:<aspect>", section)
+        self.assertIn("High", section)
+        self.assertIn("static", section)
+
+    def test_the_update_path_check_and_its_input_are_stated(self):
+        section = self.flat(
+            self.playbook.split("### `update-path-recorded`")[1].split("### `")[0]
+        )
+        for kind in checks.UPDATE_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn(f"`{kind}`", section)
+        self.assertIn("Medium", section)
+        self.assertIn("--update-path", self.flat(self.playbook))
+
     def test_the_fallback_cap_the_playbook_states_is_the_one_the_script_uses(self):
         self.assertEqual(checks.FALLBACK_CAP, 30)
         text = self.flat(self.playbook)
@@ -1111,8 +1188,8 @@ class PlannedMethodsTests(unittest.TestCase):
     def test_a_majority_skipped_gives_the_reason_and_a_tie_does_not(self):
         ids = list(checks.MODEL_CHECK_IDS)
         cases = {
-            "4 of 7": ({c: "not-assessed" for c in ids[:4]}, True),
-            "3 of 7": ({c: "not-assessed" for c in ids[:3]}, False),
+            "5 of 8": ({c: "not-assessed" for c in ids[:5]}, True),
+            "4 of 8": ({c: "not-assessed" for c in ids[:4]}, False),
         }
         for label, (gaps, most) in cases.items():
             with self.subTest(label):
@@ -1124,7 +1201,7 @@ class PlannedMethodsTests(unittest.TestCase):
                 self.assertEqual(cover["mostly_skipped"], most)
                 self.assertEqual(
                     cover["not_assessed_reason"],
-                    f"{len(gaps)} of 7 planned methods not run: no tool"
+                    f"{len(gaps)} of 8 planned methods not run: no tool"
                     if most
                     else None,
                 )
@@ -1152,7 +1229,7 @@ class PlannedMethodsTests(unittest.TestCase):
         out = checks.area_verdict(rows, ["med"], planned, skipped, primary=planned)
         self.assertEqual(out["verdict"], "not_assessed")
         self.assertEqual(
-            out["not_assessed_reason"], "5 of 7 planned methods not run: no tool"
+            out["not_assessed_reason"], "5 of 8 planned methods not run: no tool"
         )
         rows = self.rows({**{c: "not-assessed" for c in ids[:5]}, ids[5]: "fail"})
         planned, skipped = status.method_coverage(
@@ -1236,7 +1313,7 @@ class PlannedMethodsTests(unittest.TestCase):
                     self.assertEqual(cover["primary_methods"], want or planned)
 
     def test_the_printed_coverage_passes_the_strict_gate(self):
-        for gaps in range(8):
+        for gaps in range(len(checks.MODEL_CHECK_IDS) + 1):
             ids = list(checks.MODEL_CHECK_IDS)
             given = [
                 {
@@ -1333,6 +1410,7 @@ class PlannedMethodsTests(unittest.TestCase):
     def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
         bad = [
             [{"check_id": "uncited-program-value", "status": "pass"}],
+            [{"check_id": "update-path-recorded", "status": "pass"}],
             [{"check_id": "nope", "status": "pass"}],
             [
                 {"check_id": "schema-drift", "status": "pass"},
@@ -1369,9 +1447,350 @@ class PlannedMethodsTests(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(done.returncode, 0, done.stderr)
         cover = area(json.loads(done.stdout), "data-integrity")
-        self.assertEqual(len(cover["planned_methods"]), 7)
-        self.assertEqual(len(cover["skipped_methods"]), 6)
+        self.assertEqual(len(cover["planned_methods"]), 8)
+        self.assertEqual(len(cover["skipped_methods"]), 7)
         self.assertTrue(cover["mostly_skipped"])
+
+
+class PersistedStoreTests(unittest.TestCase):
+    """`persisted-store-integrity` is one judged check over the store map (#894)."""
+
+    CHECK = "persisted-store-integrity"
+
+    def given(self, **states: tuple[str, str | None]) -> list[dict[str, Any]]:
+        return [
+            {"check_id": c, "status": s, "reason": r} for c, (s, r) in states.items()
+        ]
+
+    def test_it_is_a_planned_data_integrity_check_and_every_planned_check_is_primary(
+        self,
+    ):
+        self.assertIn(self.CHECK, checks.MODEL_CHECK_IDS)
+        self.assertEqual(checks.AREA_OF[self.CHECK], "data-integrity")
+        self.assertEqual(checks.PRIMARY_OF["data-integrity"], ())
+        cover = area(
+            checks.run([], judged=self.given(**{self.CHECK: ("pass", None)})),
+            "data-integrity",
+        )
+        self.assertIn(self.CHECK, cover["planned_methods"])
+        self.assertIn(self.CHECK, cover["primary_methods"])
+
+    def test_a_judged_result_is_taken_as_given_and_not_applicable_needs_its_reason(
+        self,
+    ):
+        for status_, reason in (("pass", None), ("fail", None)):
+            with self.subTest(status=status_):
+                rows = checks.judged_rows(self.given(**{self.CHECK: (status_, reason)}))
+                row = next(r for r in rows if r.check_id == self.CHECK)
+                self.assertEqual(row.status, status_)
+        rows = checks.judged_rows(
+            self.given(**{self.CHECK: ("not-applicable", "no persisted store")})
+        )
+        self.assertIn(
+            ("not-applicable", "no persisted store"),
+            [(r.status, r.reason) for r in rows],
+        )
+        for reason in ("no sync from a remote list", "no store", None):
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                checks.judged_rows(
+                    self.given(**{self.CHECK: ("not-applicable", reason)})
+                )
+
+    def test_with_no_entry_it_is_planned_and_skipped_for_the_missing_judgment(self):
+        cover = area(checks.run([]), "data-integrity")
+        self.assertIn(
+            {"method": self.CHECK, "reason": checks.NO_JUDGMENT},
+            cover["skipped_methods"],
+        )
+
+    def test_skipping_only_it_leaves_the_area_verdict_alone_and_skipping_most_does_not(
+        self,
+    ):
+        ids = list(checks.MODEL_CHECK_IDS)
+        cases = (
+            # (skipped checks, the majority rule fires)
+            ([self.CHECK], False),
+            ([self.CHECK, *ids[:3]], False),  # 4 of 8 is a tie
+            ([self.CHECK, *ids[:4]], True),  # 5 of 8 is a majority
+        )
+        for skipped, most in cases:
+            given = [
+                {
+                    "check_id": c,
+                    "status": "not-assessed" if c in skipped else "pass",
+                    "reason": "no tool",
+                }
+                for c in ids
+            ]
+            with self.subTest(skipped=len(skipped)):
+                cover = area(checks.run([], judged=given), "data-integrity")
+                self.assertEqual(cover["mostly_skipped"], most)
+
+
+class QuickDepthTests(unittest.TestCase):
+    """`--depth quick` caps every candidate, not only the ones with no source."""
+
+    def plain(
+        self, count: int, start: int = 0, **kwargs: Any
+    ) -> list[checks.Candidate]:
+        return [
+            cand(f"V{i:03d}", line=i + 1, **kwargs) for i in range(start, start + count)
+        ]
+
+    def values(self, items: list[checks.Candidate]) -> list[str]:
+        return [c.value for c in items]
+
+    def test_marked_values_come_first_then_at_most_ten_more_user_facing_first(self):
+        pool = self.plain(60)
+        pool[5] = cand("V005", line=6, marked=True)
+        pool[40] = cand("V040", line=41, marked=True)
+        pool[50] = cand("V050", line=51, marked=True)
+        for i in range(30, 40):
+            pool[i] = cand(f"V{i:03d}", line=i + 1, user_facing=True)
+        plan = checks.plan_sources(pool, depth="quick")
+        checked = self.values(plan.fallback)
+        self.assertEqual(
+            checked,
+            ["V005"] + [f"V{i:03d}" for i in range(30, 40)] + ["V040", "V050"],
+        )
+        self.assertEqual(len(plan.not_checked), 60 - 13)
+        self.assertEqual(len(plan.quick_cut), 60 - 13)
+        self.assertEqual(plan.as_dict()["not_checked"]["count"], 47)
+
+    def test_with_no_marked_value_the_extra_ten_are_the_first_in_path_order(self):
+        plan = checks.plan_sources(self.plain(25), depth="quick")
+        self.assertEqual(self.values(plan.fallback), [f"V{i:03d}" for i in range(10)])
+        self.assertEqual(len(plan.not_checked), 15)
+
+    def test_every_marked_value_is_checked_even_past_ten(self):
+        plan = checks.plan_sources(self.plain(40, marked=True), depth="quick")
+        self.assertEqual(
+            len(plan.fallback) + sum(len(g.candidates) for g in plan.groups), 40
+        )
+        self.assertEqual(plan.not_checked, [])
+
+    def test_cited_values_are_capped_too_and_a_source_with_all_its_values_cut_is_not_read(
+        self,
+    ):
+        pool = [cited(f"V{i:03d}", line=i + 1) for i in range(10)]
+        pool += [cited("W", BULLETIN, line=11)]
+        plan = checks.plan_sources(pool, depth="quick")
+        self.assertEqual([g.source_url for g in plan.groups], [LIMITS])
+        self.assertEqual(len(plan.groups[0].candidates), 10)
+        self.assertEqual(self.values(plan.not_checked), ["W"])
+        self.assertEqual(
+            [r["source_url"] for r in checks.source_results(plan)], [LIMITS]
+        )
+
+    def test_estimates_are_listed_and_never_count_against_the_cap(self):
+        pool = self.plain(12) + self.plain(30, start=100, estimate=True)
+        plan = checks.plan_sources(pool, depth="quick")
+        self.assertEqual(len(plan.estimates), 30)
+        self.assertEqual(len(plan.fallback), 10)
+        self.assertEqual(len(plan.not_checked), 2)
+
+    def test_standard_is_the_default_and_leaves_the_fallback_cap_as_it_was(self):
+        pool = self.plain(60)
+        self.assertEqual(
+            checks.plan_sources(pool).as_dict(),
+            checks.plan_sources(pool, depth="standard").as_dict(),
+        )
+        plan = checks.plan_sources(pool, depth="standard")
+        self.assertEqual(plan.quick_cut, [])
+        self.assertEqual((len(plan.fallback), len(plan.not_checked)), (0, 60))
+
+    def test_an_unknown_depth_is_refused(self):
+        for depth in ("deep", "", "Quick", None):
+            with self.subTest(depth=depth), self.assertRaises(ValueError):
+                checks.plan_sources(self.plain(3), depth=depth)  # type: ignore[arg-type]
+
+    def test_the_check_names_the_quick_depth_cap_and_stays_not_assessed(self):
+        pool = [cited(f"V{i:03d}", line=i + 1, in_repo="1") for i in range(14)]
+        plan = checks.plan_sources(pool, depth="quick")
+        reads = {
+            (g.source_url, g.effective_year): {
+                "source_url": g.source_url,
+                "effective_year": g.effective_year,
+                **good_read(g),
+            }
+            for g in plan.groups
+        }
+        out = checks.run(pool, reads, depth="quick")
+        row = {c["check_id"]: c for c in out["checks"]}["external-facts-by-source"]
+        self.assertEqual(row["status"], "not-assessed")
+        self.assertEqual(
+            row["reason"], "4 values not checked (over the quick-depth cap)"
+        )
+        self.assertEqual(out["depth"], "quick")
+        # The same values at standard depth are all read and pass.
+        full = checks.run(pool, reads | {}, depth="standard")
+        self.assertEqual(out["plan"]["not_checked"]["count"], 4)
+        self.assertEqual(full["plan"]["not_checked"]["count"], 0)
+
+    def test_an_uncited_value_cut_by_the_cap_is_still_a_finding(self):
+        pool = self.plain(20)  # none cited
+        out = checks.run(pool, depth="quick")
+        self.assertEqual(len(out["keys"]), 20)
+        self.assertTrue(
+            all(k.startswith("data:uncited-program-value:") for k in out["keys"])
+        )
+
+    def test_the_cli_takes_depth_and_refuses_an_unknown_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cands = Path(tmp) / "c.json"
+            cands.write_text(
+                json.dumps(
+                    [
+                        {"value": f"V{i}", "path": "p.py", "line": i + 1}
+                        for i in range(14)
+                    ]
+                )
+            )
+
+            def cli(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, "-B", str(HERE / "checks.py"), "--candidates", str(cands), *args],
+                    capture_output=True, text=True, check=False,
+                )  # fmt: skip
+
+            done = cli("--depth", "quick")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            out = json.loads(done.stdout)
+            self.assertEqual(out["depth"], "quick")
+            self.assertEqual(out["plan"]["not_checked"]["count"], 4)
+            self.assertEqual(json.loads(cli().stdout)["depth"], "standard")
+            bad = cli("--depth", "deep")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("--depth", bad.stderr)
+
+
+class UpdatePathTests(unittest.TestCase):
+    """`update-path-recorded`: how program values stay current (#894)."""
+
+    CHECK = "update-path-recorded"
+
+    def row(self, given: Any, candidates: list[checks.Candidate] | None = None):
+        out = checks.run(
+            [cited("A")] if candidates is None else candidates, update_path=given
+        )
+        return {c["check_id"]: c for c in out["checks"]}[self.CHECK], out
+
+    def test_a_recorded_update_step_pinning_test_or_expiry_warning_passes(self):
+        for kind in ("update-step", "pinning-test", "expiry-warning"):
+            with self.subTest(kind=kind):
+                row, out = self.row({"kind": kind, "path": "README.md", "line": 7})
+                self.assertEqual((row["status"], row["keys"]), ("pass", []))
+                self.assertEqual(out["run_state"], "complete")
+
+    def test_none_is_a_finding_keyed_on_the_values_file_or_the_repo(self):
+        for path, key in (
+            ("src/program.py", "data:update-path-recorded:src/program.py"),
+            (None, "data:update-path-recorded:."),
+            ("", "data:update-path-recorded:."),
+        ):
+            with self.subTest(path=path):
+                row, out = self.row({"kind": "none", "path": path, "line": None})
+                self.assertEqual(row["status"], "fail")
+                self.assertEqual(row["keys"], [key])
+                self.assertIn(key, out["keys"])
+
+    def test_no_input_is_planned_and_skipped_never_a_pass(self):
+        row, out = self.row(None)
+        self.assertEqual(
+            (row["status"], row["reason"]), ("not-assessed", checks.NO_JUDGMENT)
+        )
+        self.assertEqual(out["run_state"], "complete")
+        cover = area(out, "external-facts")
+        self.assertIn(
+            {"method": self.CHECK, "reason": checks.NO_JUDGMENT},
+            cover["skipped_methods"],
+        )
+
+    def test_no_program_values_is_not_applicable_whatever_the_input(self):
+        for given in (None, {"kind": "none", "path": None, "line": None}):
+            with self.subTest(given=given):
+                row, _ = self.row(given, [])
+                self.assertEqual(
+                    (row["status"], row["reason"]),
+                    ("not-applicable", checks.NO_PROGRAM_VALUES),
+                )
+
+    def test_an_input_the_script_cannot_read_is_an_error_and_the_run_partial(self):
+        bad = (
+            {"kind": "update-yearly", "path": "README.md", "line": 1},
+            {"kind": "update-step", "path": None, "line": 1},
+            {"kind": "pinning-test", "path": "", "line": None},
+            {"kind": "expiry-warning"},
+            {"path": "README.md"},
+            "update-step",
+            ["update-step"],
+        )
+        for given in bad:
+            with self.subTest(given=given):
+                row, out = self.row(given)
+                self.assertEqual(row["status"], "error")
+                self.assertTrue(row["reason"])
+                self.assertEqual(row["keys"], [])
+                self.assertEqual(out["run_state"], "partial")
+
+    def test_skipping_only_this_check_is_not_a_primary_or_majority_gap(self):
+        rows = [
+            checks.CheckResult("external-facts-by-source", checks.PASS),
+            checks.CheckResult("uncited-program-value", checks.PASS),
+            checks.CheckResult(self.CHECK, checks.NOT_ASSESSED, checks.NO_JUDGMENT),
+        ]
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        self.assertEqual((len(planned), len(skipped)), (3, 1))
+        out = checks.area_verdict(
+            rows, [], planned, skipped, primary=checks.PRIMARY_OF["external-facts"]
+        )
+        # An unread row is never clean, so not `ready`; but its own reason is given,
+        # not the primary or majority one.
+        self.assertEqual(out["verdict"], "not_assessed")
+        self.assertEqual(out["not_assessed_reason"], checks.NO_JUDGMENT)
+        cover = area(checks.run([cited("A")]), "external-facts")
+        self.assertEqual(cover["primary_methods"], ["external-facts-by-source"])
+        self.assertNotIn(self.CHECK, cover["primary_methods"])
+
+    def test_a_med_finding_holds_ready_with_fixes_when_the_primary_ran(self):
+        rows = [
+            checks.CheckResult("external-facts-by-source", checks.PASS),
+            checks.CheckResult("uncited-program-value", checks.PASS),
+            checks.CheckResult(self.CHECK, checks.FAIL, keys=["k"]),
+        ]
+        planned, skipped = status.method_coverage(
+            (r.check_id, r.status, r.reason) for r in rows
+        )
+        out = checks.area_verdict(
+            rows, ["med"], planned, skipped, primary=checks.PRIMARY_OF["external-facts"]
+        )
+        self.assertEqual(out["verdict"], "ready_with_fixes")
+
+    def test_the_cli_reads_the_update_path_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cands = Path(tmp) / "c.json"
+            cands.write_text(json.dumps([{"value": "A", "path": "src/p.py"}]))
+            given = Path(tmp) / "u.json"
+            given.write_text(
+                json.dumps({"kind": "none", "path": "src/p.py", "line": None})
+            )
+            done = subprocess.run(
+                [sys.executable, "-B", str(HERE / "checks.py"), "--candidates", str(cands),
+                 "--update-path", str(given)],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            self.assertEqual(done.returncode, 0, done.stderr)
+            out = json.loads(done.stdout)
+            self.assertIn("data:update-path-recorded:src/p.py", out["keys"])
+            given.write_text("not json")
+            done = subprocess.run(
+                [sys.executable, "-B", str(HERE / "checks.py"), "--candidates", str(cands),
+                 "--update-path", str(given)],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            self.assertEqual(json.loads(done.stdout)["run_state"], "failed")
 
 
 if __name__ == "__main__":

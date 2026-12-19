@@ -1,7 +1,7 @@
 ---
 name: data-audit
 description: >
-  User-invoked, read-only audit of whether a repo's ingestion, scraping, synchronization and domain calculations keep data true and say so when they cannot: schema drift, duplicates on retry, partial pages, time-zone and rounding boundaries, stale data stamped fresh, a partial source that wipes valid data, and external facts (program and tax values) checked against their official source for the year they apply to, each with its source URL, effective year and revision read. Writes findings.json (v2) and a short report.
+  User-invoked, read-only audit of whether a repo's ingestion, scraping, synchronization and domain calculations keep data true and say so when they cannot: schema drift, duplicates on retry, partial pages, time-zone and rounding boundaries, stale data stamped fresh, a partial source that wipes valid data, persisted stores (a corrupt file silently reset, non-atomic writes, concurrent writers), and external facts (program and tax values) checked against their official source for the year they apply to, each with its source URL, effective year and revision read. Writes findings.json (v2) and a short report.
 disable-model-invocation: true
 ---
 
@@ -20,8 +20,8 @@ Defers:
 - [`playbook.md`](./playbook.md): what to check and how to judge it. The playbook is
   the same standalone and under an orchestrator.
 - [`checks.py`](./checks.py): the deterministic external-facts bookkeeping (values
-  grouped by source, the fallback cap, the result record per source, the check
-  statuses and the area verdict). Python standard library only; the model runs it
+  grouped by source, the fallback cap and the quick-depth cap, the result record
+  per source, the update-path check, the check statuses and the area verdict). Python standard library only; the model runs it
   and does not reimplement it.
 - `shared/` (this folder): the findings schema and the check status and run state
   validators, resolved through `${CLAUDE_SKILL_DIR}/shared`.
@@ -34,8 +34,8 @@ Defers:
 ## When to use
 
 - You want to know whether an importer, scraper or sync can duplicate, drop, stale
-  or wipe data, or whether a calculation rounds and buckets dates by its documented
-  rule.
+  or wipe data, whether a persisted store survives a corrupt file or a write cut
+  short, or whether a calculation rounds and buckets dates by its documented rule.
 - You want hard-coded program values (tax years, eligibility limits, deadlines)
   checked against the official page for their effective year.
 - Only a typed `/data-audit` starts a run (`disable-model-invocation`).
@@ -66,8 +66,10 @@ paths, scratch paths, secrets or personal data.
 
 `/data-audit [--scope <path>] [--depth quick|standard]` (as a plugin:
 `/dividedby-skills:data-audit`). `--scope` limits the audit to a path in a monorepo.
-`quick` reads the ingest, scrape and sync entry points and the files holding program
-values; `standard` also reads the tests, docs, samples and any validity map.
+`quick` reads the ingest, scrape and sync entry points, the code that reads and
+writes each persisted store and the files holding program values, and checks every
+marked program value and at most 10 more; `standard` also reads the tests, docs,
+samples and any validity map and checks every value.
 
 1. Follow the [playbook](./playbook.md) procedure: pin the subject commit, profile
    what the repo has, judge the data-integrity checks, collect the external-fact

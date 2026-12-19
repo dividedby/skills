@@ -2,8 +2,8 @@
 
 Standard library only; no network, and nothing here reads or runs the audited
 repo. The data-integrity checks (schema drift, idempotent ingest, pagination,
-time zones, rounding, source-unavailable handling, sync deletion) are the model's
-reading and live in playbook.md. What is deterministic is the bookkeeping of
+time zones, rounding, source-unavailable handling, sync deletion, persisted-store
+integrity) are the model's reading and live in playbook.md. What is deterministic is the bookkeeping of
 external facts (#749 Q11-1, Q11-2), which the model hands in as JSON:
 
 - candidates: each hard-coded program value the model collected, with the
@@ -23,19 +23,31 @@ carries no revision is an `error`, never a pass. Statuses and run states are
 those of shared/status.py, the bundled shared/audit/status.py, resolved from
 ${CLAUDE_SKILL_DIR}/shared (this folder's `shared/` when the variable is unset).
 
-The seven data-integrity checks are judged by the model, which hands its results
-in with `--judged` (`check_id`, `status`, `reason`). With them the document's
+The eight data-integrity checks (the seven of the data paths and
+`persisted-store-integrity`, one judged check over the store map) are judged by
+the model, which hands its results in with `--judged` (`check_id`, `status`,
+`reason`). With them the document's
 `coverage` lists, per area, every check that applies as a planned method and each
 planned check with no pass or fail as skipped, so the model copies both lists and
 cannot shorten them; an area with more than half its planned methods skipped, or
 every primary method (`PRIMARY_OF`) skipped, is `mostly_skipped` and carries the
 Not-assessed reason to use.
 
+Two more inputs carry what only the model can read. `--depth quick` applies the
+quick-depth cap to every candidate: all marked values, then at most
+`QUICK_EXTRA` more (user-facing first); the rest are listed as not checked with the
+count, and a source whose values were all cut is not read. `--update-path FILE` is
+the model's record of how the program values stay current (an update step, a test
+that pins them or an expiry warning, or none), for the deterministic check
+`update-path-recorded`: none is a finding.
+
 Run: python3 checks.py --candidates FILE [--reads FILE] [--judged FILE] [--cap N]
+         [--depth quick|standard] [--update-path FILE]
      python3 checks.py --validate-facts FILE
-Prints one JSON document: the run state, the finding keys, the two external-facts
-checks, the source plan, the result records and the per-area coverage. The second
-form checks a list of result records for the three fields AC-11-3 requires.
+Prints one JSON document: the run state, the depth, the finding keys, the three
+external-facts checks, the source plan, the result records and the per-area
+coverage. The second form checks a list of result records for the three fields
+AC-11-3 requires.
 """
 
 from __future__ import annotations
@@ -54,8 +66,17 @@ from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 FALLBACK_CAP = 30
+# At quick depth every marked value is checked, then at most this many more.
+QUICK_EXTRA = 10
+DEPTHS = ("quick", "standard")
 NO_PROGRAM_VALUES = "no hard-coded program values"
-CHECK_IDS = ("external-facts-by-source", "uncited-program-value")
+CHECK_IDS = (
+    "external-facts-by-source",
+    "uncited-program-value",
+    "update-path-recorded",
+)
+# What `--update-path` may record as the way the program values stay current.
+UPDATE_KINDS = ("update-step", "pinning-test", "expiry-warning")
 # The checks the model judges and hands in with --judged, and the area of each.
 MODEL_CHECK_IDS = (
     "schema-drift",
@@ -65,6 +86,7 @@ MODEL_CHECK_IDS = (
     "rounding-boundary",
     "source-unavailable-handling",
     "sync-deletion-safety",
+    "persisted-store-integrity",
 )
 AREA_OF = {
     **{check: "data-integrity" for check in MODEL_CHECK_IDS},
@@ -88,6 +110,7 @@ NA_REASONS: dict[str, tuple[str, ...]] = {
     "rounding-boundary": ("no rounded money amounts",),
     "source-unavailable-handling": ("no upstream fetch",),
     "sync-deletion-safety": ("no sync from a remote list",),
+    "persisted-store-integrity": ("no persisted store",),
 }
 VERDICTS = ("not_ready", "ready_with_fixes", "ready", "not_assessed")
 UNAVAILABLE = "official source unavailable"
@@ -279,6 +302,7 @@ class SourcePlan:
     fallback: list[Candidate]  # no source yet: the run resolves one for each
     not_checked: list[Candidate]  # over the cap and neither marked nor user-facing
     estimates: list[Candidate]  # labelled an estimate: listed, never searched
+    quick_cut: list[Candidate] = field(default_factory=list)  # in not_checked
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -300,7 +324,7 @@ class SourcePlan:
 
 
 def plan_sources(
-    candidates: Iterable[Candidate], cap: int = FALLBACK_CAP
+    candidates: Iterable[Candidate], cap: int = FALLBACK_CAP, depth: str = "standard"
 ) -> SourcePlan:
     """Group the candidates by authoritative source (#749 Q11-1), in the order the
     subject first uses each source.
@@ -311,14 +335,29 @@ def plan_sources(
     the old rule: with `cap` or fewer such values every one is checked; with more,
     every marked or user-facing value is checked and the rest are listed as not
     checked with the count. The cap is a trigger, never a quota.
+
+    At `quick` depth a read budget comes first, over every value that is not an
+    estimate, sourced or not: all marked values, then at most `QUICK_EXTRA` more
+    (user-facing first, then in path and line order). The rest are listed as not
+    checked with the count, and a source whose values were all cut is never read.
+    The 30-value rule then applies to what is left.
     """
+    if depth not in DEPTHS:
+        raise ValueError(f"depth must be one of {list(DEPTHS)}, got {depth!r}")
+    ordered = sorted(candidates, key=lambda c: (c.path, c.line or 0, c.value))
+    estimates = [c for c in ordered if c.estimate]
+    live = [c for c in ordered if not c.estimate]
+    cut: list[Candidate] = []
+    if depth == "quick":
+        unmarked = [i for i, c in enumerate(live) if not c.marked]
+        unmarked.sort(key=lambda i: not live[i].user_facing)  # stable
+        dropped = set(unmarked[QUICK_EXTRA:])
+        cut = [c for i, c in enumerate(live) if i in dropped]
+        live = [c for i, c in enumerate(live) if i not in dropped]
     groups: dict[tuple[str, int], SourceGroup] = {}
     pool: list[Candidate] = []
-    estimates: list[Candidate] = []
-    for cand in sorted(candidates, key=lambda c: (c.path, c.line or 0, c.value)):
-        if cand.estimate:
-            estimates.append(cand)
-        elif cand.source is not None:
+    for cand in live:
+        if cand.source is not None:
             url, year = cand.source
             groups.setdefault((url, year), SourceGroup(url, year)).candidates.append(
                 cand
@@ -333,8 +372,11 @@ def plan_sources(
     return SourcePlan(
         groups=list(groups.values()),
         fallback=fallback,
-        not_checked=skipped,
+        not_checked=sorted(
+            [*cut, *skipped], key=lambda c: (c.path, c.line or 0, c.value)
+        ),
         estimates=estimates,
+        quick_cut=cut,
     )
 
 
@@ -580,8 +622,13 @@ def external_facts_check(
         parts.append(f"{len(unread)} of {len(results)} sources not verified")
     if plan.fallback:
         parts.append(f"{len(plan.fallback)} values with no official source found")
-    if plan.not_checked:
-        parts.append(f"{len(plan.not_checked)} values not checked (over the cap)")
+    over_cap = len(plan.not_checked) - len(plan.quick_cut)
+    if plan.quick_cut:
+        parts.append(
+            f"{len(plan.quick_cut)} values not checked (over the quick-depth cap)"
+        )
+    if over_cap:
+        parts.append(f"{over_cap} values not checked (over the cap)")
     return CheckResult(check, NOT_ASSESSED, "; ".join(parts))
 
 
@@ -604,6 +651,43 @@ def uncited_check(candidates: list[Candidate]) -> CheckResult:
             for c, why in found
         ],
     )
+
+
+def update_path_check(candidates: list[Candidate], given: Any) -> CheckResult:
+    """`update-path-recorded`: how the hard-coded program values stay current is
+    recorded (#894). `given` is the model's record, `{kind, path, line}`: `kind` is
+    an update step, a test that pins the values or a date after which the app warns
+    (`UPDATE_KINDS`, each with the `path` that holds it), or `none`. Nothing to
+    record when there are no values. No record is `not-assessed`, never a pass. `none`
+    is a finding keyed on the file holding the values (`path`), or `.` for the repo.
+    A kind outside the list, or one with no path, is an `error` (the run is
+    partial): the script cannot tell what was meant."""
+    check = "update-path-recorded"
+    if not candidates:
+        return CheckResult(check, NOT_APPLICABLE, NO_PROGRAM_VALUES)
+    if given is None:
+        return CheckResult(check, NOT_ASSESSED, NO_JUDGMENT)
+    record = given if isinstance(given, Mapping) else {}
+    kind = record.get("kind")
+    path = record.get("path")
+    path = path.strip() if isinstance(path, str) else ""
+    if kind == "none":
+        return CheckResult(
+            check,
+            FAIL,
+            None,
+            [f"data:{check}:{path or '.'}"],
+            detail=[{"kind": kind, "path": path or None}],
+        )
+    if kind not in UPDATE_KINDS:
+        reason = f"update path kind {kind!r} is not one of {[*UPDATE_KINDS, 'none']}"
+        return CheckResult(check, ERROR, reason, partial=True)
+    if not path:
+        reason = f"update path of kind {kind} names no path"
+        return CheckResult(check, ERROR, reason, partial=True)
+    line = record.get("line")
+    line = line if isinstance(line, int) and not isinstance(line, bool) else None
+    return CheckResult(check, PASS, detail=[{"kind": kind, "path": path, "line": line}])
 
 
 # ------------------------------------------------------------- run and verdict
@@ -702,15 +786,19 @@ def run(
     reads: Mapping[tuple[str, int], Mapping[str, Any]] | None = None,
     cap: int = FALLBACK_CAP,
     judged: Any = None,
+    depth: str = "standard",
+    update_path: Any = None,
 ) -> dict[str, Any]:
-    plan = plan_sources(candidates, cap)
+    plan = plan_sources(candidates, cap, depth)
     results = source_results(plan, reads)
     rows = [
         external_facts_check(plan, results, has_values=bool(candidates)),
         uncited_check(candidates),
+        update_path_check(candidates, update_path),
     ]
     return {
         "run_state": run_state(rows),
+        "depth": depth,
         "keys": sorted(k for r in rows for k in r.finding_keys()),
         "checks": [r.as_dict() for r in rows],
         "plan": plan.as_dict(),
@@ -742,6 +830,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cap", type=int, default=FALLBACK_CAP)
     parser.add_argument(
+        "--depth",
+        choices=DEPTHS,
+        default="standard",
+        help=f"quick checks every marked value and at most {QUICK_EXTRA} more",
+    )
+    parser.add_argument(
+        "--update-path",
+        help="JSON object {kind, path, line}: how the program values stay current",
+    )
+    parser.add_argument(
         "--validate-facts", help="JSON list of result records to check (AC-11-3)"
     )
     args = parser.parse_args(argv)
@@ -763,7 +861,9 @@ def main(argv: list[str] | None = None) -> int:
         candidates = [Candidate.from_dict(c) for c in _load_json(args.candidates)]
         reads = reads_from(_load_json(args.reads)) if args.reads else None
         judged = _load_json(args.judged) if args.judged else None
-        print(json.dumps(run(candidates, reads, args.cap, judged), indent=2))
+        update_path = _load_json(args.update_path) if args.update_path else None
+        output = run(candidates, reads, args.cap, judged, args.depth, update_path)
+        print(json.dumps(output, indent=2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         # Unreadable input is an error, never a pass.
         rows = [
@@ -774,6 +874,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "run_state": run_state(rows),
+                    "depth": args.depth,
                     "keys": [],
                     "checks": [r.as_dict() for r in rows],
                     "plan": None,

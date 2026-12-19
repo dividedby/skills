@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a data-audit run on each fixture, with data-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. external_facts lists one entry per authoritative source, not per value (#749 Q11-1); a source read records its URL, effective year and revision read, and a source that cannot be read is not-assessed with a reason and no revision (#749 Q11-2). A hard-coded program value with no citation would be a finding of check uncited-program-value. An area whose only substantive check is not-assessed has verdict not_assessed, never ready. planned_methods is each area's checks that apply (shared/audit/status.py method_coverage); no fixture area has more than half its planned methods skipped. primary_methods is the area's primary checks that are planned (PRIMARY_OF in checks.py), or every planned method when none is: external-facts-by-source for external-facts and every planned check for data-integrity; no fixture area has every primary skipped.",
+  "note": "Expected result of a data-audit run on each fixture, with data-audit run alone and no network. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. external_facts lists one entry per authoritative source, not per value (#749 Q11-1); a source read records its URL, effective year and revision read, and a source that cannot be read is not-assessed with a reason and no revision (#749 Q11-2). A hard-coded program value with no citation would be a finding of check uncited-program-value. An area whose only substantive check is not-assessed has verdict not_assessed, never ready. persisted-store-integrity is one judged check over the store map (#894): its findings are keyed data:persisted-store-integrity:<path>:<aspect>, the aspect one of the catalogue's aspects. update-path-recorded is the deterministic check of how the program values stay current: a fixture with program values gives the update path its input (update_path), and none is a Medium finding keyed on the file holding the values. planned_methods is each area's checks that apply (shared/audit/status.py method_coverage); no fixture area has more than half its planned methods skipped. primary_methods is the area's primary checks that are planned (PRIMARY_OF in checks.py), or every planned method when none is: external-facts-by-source for external-facts and every planned check for data-integrity; an area whose every primary is skipped is not_assessed (never ready or ready_with_fixes) with the primary reason, its findings still listed (missing-update-path).",
   "checks": {
     "schema-drift": {
       "area": "data-integrity",
@@ -38,6 +38,20 @@
       "summary": "A record is deleted only by an explicit tombstone; an empty or partial source never deletes.",
       "needs": "sync from a remote list"
     },
+    "persisted-store-integrity": {
+      "area": "data-integrity",
+      "summary": "Every persisted store is read for validation on write, atomic writes, concurrent writers, backup and restore, corrupt-file behaviour, a format version and size bounds or expiry; a corrupt file never silently resets the user's data.",
+      "needs": "persisted store",
+      "aspects": [
+        "validation-on-write",
+        "atomic-write",
+        "concurrent-writers",
+        "backup-restore",
+        "corrupt-file",
+        "format-version",
+        "size-or-expiry"
+      ]
+    },
     "external-facts-by-source": {
       "area": "external-facts",
       "summary": "Hard-coded program values are grouped by authoritative source; each source is read once, fresh, for its effective year, and the page, effective year and revision read are recorded. The 30-candidate cap applies only to values with no identifiable source (#749 Q11-1, Q11-2).",
@@ -46,6 +60,11 @@
     "uncited-program-value": {
       "area": "external-facts",
       "summary": "Every hard-coded program value is cited in the subject (a comment or a validity map); an uncited one is itself a finding (#749 Q11-2).",
+      "needs": "hard-coded program values"
+    },
+    "update-path-recorded": {
+      "area": "external-facts",
+      "summary": "How the hard-coded program values stay current (an update step, a test that pins them or a date after which the app warns) is recorded; none is a finding (#894).",
       "needs": "hard-coded program values"
     }
   },
@@ -90,12 +109,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -115,6 +144,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -269,12 +299,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -294,6 +334,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -444,12 +485,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -469,6 +520,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -623,12 +675,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -648,6 +710,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -798,12 +861,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -823,6 +896,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -973,12 +1047,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -998,6 +1082,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -1148,12 +1233,22 @@
           "reason": null
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -1173,6 +1268,7 @@
       ],
       "guards": [],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -1323,12 +1419,22 @@
           "reason": null
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "not-applicable",
           "reason": "no hard-coded program values"
         }
@@ -1348,6 +1454,7 @@
         }
       ],
       "external_facts": [],
+      "update_path": null,
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -1463,12 +1570,22 @@
           "reason": "no sync from a remote list"
         },
         {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
           "check_id": "external-facts-by-source",
           "status": "not-assessed",
           "reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified"
         },
         {
           "check_id": "uncited-program-value",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "update-path-recorded",
           "status": "pass",
           "reason": null
         }
@@ -1493,6 +1610,11 @@
           "revision_read": null
         }
       ],
+      "update_path": {
+        "kind": "update-step",
+        "path": "README.md",
+        "line": 7
+      },
       "findings_json": {
         "schema_version": 2,
         "profile": [
@@ -1529,7 +1651,7 @@
               "area": "data-integrity",
               "applies": false,
               "verdict": "not_assessed",
-              "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+              "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no persisted store; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
               "top_finding": null
             },
             {
@@ -1549,7 +1671,7 @@
             "ran": false,
             "measured": false,
             "browsed": false,
-            "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+            "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no persisted store; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
             "planned_methods": [],
             "primary_methods": [],
             "skipped_methods": []
@@ -1563,13 +1685,606 @@
             "not_assessed_reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified",
             "planned_methods": [
               "external-facts-by-source",
-              "uncited-program-value"
+              "uncited-program-value",
+              "update-path-recorded"
             ],
             "primary_methods": ["external-facts-by-source"],
             "skipped_methods": [
               {
                 "method": "external-facts-by-source",
                 "reason": "official sources unavailable: rules.example.invalid and bulletins.example.invalid did not answer, so no value was verified"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "unsafe-store": {
+      "description": "Saved-searches store. `load` turns a file it cannot read into an empty list and `save` writes in place, so a corrupt file is silently reset on the next save and a failed save leaves a truncated file, while the README promises the opposite.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "persisted-store-integrity",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [
+        {
+          "id": "silent-reset-on-corrupt",
+          "paths": ["src/store.py"],
+          "marker": "return {\"searches\": []}",
+          "absent": ["raise"],
+          "documented": {
+            "path": "README.md",
+            "text": "never replaced with an empty list"
+          },
+          "check_id": "persisted-store-integrity",
+          "aspect": "corrupt-file"
+        },
+        {
+          "id": "non-atomic-write",
+          "paths": ["src/store.py"],
+          "marker": "open(path, \"w\")",
+          "absent": ["os.replace"],
+          "documented": {
+            "path": "README.md",
+            "text": "never leaves a half-written file behind"
+          },
+          "check_id": "persisted-store-integrity",
+          "aspect": "atomic-write"
+        }
+      ],
+      "guards": [],
+      "external_facts": [],
+      "update_path": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python JSON store",
+            "source": "src/store.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:persisted-store-integrity:src/store.py:corrupt-file",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "persisted-store-integrity",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`load` returns an empty list when `searches.json` cannot be read or parsed, and the next `save` writes that empty list over the user's file, so a corrupt file silently erases every saved search while the README says it is reported by name.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/store.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/store.py load catches OSError and ValueError and returns {\"searches\": []}; save writes whatever it is given; README.md says a file that cannot be read is reported by name and never replaced with an empty list; hand-evaluated: a file holding `{not json` loads as an empty list"
+            },
+            "fix": "Raise an error that names the file when it cannot be read, and leave the file alone; keep the previous copy as a backup before any rewrite.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "data-2",
+            "key": "data:persisted-store-integrity:src/store.py:atomic-write",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "persisted-store-integrity",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "`save` opens `searches.json` for writing and dumps into it in place, so a failure part-way (a value that cannot be serialized, a full disk, a killed process) leaves a truncated file that the next `load` cannot read.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/store.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/store.py save opens the target with open(path, \"w\") and calls json.dump; there is no temporary file and no os.replace; README.md says a save never leaves a half-written file behind; hand-evaluated: a value json cannot encode raises after the opening bracket is written"
+            },
+            "fix": "Write to a temporary file in the same folder, flush and fsync it, then rename it over the old file.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "data-1"
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": ["persisted-store-integrity"],
+            "primary_methods": ["persisted-store-integrity"],
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "planned_methods": [],
+            "primary_methods": [],
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "safe-store": {
+      "description": "Control. The same store, but `load` raises an error naming the file when it cannot be read or carries another version, and `save` writes a temporary file and renames it over the old one. No finding.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "persisted-store-integrity",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        },
+        {
+          "check_id": "update-path-recorded",
+          "status": "not-applicable",
+          "reason": "no hard-coded program values"
+        }
+      ],
+      "planted": [],
+      "guards": [
+        {
+          "id": "atomic-versioned-store",
+          "check_id": "persisted-store-integrity",
+          "paths": ["src/store.py"],
+          "marker": "os.replace(temp, path)",
+          "absent": ["open(path, \"w\")"],
+          "documented": {
+            "path": "README.md",
+            "text": "never replaced with an empty list"
+          }
+        }
+      ],
+      "external_facts": [],
+      "update_path": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python JSON store",
+            "source": "src/store.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            },
+            {
+              "area": "external-facts",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no hard-coded program values",
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": ["persisted-store-integrity"],
+            "primary_methods": ["persisted-store-integrity"],
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no hard-coded program values",
+            "planned_methods": [],
+            "primary_methods": [],
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "missing-update-path": {
+      "description": "Filing check with two invented program values cited in validity.json to one official page that cannot be read (the reserved .invalid TLD), so the values are not assessed. Nothing says how the values are kept current: no update step, no pinning test, no warning date. Every value is cited, so no uncited-value finding.",
+      "run_state": "complete",
+      "checks": [
+        {
+          "check_id": "schema-drift",
+          "status": "not-applicable",
+          "reason": "no schema-bound input"
+        },
+        {
+          "check_id": "idempotent-ingest",
+          "status": "not-applicable",
+          "reason": "no retried writes"
+        },
+        {
+          "check_id": "pagination-complete",
+          "status": "not-applicable",
+          "reason": "no paged source"
+        },
+        {
+          "check_id": "time-zone-boundary",
+          "status": "not-applicable",
+          "reason": "no day bucketing of timestamps"
+        },
+        {
+          "check_id": "rounding-boundary",
+          "status": "not-applicable",
+          "reason": "no rounded money amounts"
+        },
+        {
+          "check_id": "source-unavailable-handling",
+          "status": "not-applicable",
+          "reason": "no upstream fetch"
+        },
+        {
+          "check_id": "sync-deletion-safety",
+          "status": "not-applicable",
+          "reason": "no sync from a remote list"
+        },
+        {
+          "check_id": "persisted-store-integrity",
+          "status": "not-applicable",
+          "reason": "no persisted store"
+        },
+        {
+          "check_id": "external-facts-by-source",
+          "status": "not-assessed",
+          "reason": "official source unavailable: rules.example.invalid did not answer, so no value was verified"
+        },
+        {
+          "check_id": "uncited-program-value",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "update-path-recorded",
+          "status": "fail",
+          "reason": null
+        }
+      ],
+      "planted": [
+        {
+          "id": "no-update-path",
+          "paths": ["src/program.py"],
+          "marker": "FILING_THRESHOLD_CENTS = 1_270_000",
+          "absent": ["update", "expire", "VERIFY"],
+          "documented": {
+            "path": "README.md",
+            "text": "`validity.json` names the official page"
+          },
+          "check_id": "update-path-recorded"
+        }
+      ],
+      "guards": [],
+      "external_facts": [
+        {
+          "source_url": "https://rules.example.invalid/sample-tax/thresholds",
+          "effective_year": 2026,
+          "values": ["FILING_THRESHOLD_CENTS", "STANDARD_DEDUCTION_CENTS"],
+          "status": "not-assessed",
+          "reason": "official source unavailable: rules.example.invalid did not answer",
+          "revision_read": null
+        }
+      ],
+      "update_path": {
+        "kind": "none",
+        "path": "src/program.py",
+        "line": null
+      },
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python filing check",
+            "source": "src/program.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "data-1",
+            "key": "data:update-path-recorded:src/program.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "data",
+            "check_id": "update-path-recorded",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "`src/program.py` hard-codes two program values for 2026 and nothing in the repo says how they are brought up to date: no update step, no test that pins them and no date after which the tool warns, so the next tax year is applied silently with this year's figures.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "src/program.py"
+              }
+            ],
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "src/program.py holds FILING_THRESHOLD_CENTS and STANDARD_DEDUCTION_CENTS and `must_file` takes no year; README.md and validity.json name the source and the effective year and no step, test or warning date; no file in the tree mentions an update, a refresh or an expiry"
+            },
+            "fix": "Record the update step in the README (who refreshes the values, when and from which page), or add a test that pins the figures to the effective year, or make the tool warn after the year ends.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "not_assessed",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "data-integrity",
+              "applies": false,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no persisted store; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+              "top_finding": null
+            },
+            {
+              "area": "external-facts",
+              "applies": true,
+              "verdict": "not_assessed",
+              "not_assessed_reason": "primary method(s) not run: external-facts-by-source: official source unavailable: rules.example.invalid did not answer, so no value was verified",
+              "top_finding": "data-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "data-integrity",
+            "read": false,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "Not applicable: no day bucketing of timestamps; no paged source; no persisted store; no retried writes; no rounded money amounts; no schema-bound input; no sync from a remote list; no upstream fetch",
+            "planned_methods": [],
+            "primary_methods": [],
+            "skipped_methods": []
+          },
+          {
+            "area": "external-facts",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": "primary method(s) not run: external-facts-by-source: official source unavailable: rules.example.invalid did not answer, so no value was verified",
+            "planned_methods": [
+              "external-facts-by-source",
+              "uncited-program-value",
+              "update-path-recorded"
+            ],
+            "primary_methods": ["external-facts-by-source"],
+            "skipped_methods": [
+              {
+                "method": "external-facts-by-source",
+                "reason": "official source unavailable: rules.example.invalid did not answer, so no value was verified"
               }
             ]
           }

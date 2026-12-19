@@ -8,7 +8,7 @@ their official source for the year they apply to). The same playbook runs
 standalone and under an orchestrator; the keys and statuses it produces do not
 depend on which.
 
-Nine checks, one catalog (ids as in `evals/expectations.json`). Each is
+Eleven checks, one catalog (ids as in `evals/expectations.json`). Each is
 `not-applicable`, with the reason in the last column, where the repo has nothing
 for it to look at:
 
@@ -21,13 +21,15 @@ for it to look at:
 | `rounding-boundary`           | `data-integrity` | the model's reading           | no rounded money amounts       |
 | `source-unavailable-handling` | `data-integrity` | the model's reading           | no upstream fetch              |
 | `sync-deletion-safety`        | `data-integrity` | the model's reading           | no sync from a remote list     |
+| `persisted-store-integrity`   | `data-integrity` | the model's reading           | no persisted store             |
 | `external-facts-by-source`    | `external-facts` | model reads, script tallies   | no hard-coded program values   |
 | `uncited-program-value`       | `external-facts` | script, from the model's list | no hard-coded program values   |
+| `update-path-recorded`        | `external-facts` | script, from the model's list | no hard-coded program values   |
 
 The model's reading is judged below as prose. The external-facts bookkeeping is
 done by [`checks.py`](./checks.py): it groups values by source, applies the
-fallback cap, builds the result record for each source, and gives the two check
-statuses, the finding keys and the area verdict. The script reads no repo and
+fallback cap and the quick-depth cap, builds the result record for each source,
+records how the values stay current, and gives the three check statuses, the finding keys and the area verdict. The script reads no repo and
 never runs repo code; do not overrule a status it gives. If `${CLAUDE_SKILL_DIR}/shared`
 is missing the script stops naming the helper; that is the correct reading, not
 something to work around.
@@ -77,14 +79,16 @@ something to work around.
 
 1. **Pin and profile.** Record the subject commit, the repo type and size tier, the
    depth, and what it has: schema-bound input, retried writes, a paged source,
-   day bucketing, rounded money, an upstream fetch, a sync from a remote list,
+   day bucketing, rounded money, an upstream fetch, a sync from a remote list, a
+   persisted store (a file, database or cache the code writes and reads back),
    hard-coded program values. A repo with none of these is `not-applicable`
    throughout; say so and stop. `--scope` limits the profile and every read to the
    path.
-2. **Read the data paths.** `quick` reads the ingest, scrape and sync entry points
-   and the files holding program values. `standard` also reads the tests, docs,
+2. **Read the data paths.** `quick` reads the ingest, scrape and sync entry points,
+   the code that reads and writes each persisted store, and the files holding
+   program values. `standard` also reads the tests, docs,
    samples and any validity map, and follows each value to where it is used.
-3. **Judge the seven data-integrity checks** (below), each against the intent the
+3. **Judge the eight data-integrity checks** (below), each against the intent the
    repo states.
 4. **Collect the external-fact candidates** and resolve their sources
    ("External facts", below).
@@ -93,20 +97,25 @@ something to work around.
 
    ```sh
    python3 "${CLAUDE_SKILL_DIR}/checks.py" --candidates <candidates.json> \
-     [--reads <reads.json>] [--judged <judged.json>] [--cap 30]
+     [--reads <reads.json>] [--judged <judged.json>] [--cap 30] \
+     [--depth quick|standard] [--update-path <update-path.json>]
    ```
 
-   It prints one JSON document: `run_state`, the finding `keys`, the two
-   external-facts checks with status and reason, the `plan` (sources, values to
+   `--depth` is the run's depth: at `quick` the script caps every candidate (the
+   quick-depth cap, below). `--update-path` is your record of how the program
+   values stay current (`update-path-recorded`, below).
+
+   It prints one JSON document: `run_state`, the `depth`, the finding `keys`, the
+   three external-facts checks with status and reason, the `plan` (sources, values to
    resolve, values not checked with a count, estimates), one result record per
    source and `coverage`, one entry per area. Run it once before reading, to get
    the plan, and again with the reads.
    `checks.py --validate-facts <records.json>` re-checks a hand-written list of
    result records for the three required fields.
 
-   `--judged` is your result for each of the seven data-integrity checks, a JSON
+   `--judged` is your result for each of the eight data-integrity checks, a JSON
    list of `{"check_id", "status", "reason"}` (statuses as in `shared/status.py`;
-   an id outside the seven is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only the reason in the table above for that check, anything else is refused). Run the script once more with it before
+   an id outside the eight is refused; a `not-assessed`, `error` or `blocked` result needs its reason, and `not-applicable` takes only the reason in the table above for that check, anything else is refused). Run the script once more with it before
    writing: each area's `coverage` entry then lists, as `planned_methods`, every
    check of the area that applies, and as `skipped_methods` each of those with no
    pass or fail. A check you gave no entry is planned and skipped ("Needs the
@@ -213,6 +222,49 @@ remote items on top and removes a record only when it arrives with an explicit
 tombstone is a control and reports nothing. Never recommend an automatic
 destructive sync as the fix: the fix keeps a deletion explicit and recoverable.
 
+### `persisted-store-integrity`
+
+A persisted store keeps the user's data intact when the file is bad, the write is
+cut short or two writers meet. First **map every persisted store from the code**:
+each file, database, cache or settings file the code writes and reads back, with
+the code that writes it and the code that reads it (`file:line`); a store the user
+never sees (a rebuildable cache) is mapped and judged as such. The map goes in the
+report. A repo with no store is `not-applicable` ("no persisted store"). Then
+judge each store on seven aspects, each against the intent the repo states:
+
+- `validation-on-write`: what is written is checked for shape and type before it
+  lands, so a bad value does not become the stored copy.
+- `atomic-write`: a save writes a temporary file in the same folder and renames it
+  over the old one (or uses a transaction), so a failure part-way leaves the old
+  copy. An in-place `open(path, "w")` of user data is the defect.
+- `concurrent-writers`: two processes or instances writing the same store are
+  serialised (a lock, a single owner the docs name, a database) or the store says
+  it has one writer. Two unguarded read-modify-write cycles lose an update.
+- `backup-restore`: the previous copy is kept before a rewrite, or the docs say how
+  to restore it.
+- `corrupt-file`: a file that cannot be read is reported by name and left alone. A
+  handler that returns an empty default and lets the next save overwrite the file
+  silently erases the user's data.
+- `format-version`: the stored format carries a version, and a file of another
+  version is migrated or refused, never read as the current shape.
+- `size-or-expiry`: a store that grows has a bound or an expiry, or the docs say it
+  does not need one.
+
+Severity: a silent reset on a corrupt file, or a non-atomic write, of user data is
+High, with the `file:line` of the write path and the static proof (what is present,
+what is absent) as evidence. Any other gap is Medium; a missing size bound or
+expiry is Low. Each gap is its own finding, keyed
+`data:persisted-store-integrity:<path>:<aspect>` with the store's file and the
+aspect id above. A documented, deliberate behaviour (a single-user tool that names
+one writer, a cache the code rebuilds on purpose) is a control and reports nothing.
+
+Faults are never injected: no file is corrupted and no writer started, because the
+audit never runs the subject. Each fault is read from the code and worked by hand
+(a file cut after its first byte, two writers at once, a process killed between the
+open and the close) and worded as hand-evaluated, labelled `static`. A claim that
+really needs a run is not made: the aspect is `not-assessed` with the command a
+maintainer could run.
+
 ### `external-facts-by-source`
 
 Each hard-coded value the repo takes from outside itself is checked against its
@@ -238,6 +290,31 @@ year is what makes a value checkable. The run resolving the page for the value
 does not make the subject cite it; the finding stands. The fix is the citation, not
 a change of value.
 
+### `update-path-recorded`
+
+How the hard-coded program values stay current is part of the audit's answer
+(#894): an update step (a documented routine, a script a maintainer runs each
+year), a test that pins the values to the year they apply to, or a date after
+which the app warns. Look for each across the README, docs, tests and scheduled
+jobs. Hand the script one record in the `--update-path` file, a JSON object:
+
+- `kind`: `update-step`, `pinning-test`, `expiry-warning`, or `none` when the repo
+  has none of the three;
+- `path` and `line`: where it is recorded (`file:line`). A kind other than `none`
+  needs a `path`. For `none`, `path` is the file that holds the values, which
+  keys the finding; leave it null when the values are spread over the repo.
+
+The status is the script's: `pass` for a recorded path; `fail` for `none`, one
+finding at Medium keyed `data:update-path-recorded:<path>` (`.` when `path` is
+null), because nobody can say how the next year's values arrive; `not-assessed`
+("Needs the model's result for this check") when you gave no record, so a check
+you skipped is planned and skipped, never a pass; `error` and a `partial` run for
+a kind outside the list or a kind with no path. A repo with no hard-coded program
+values is `not-applicable`. The check is planned but not primary: the primary
+method of `external-facts` stays `external-facts-by-source`. A skipped record
+still keeps the area from `ready`, because a fact nobody could read is never
+ready. The fix is the record, not a change of value.
+
 ## External facts
 
 The collection is restated here in this skill's own words.
@@ -253,7 +330,8 @@ The collection is restated here in this skill's own words.
 
 How the values stay current is part of the answer: an update step, a test that
 pins the values, or a date after which the app warns. Note which the repo has, or
-that it has none. Recorded API responses a fact relies on belong to the tests check
+that it has none, and hand it to the script as the `--update-path` record
+(`update-path-recorded`, above). Recorded API responses a fact relies on belong to the tests check
 of `test-audit` (age and schema check), not here.
 
 **Sources come from the subject, then from the run (#749 Q11-2).** No program page
@@ -288,6 +366,15 @@ checked with the count. Resolve a page for each value in `fallback_to_resolve`, 
 it to the entry as `resolved` (`url`, `year`) and run the script again. A value
 still without a source is `not-assessed` ("no official source found"), never a
 match.
+
+**The quick-depth cap.** At `--depth quick` the script caps every candidate that is
+not an estimate, whether or not it has a source: every marked value (`VERIFY`,
+"update yearly") is checked, then at most 10 more, user-facing values first and then
+in path and line order. The rest are listed as not checked with the count ("N values
+not checked (over the quick-depth cap)"), a source whose values were all cut is not
+read, and `uncited-program-value` still sees every value. The check stays
+`not-assessed` while any value is left, as with the 30-value cap. `standard` has no
+such cap.
 
 **Read each source once.** Read the official page fresh and record in the reads
 JSON, per source (`source_url`, `effective_year`): `revision` (the page's own
