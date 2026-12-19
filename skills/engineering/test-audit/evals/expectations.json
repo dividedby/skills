@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. Findings from read checks state only what a read shows; the mutants of those fixtures are self-test guards, not runs the expected audit is claimed to have made. The removal in survives-removed-behaviour is the one the audit runs, as a scratch removal against the repo's own tests (not the opt-in mutation run). checks[].basis says how a check is decided: run (the repo's code is run in scratch) or read (the files are read). coverage.ran is true when any decided check has basis run: every fixture decides removed-behaviour-survives from removals run against its tests, so ran is true in all six. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test. planned_methods is every check that applies, the mutation-run row included (shared/audit/status.py method_coverage); no fixture has more than half its planned methods skipped. primary_methods is removed-behaviour-survives and mutation-run where planned (PRIMARY_CHECKS in checks.py), or every planned method when neither is; no fixture has both skipped.",
+  "note": "Expected result of a test-audit run on each fixture, with the module run alone, no network and no mutation tool installed. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) and run_state the run state beside it, since findings.json has neither field. run_conditions says what the run was asked to do: a mutation run is opt-in only (#753 Q13-2), so not requested leaves the row Not assessed and the run complete, while a requested run whose tool is missing or whose time box ended leaves the row Not assessed and the run partial; either way the reason carries the command that would add the evidence. mutants are one-line removals the self-test applies to a scratch copy and runs with unittest: failing lists the tests that fail on the mutant, probe shows the behaviour really changed, and a mutant no test fails on is the removed-behaviour-survives finding. Findings from read checks state only what a read shows; the mutants of those fixtures are self-test guards, not runs the expected audit is claimed to have made. The removal in survives-removed-behaviour is the one the audit runs, as a scratch removal against the repo's own tests (not the opt-in mutation run). checks[].basis says how a check is decided: run (the repo's code is run in scratch) or read (the files are read). coverage.ran is true when any decided check has basis run: every fixture decides removed-behaviour-survives from removals run against its tests, so ran is true in all eight. recorded-response-age is a read of a recording's dates against the code it stands in for and feature-works is a run of the documented features (the ones no test names plus a seeded sample of ten of the rest); inputs holds the document `checks.py recordings` or `checks.py features` is given for a fixture that has one, every key present and null where unknown, and its row is the one the script gives; the features seed is the fixture's own commit SHA. The six older fixtures have no recorded response and no command to run, so both rows are not-applicable there and their verdicts do not change. No expectation sets a coverage percentage, a test-to-code ratio or a pyramid target, and no fix recommends deleting a test. planned_methods is every check that applies, the mutation-run row included (shared/audit/status.py method_coverage); no fixture has more than half its planned methods skipped. primary_methods is removed-behaviour-survives and mutation-run where planned (PRIMARY_CHECKS in checks.py), or every planned method when neither is; no fixture has both skipped; neither new check is primary.",
   "checks": {
     "removed-behaviour-survives": {
       "area": "tests",
@@ -27,6 +27,18 @@
       "basis": "run",
       "needs": "tests at two layers"
     },
+    "recorded-response-age": {
+      "area": "tests",
+      "summary": "A recorded API response (a cassette, saved JSON) is stale when its stated recording date or its file date is older than the newest change to the code or API it stands in for, or past the repo's own refresh rule. A stale recording with no schema or contract check is a finding: Med, High when it backs a number users decide on. A stale recording that has a schema check is a pass. A read: the file dates come from git, the stated date is the recording's own or none.",
+      "basis": "read",
+      "needs": "recorded responses"
+    },
+    "feature-works": {
+      "area": "tests",
+      "summary": "Every feature or command the README documents gets one status: works, broken or not checkable. The features no test names, and those whose named test fails or is skipped, are run in scratch, plus a seeded sample of ten of the rest; the others count as works and cite their test. A broken feature is a finding: Med, High when it is the README's primary flow or involves money, authorization or data loss.",
+      "basis": "run",
+      "needs": "documented features"
+    },
     "mutation-run": {
       "area": "tests",
       "summary": "A mutation tool run (mutmut for Python, Stryker for TS/JS, cargo-mutants for Rust) is opt-in only: it runs after the ask-once (ADR 0047), in scratch, scoped to named files and time-boxed. Not run, unavailable or out of time: Not assessed, with the command that would add the evidence.",
@@ -43,7 +55,9 @@
         "tool": "mutmut",
         "tool_installed": null,
         "time_box_seconds": null,
-        "time_box_reached": false
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -65,6 +79,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "not-applicable",
           "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -214,7 +238,9 @@
         "tool": "mutmut",
         "tool_installed": null,
         "time_box_seconds": null,
-        "time_box_reached": false
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -236,6 +262,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "pass",
           "reason": null
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -370,7 +406,9 @@
         "tool": "mutmut",
         "tool_installed": false,
         "time_box_seconds": null,
-        "time_box_reached": false
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -392,6 +430,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "not-applicable",
           "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -501,7 +549,9 @@
         "tool": "mutmut",
         "tool_installed": true,
         "time_box_seconds": 60,
-        "time_box_reached": true
+        "time_box_reached": true,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -523,6 +573,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "not-applicable",
           "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -653,7 +713,9 @@
         "tool": "mutmut",
         "tool_installed": null,
         "time_box_seconds": null,
-        "time_box_reached": false
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -675,6 +737,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "not-applicable",
           "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -820,7 +892,9 @@
         "tool": "mutmut",
         "tool_installed": null,
         "time_box_seconds": null,
-        "time_box_reached": false
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
       },
       "checks": [
         {
@@ -842,6 +916,16 @@
           "check_id": "duplicate-failure-mode",
           "status": "not-applicable",
           "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
         },
         {
           "check_id": "mutation-run",
@@ -978,6 +1062,489 @@
               {
                 "method": "mutation-run",
                 "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/shipping.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "stale-recorded-response": {
+      "description": "Currency conversion. `tests/fixtures/rates.json` and `tests/fixtures/rates_gbp.json` are responses recorded from the exchange API and committed on 2026-01-15; `src/rates_client.py`, which reads them, changed on 2026-03-01. Neither recording states a date. The GBP recording has a test of its shape, so it is not a finding; the EUR recording has none, so a change in the API's response would pass unseen.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
+      },
+      "inputs": {
+        "recordings": {
+          "as_of": "2026-03-01",
+          "refresh_rule_days": null,
+          "recordings": [
+            {
+              "path": "tests/fixtures/rates.json",
+              "file_date": "2026-01-15",
+              "stated_date": null,
+              "source": "src/rates_client.py",
+              "source_changed": "2026-03-01",
+              "schema_check": null,
+              "backs_user_number": false
+            },
+            {
+              "path": "tests/fixtures/rates_gbp.json",
+              "file_date": "2026-01-15",
+              "stated_date": null,
+              "source": "src/rates_client.py",
+              "source_changed": "2026-03-01",
+              "schema_check": "tests/test_convert.py:26",
+              "backs_user_number": false
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "feature-works",
+          "status": "not-applicable",
+          "reason": "no documented features"
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/convert.py, src/rates_client.py"
+        }
+      ],
+      "planted": [
+        {
+          "id": "eur-recording-is-stale",
+          "check_id": "recorded-response-age",
+          "paths": ["tests/fixtures/rates.json", "src/rates_client.py"],
+          "marker": "\"EUR\": 920000",
+          "subject": "tests/fixtures/rates.json",
+          "mutant": null
+        }
+      ],
+      "guards": [
+        {
+          "id": "gbp-recording-has-a-shape-check",
+          "check_id": "recorded-response-age",
+          "paths": ["tests/test_convert.py", "tests/fixtures/rates_gbp.json"],
+          "marker": "test_the_gbp_recording_has_the_shape_the_client_reads",
+          "test_id": "test_convert.RecordingShapeTests.test_the_gbp_recording_has_the_shape_the_client_reads",
+          "mutant": "change-recorded-shape"
+        }
+      ],
+      "mutants": [
+        {
+          "id": "drop-scale",
+          "path": "src/convert.py",
+          "old": "rate_ppm // 1_000_000",
+          "new": "rate_ppm",
+          "probe": {
+            "expr": "convert.convert_cents(10000, 920000)",
+            "original": 9200,
+            "mutant": 9200000000
+          },
+          "failing": [
+            "test_convert.ConvertTests.test_euros_at_the_recorded_rate",
+            "test_convert.ConvertTests.test_pounds_at_the_recorded_rate"
+          ]
+        },
+        {
+          "id": "change-recorded-shape",
+          "path": "tests/fixtures/rates_gbp.json",
+          "old": "\"rates\"",
+          "new": "\"quotes\"",
+          "probe": {
+            "expr": "sorted(json.loads(open(\"tests/fixtures/rates_gbp.json\").read()))",
+            "original": ["rates"],
+            "mutant": ["quotes"]
+          },
+          "failing": [
+            "test_convert.ConvertTests.test_pounds_at_the_recorded_rate",
+            "test_convert.RecordingShapeTests.test_the_gbp_recording_has_the_shape_the_client_reads"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "test-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "test",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "severity": "med",
+            "confidence": "high",
+            "verification": "verified",
+            "check_id": "recorded-response-age",
+            "key": "test:recorded-response-age:tests/fixtures/rates.json",
+            "claim": "`tests/fixtures/rates.json` is a response recorded from the exchange API; it states no date and git last changed it on 2026-01-15, while `src/rates_client.py`, the code that reads it, changed on 2026-03-01. The recording is older than the code it stands in for and no test checks its shape, so a change in the API's response would go unseen.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "tests/fixtures/rates.json"
+              },
+              {
+                "type": "file",
+                "ref": "src/rates_client.py"
+              }
+            ],
+            "proof": {
+              "type": "static",
+              "detail": "read tests/fixtures/rates.json (no stated date; `git log -1 --format=%cs` gives 2026-01-15), src/rates_client.py (2026-03-01) and tests/test_convert.py: nothing in the tests reads the recording's shape. tests/fixtures/rates_gbp.json is the same age and has a shape test, `test_the_gbp_recording_has_the_shape_the_client_reads`, so it is not a finding"
+            },
+            "fix": "Record the rates again from the current API and add a test of the recording's shape against what `rate_ppm` reads, as `tests/fixtures/rates_gbp.json` has.",
+            "limitations": [
+              "Dates are those git records for each file, not the date the API sent the response. Whether the API's response changed on 2026-03-01 is not known; the client changed that day. The recording backs no figure the repo says users decide on, so Med."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "test-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "recorded-response-age",
+              "mutation-run"
+            ],
+            "primary_methods": ["removed-behaviour-survives", "mutation-run"],
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/convert.py, src/rates_client.py"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "feature-ledger": {
+      "description": "Command-line ledger. The README documents four commands. `add` is named by a passing test; `list`'s named test is skipped, so it is run; `total` and `export` have no test, so they are run. `export` calls `json.dumps` and the module never imports `json`, so it fails with a `NameError`.",
+      "run_state": "complete",
+      "run_conditions": {
+        "mutation_requested": false,
+        "tool": "mutmut",
+        "tool_installed": null,
+        "time_box_seconds": null,
+        "time_box_reached": false,
+        "tool_failed": false,
+        "execution_allowed": true
+      },
+      "inputs": {
+        "features": {
+          "seed": "27b5dbcdf00e22f562ca8ff9d4d0d55ae31da52d",
+          "execution_allowed": true,
+          "features": [
+            {
+              "id": "add",
+              "doc": "README.md:6",
+              "command": "python3 -m ledger_cli add 5 coffee",
+              "named_by_test": "tests/test_ledger_cli.py:9",
+              "test_result": "pass",
+              "run_result": "works",
+              "reason": null,
+              "primary_flow": true,
+              "harm": false
+            },
+            {
+              "id": "list",
+              "doc": "README.md:7",
+              "command": "python3 -m ledger_cli list",
+              "named_by_test": "tests/test_ledger_cli.py:17",
+              "test_result": "skipped",
+              "run_result": "works",
+              "reason": null,
+              "primary_flow": false,
+              "harm": false
+            },
+            {
+              "id": "total",
+              "doc": "README.md:8",
+              "command": "python3 -m ledger_cli total",
+              "named_by_test": null,
+              "test_result": null,
+              "run_result": "works",
+              "reason": null,
+              "primary_flow": false,
+              "harm": false
+            },
+            {
+              "id": "export",
+              "doc": "README.md:9",
+              "command": "python3 -m ledger_cli export",
+              "named_by_test": null,
+              "test_result": null,
+              "run_result": "broken",
+              "reason": null,
+              "primary_flow": false,
+              "harm": false
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "check_id": "removed-behaviour-survives",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "assertion-free-test",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "tautological-assertion",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "duplicate-failure-mode",
+          "status": "not-applicable",
+          "reason": "no tests at two layers"
+        },
+        {
+          "check_id": "recorded-response-age",
+          "status": "not-applicable",
+          "reason": "no recorded responses"
+        },
+        {
+          "check_id": "feature-works",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "mutation-run",
+          "status": "not-assessed",
+          "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/ledger_cli.py"
+        }
+      ],
+      "planted": [
+        {
+          "id": "export-command-is-broken",
+          "check_id": "feature-works",
+          "paths": ["README.md", "src/ledger_cli.py"],
+          "marker": "`ledger_cli export` writes the entries to `ledger.json`.",
+          "subject": "export",
+          "mutant": null
+        }
+      ],
+      "guards": [
+        {
+          "id": "add-is-pinned-by-its-test",
+          "check_id": "feature-works",
+          "paths": ["tests/test_ledger_cli.py", "src/ledger_cli.py"],
+          "marker": "test_add_appends_an_entry_that_can_be_read_back",
+          "mutant": "drop-note"
+        }
+      ],
+      "mutants": [
+        {
+          "id": "drop-note",
+          "path": "src/ledger_cli.py",
+          "old": "return f\"{amount},{note}\"",
+          "new": "return f\"{amount}\"",
+          "probe": {
+            "expr": "ledger_cli.encode(5, \"coffee\")",
+            "original": "5,coffee",
+            "mutant": "5"
+          },
+          "failing": [
+            "test_ledger_cli.LedgerCliTests.test_add_appends_an_entry_that_can_be_read_back"
+          ]
+        }
+      ],
+      "layers": null,
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Python modules with unittest tests",
+            "source": "src/, tests/"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "code",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "test-1",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "test",
+            "kind": "quality",
+            "lifecycle": "new",
+            "rule_source": {
+              "source": null,
+              "revision": null
+            },
+            "effort": "S",
+            "also_reported_by": [],
+            "severity": "med",
+            "confidence": "high",
+            "verification": "verified",
+            "check_id": "feature-works",
+            "key": "test:feature-works:README.md:export",
+            "claim": "`ledger_cli export`, documented at README.md:9, fails: src/ledger_cli.py:34 calls `json.dumps` and the module never imports `json`, so the command ends with a `NameError` and writes no `ledger.json`.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              },
+              {
+                "type": "file",
+                "ref": "src/ledger_cli.py"
+              }
+            ],
+            "proof": {
+              "type": "reproduction",
+              "detail": "in a scratch copy with entries in `ledger.csv`, `python3 -m ledger_cli export` exits 1 with `NameError: name 'json' is not defined` and no `ledger.json` is written; no test names the command"
+            },
+            "fix": "Add `import json` to src/ledger_cli.py and add a test that runs `export` against a temporary store and reads `ledger.json` back.",
+            "limitations": [
+              "Four features documented: `add` has a passing test, `list`'s test is skipped, `total` and `export` have none. With seed ledger-1 and sample size 10 the one feature with a passing test was sampled whole, so all four were run. None needed a credential or the network. Broken but not the primary flow and not money, authorization or data loss, so Med."
+            ]
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "tests",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "test-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "tests",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "removed-behaviour-survives",
+              "assertion-free-test",
+              "tautological-assertion",
+              "feature-works",
+              "mutation-run"
+            ],
+            "primary_methods": ["removed-behaviour-survives", "mutation-run"],
+            "skipped_methods": [
+              {
+                "method": "mutation-run",
+                "reason": "mutation run not requested (opt-in only); to add the evidence, ask for it and run `mutmut run` in a scratch copy, scoped by setup.cfg to src/ledger_cli.py"
               }
             ]
           }

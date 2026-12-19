@@ -10,8 +10,9 @@ statuses whoever calls it.
 Defers:
 
 - [`checks.py`](./checks.py): the deterministic part. The `mutation-run` row, the
-  gate table, the run state, the area verdict and coverage entry, the tags that mark
-  a test as a safety check, and the output guard. Python standard library only; run
+  `recorded-response-age` row, the `feature-works` selection and row, the gate
+  table, the run state, the area verdict and coverage entry, the tags that mark a
+  test as a safety check, and the output guard. Python standard library only; run
   it, do not reimplement it, and do not overrule a status it gives.
 - `shared/` (this module's own `shared/` folder, next to this file): the findings
   schema and the check status and run state validators. Nothing is read from
@@ -21,11 +22,12 @@ Defers:
   the fleet's `test-size` and `local-test-cap` rows, and the gate rows. It reads the
   gate table this module writes ("The gate table" below); run alone it marks those
   rows Not assessed.
-- `security-audit`, `data-audit`, `infra-audit`: authorization, program values and
-  recorded-response freshness, infrastructure. A test of those is read here only for
-  whether it would notice a regression.
+- `security-audit`, `data-audit`, `infra-audit`: authorization, program values,
+  infrastructure. A test of those is read here only for whether it would notice a
+  regression. The age and schema check of a recorded response is not theirs: it is
+  the `recorded-response-age` check below, and nothing in this module hands it on.
 
-Five checks, one catalog (ids as in `evals/expectations.json`). Each is
+Seven checks, one catalog (ids as in `evals/expectations.json`). Each is
 `not-applicable`, with the reason in the last column, where the repo has nothing for
 it to look at:
 
@@ -35,11 +37,14 @@ it to look at:
 | `assertion-free-test`        | the model's reading                  | no python tests         |
 | `tautological-assertion`     | the model's reading                  | no python tests         |
 | `duplicate-failure-mode`     | removal runs against two test layers | no tests at two layers  |
+| `recorded-response-age`      | the model's reading and git dates    | no recorded responses   |
+| `feature-works`              | a run of the documented features     | no documented features  |
 | `mutation-run`               | a mutation tool, opt-in              | no python source        |
 
 The catalog's reasons are written for the Python fixtures; for another stack the
-reason names that stack (`no <stack> tests`). A repo with no tests is
-`not-applicable` throughout: whether it should have any is a hygiene question.
+reason names that stack (`no <stack> tests`); the last two do not name a stack. A
+repo with no tests is `not-applicable` throughout: whether it should have any is a
+hygiene question.
 
 ## Ground rules
 
@@ -104,31 +109,40 @@ reason names that stack (`no <stack> tests`). A repo with no tests is
 4. **Read the tests.** `quick` reads the tests for the files the scope names and the
    risky paths; `standard` reads every test file and follows each assertion to the
    code it checks. Judge `assertion-free-test` and `tautological-assertion`, and use
-   the reading lenses to choose which behaviours to remove next.
+   the reading lenses to choose which behaviours to remove next. List the recorded
+   responses and the documented features as you go.
 5. **Run removals** for `removed-behaviour-survives` and `duplicate-failure-mode`.
-6. **Mutation row.** Write the conditions the run was in (below) and take the row
+6. **Recorded responses.** Write the document `checks.py recordings` reads (below)
+   and take the row and each recording's result from it.
+7. **Documented features.** List the features and commands the README documents and
+   the test, if any, that names each, with that test's result from step 3 or 5.
+   Run `checks.py features` once to get the selection, run what it names in
+   scratch, add each `run_result` and run it again for the row.
+8. **Mutation row.** Write the conditions the run was in (below) and take the row
    from `checks.py`. Run the tool only if the user asked for it.
-7. **Safety tags.** Find the tests the repo tags as safety checks, so no finding
+9. **Safety tags.** Find the tests the repo tags as safety checks, so no finding
    treats one as a candidate for removal.
-8. **Roll up and write.** Hand the rows and the findings to `checks.py rollup`, write
-   `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a short report,
-   and run the guard over both before they leave scratch.
-   Then run the verdict gate from this folder,
-   `python3 shared/status.py check-verdicts --require-planned <findings.json>`.
-   It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
-   while the area is not applicable, gives a Not-assessed reason on its scorecard
-   or coverage row, records no method, or records no `planned_methods` or no
-   `primary_methods`, and each one with more than half of its planned methods
-   skipped (a tie passes) or every primary method skipped. Fix the
-   document, never the gate: an area that is not applicable, or that could not be
-   judged, is `not_assessed` with its reason; a gap in an area judged on its other
-   checks goes under the coverage row's `skipped_methods`, and every skipped
-   method is also in `planned_methods`.
+10. **Roll up and write.** Hand the rows and the findings to `checks.py rollup`, write
+    `findings.json` (v2, `shared/audit/findings.v2.schema.json`) and a short report,
+    and run the guard over both before they leave scratch.
+    Then run the verdict gate from this folder,
+    `python3 shared/status.py check-verdicts --require-planned <findings.json>`.
+    It exits 1 and names each area whose verdict is `ready` or `ready_with_fixes`
+    while the area is not applicable, gives a Not-assessed reason on its scorecard
+    or coverage row, records no method, or records no `planned_methods` or no
+    `primary_methods`, and each one with more than half of its planned methods
+    skipped (a tie passes) or every primary method skipped. Fix the
+    document, never the gate: an area that is not applicable, or that could not be
+    judged, is `not_assessed` with its reason; a gap in an area judged on its other
+    checks goes under the coverage row's `skipped_methods`, and every skipped
+    method is also in `planned_methods`.
 
 The script, run from this folder (`<this folder>/checks.py`):
 
 ```sh
 python3 checks.py mutation --conditions <conditions.json>
+python3 checks.py recordings --recordings <recordings.json>
+python3 checks.py features --features <features.json>
 python3 checks.py gates --results <results.json> [--table-only]
 python3 checks.py rollup --rows <rows.json> --findings <findings.json>
 python3 checks.py safety-tags [--root <repo>] <tests-path>...
@@ -136,13 +150,24 @@ python3 checks.py guard --findings <findings.json> [--report <report.md>] [--saf
 ```
 
 Each prints one JSON document and exits 0. Unreadable input comes back as an error
-(`run_state` `failed`, `ok` false), never as a pass.
+(`run_state` `failed`, `ok` false), never as a pass; for `recordings` and `features`
+it also carries an `error` row (`check`, `partial` true) to hand to `rollup`.
+
+The three input documents (the mutation conditions, the recordings and the features)
+are closed: every key is present at every level, a value that does not apply is
+`null`, and a missing, unknown, mistyped or twice-given key is an error. The script defends
+against an omitted, misspelt, defaulted, mistyped, contradictory or out-of-range
+input. It cannot tell a false date, a feature left off the list or a made-up
+`path:line` from a true one, and `rollup --rows` takes the model's rows as typed.
 
 ## Checks
 
 One finding per failed check and test file: id `test-<n>`, `domain: test`,
-`check_id`, and `key: test:<check_id>:<path of the test file>`. Fixes are written
-down, never made. A fix is the stronger test to write, not a cut.
+`check_id`, and `key: test:<check_id>:<path of the test file>`. A
+`recorded-response-age` finding is keyed by the recording's path, and a
+`feature-works` finding is one per broken feature, keyed
+`test:feature-works:<path of the doc>:<feature id>`. Fixes are written down, never
+made. A fix is the stronger test to write, not a cut.
 
 ### `removed-behaviour-survives`
 
@@ -198,6 +223,131 @@ behaviour. A test tagged as a safety check is never the one to cut: say which
 non-safety test to fold instead, or report nothing. Before any test is recommended
 for removal, the audit confirms the behaviour stays covered by another one.
 
+### `recorded-response-age`
+
+A recorded API response (a cassette, saved JSON a test or a fact relies on) is a
+copy of something that changes. For each one, read its file age
+(`git log -1 --format=%cs -- <path>`), its stated recording date or "no date", the
+newest change date of the code or API it stands in for (the client that reads it,
+the endpoint it records), and whether a schema or contract check exists: a test
+that fails when the recording's shape changes. The privacy of fixtures is
+`security-audit`'s.
+
+`checks.py recordings` takes one document with **every key present** at every
+level: a value that is unknown or does not apply is `null`, never a missing key. A
+missing key, a key the script does not read, a misspelt one, a value of the wrong
+type and a contradiction between two fields are refused as errors, never read as
+fresh. At the top: `as_of` (the subject commit's date, never today's, so the answer
+does not change by the day), `refresh_rule_days` (the repo's own refresh rule, a
+whole number of days of at least 1, or null) and `recordings`. Per recording:
+
+| Key                 | Value                                                                     | Null means                                     |
+| ------------------- | ------------------------------------------------------------------------- | ---------------------------------------------- |
+| `path`              | the recording's path, once in the list                                    | not allowed                                    |
+| `file_date`         | `git log -1 --format=%cs -- <path>`                                       | unknown: never read as fresh                   |
+| `stated_date`       | the date the recording states                                             | it states none                                 |
+| `source`            | the code or API it stands in for                                          | unknown; null exactly when `source_changed` is |
+| `source_changed`    | the newest change date of `source`                                        | unknown: never read as fresh                   |
+| `schema_check`      | the `path:line` of the test that fails when the recording's shape changes | there is no schema check                       |
+| `backs_user_number` | true or false: it backs a number users decide on                          | not allowed                                    |
+
+A date after `as_of` and a change date with no code named (or code named with no
+date) are refused. A `path:line` is a path with no `:` (or a drive prefix such as
+`C:\`), a positive line number and optionally a column, `tests/t.py:12` or
+`tests/t.py:12:5`; the column is kept and nothing reads it. A string has no space at
+either end and no control character or line separator. It gives, for each recording, the first rule
+that holds:
+
+| #   | Condition                | Result                                        |
+| --- | ------------------------ | --------------------------------------------- |
+| 1   | stale, no `schema_check` | `finding`: Med, High when `backs_user_number` |
+| 2   | stale, a `schema_check`  | `stale-checked`: no finding                   |
+| 3   | no `file_date`           | `unjudged`                                    |
+| 4   | no `source_changed`      | `unjudged`                                    |
+| 5   | otherwise                | `fresh`                                       |
+
+Stale is computed over the dates that are known, so a missing date never hides what
+another one shows: the older of the stated and file dates is before `source_changed`,
+or more than `refresh_rule_days` before `as_of`. A recording with no file date whose
+stated date is already stale is a finding. `static` proof naming both dates and the
+source, never a run result. A stale recording with a schema check is a pass: the
+check is what notices a change. The row, first match: `error` when the document is
+refused; `not-applicable` ("no recorded responses") with no recording; `fail` when
+any recording is a finding; `not-assessed` (naming the count and the first
+recording) when any is `unjudged`, never reading as fresh or checked; else `pass`.
+
+The fix is to record it again and add the shape check, never to edit the recording.
+
+### `feature-works`
+
+Every feature or command the README documents gets one status: works, broken, or
+not checkable. The rule is to run what no test names, and what its named test
+fails, skips or was not run for, in scratch after the ask-once; of the features a
+passing test names, run a seeded sample of ten, and count the rest as works, citing
+the test.
+`checks.py features` takes one document with **every key present** at every level
+(null where a value is unknown or does not apply). A missing key, an unknown key
+and a value of the wrong type are refused as errors. At the top: `seed` (the subject
+commit's full SHA, 40 lowercase hexadecimal digits, or 64 in a SHA-256 repo: it is fixed before any result,
+so the sample cannot be picked after seeing it), `execution_allowed` (false when the
+repo is untrusted and the ask-once got no) and `features`. Per feature:
+
+| Key             | Value                                                | Null means                                          |
+| --------------- | ---------------------------------------------------- | --------------------------------------------------- |
+| `id`            | the feature's id, once in the list                   | not allowed                                         |
+| `doc`           | the `path:line` that documents it                    | not allowed                                         |
+| `command`       | how it is run, for the report                        | none given                                          |
+| `named_by_test` | the `path:line` of a test that names it              | no test names it: it is run                         |
+| `test_result`   | `pass`, `fail`, `skipped` or `not-run` for that test | null exactly when `named_by_test` is null           |
+| `run_result`    | `works`, `broken` or `not-checkable`                 | not run yet                                         |
+| `reason`        | the reason grammar below                             | null exactly unless `run_result` is `not-checkable` |
+| `primary_flow`  | true or false: the README's primary flow             | not allowed                                         |
+| `harm`          | true or false: money, authorization or data loss     | not allowed                                         |
+
+Called before any `run_result` it prints `selection.to_run`: what to run, with the
+counts of features run, sampled and covered, and the seed. The sample is chosen by a
+hash of the seed and the id, not by a random generator, so the same seed gives the
+same features on any machine and in any order; with ten or fewer left, all are run.
+There is no caller-set sample size: it is ten, and a document that names
+`sample_size` or any other input the script does not read is refused. A result
+given while `execution_allowed` is false is refused: the run was not allowed.
+
+- A feature is run the way its README documents it: a command on the command line,
+  a screen in the running app. Because no credential or network feature is run, one
+  that needs a token, a paid or third-party service, a device or a real user's data
+  is `not-checkable`, reported and never counted as works. Its `reason` is one line
+  of the form "Needs X: " (the credential, service or device named after it),
+  "Refused: ", "Tool unavailable: " or "Depth: " followed by what it was; free text
+  is refused. "Untrusted not run" is the document's `execution_allowed: false`, not
+  a feature's reason.
+- The selection has three groups, computed by the script: the features that had to
+  be run (no named test, or one that did not pass), the sampled ones, and the rest,
+  counted by their passing test. Only the first two are selected, and only they
+  count toward works and not-checkable. A result reported for one of the rest is
+  kept (`reported`) and counted nowhere, except that `broken` fails the row.
+- The row, first match:
+
+  | #   | Condition                                                            | Row                                                |
+  | --- | -------------------------------------------------------------------- | -------------------------------------------------- |
+  | 1   | the document is refused                                              | `error`                                            |
+  | 2   | no documented feature                                                | `not-applicable`                                   |
+  | 3   | `execution_allowed` false                                            | `not-assessed` ("Untrusted not run"), run complete |
+  | 4   | any feature broken, selected or not                                  | `fail`                                             |
+  | 5   | a selected feature has no `run_result`                               | `not-assessed`, run `partial`, naming them         |
+  | 6   | features that had to be run, and none works                          | `not-assessed`                                     |
+  | 7   | sampled features, and none works                                     | `not-assessed`                                     |
+  | 8   | more than half of the selected features not checkable (a tie passes) | `not-assessed`, the reason carries the count       |
+  | 9   | otherwise                                                            | `pass`                                             |
+
+  So one working feature never rescues a group that could not be checked, and "1
+  works, 9 not checkable" is not a pass. No documented feature is `not-applicable`.
+
+- A broken feature is a finding at Med, High when the feature is the README's
+  primary flow or involves money, authorization or data loss. The proof is a
+  `reproduction`: the command and its output, with the doc and code `file:line`.
+  The fix is written down, never made.
+- Report the table of statuses with each group's count (run, sampled, covered).
+
 ### `mutation-run`
 
 Mutation runs are opt-in (#753 Q13-2). A tool per stack: Stryker for TypeScript and
@@ -205,9 +355,11 @@ JavaScript, mutmut for Python, cargo-mutants for Rust. A run happens only when t
 user asked for it, after the ask-once, in scratch, scoped to named files, time-boxed
 (the box is the user's, or the one the run states before it starts) and under the
 worker caps. The row is `checks.py mutation` over the conditions: `mutation_requested`,
-`tool`, `tool_installed`, `scope`, `scope_file` (the file that holds the scope, for
-mutmut `setup.cfg`), `time_box_seconds`, `time_box_reached`, `tool_failed` and
-`execution_allowed`. The script gives:
+`tool`, `tool_installed` (true, false or null before a run is requested), `scope` (a list of
+files, empty when none), `scope_file` (the file that holds the scope, for mutmut
+`setup.cfg`, or null), `time_box_seconds` (a whole number or null),
+`time_box_reached`, `tool_failed` and `execution_allowed`, every one present and
+none defaulted. The script gives:
 
 - not requested: `not-assessed`, run `complete`;
 - the repo may not run: `not-assessed` ("Untrusted not run"), run `complete`;
@@ -224,7 +376,7 @@ the area rated from the checks that were decided.
 
 ## Reading lenses
 
-These shape what the five checks look at. Each yields a finding only through one of
+These shape what the seven checks look at. Each yields a finding only through one of
 them; an observation none of them decides is a lead, listed in the report with its
 `file:line` and kept out of `findings.json`.
 
@@ -238,8 +390,8 @@ them; an observation none of them decides is a lead, listed in the report with i
   check call order. Such a test fails on a harmless refactor and is a lead unless it
   fails the checks above.
 - **Fixtures.** Large shared fixtures every test leans on, unreviewed snapshots and
-  recorded responses. The age and schema check of a recorded response belongs to the
-  program-values audit.
+  recorded responses. The age and schema check of a recorded response is the
+  `recorded-response-age` check.
 - **Flakiness.** Sleep-based timing, order dependence, retry-until-green, clocks and
   random values not injected. A flaky test is repaired or removed, never retried until
   green, and a flaky safety check is repaired.
@@ -324,22 +476,25 @@ reason>`". `not_ready` is never downgraded.
 The `mutation-run` row never decides the verdict from its own result, but it is a
 planned method: when it was not requested or could not finish it counts as skipped.
 Coverage records that the area was read, whether it was run (`ran` is true when a
-decided check rests on a removal run or a finished mutation run), and `measured`
-and `browsed` false. `rollup` prints `planned_methods` (every check with a row that
+decided check rests on a removal run, a finished mutation run or a run of the
+documented features), and `measured` and `browsed` false. `rollup` prints `planned_methods` (every check with a row that
 is not `not-applicable`) and `skipped_methods` (each planned check with no passing
 or failing row, with its reason) and `primary_methods` (`removed-behaviour-survives`
 and `mutation-run`, those planned, or every planned method when neither is; `rollup`
-sets it, never your rows); copy all three as printed. A check you sent no row for
+sets it, never your rows; neither `recorded-response-age` nor `feature-works` is
+primary); copy all three as printed. A check you sent no row for
 is added as `not-assessed` ("Needs evidence: no row reported"), a gap like any other (the area is never `ready`, and the row
 does not by itself make the run `partial`), so send a row for
 every check.
 
 ## Evidence and the verify step
 
-Every High carries `file:line` evidence and a `reproduction` proof. Re-read each
-cited line, and rerun the removal once, before the findings are written; a High that
-does not reproduce is downgraded to Med, unverified, with the reason in its
-limitations, or dropped. Then run `checks.py guard`: no fix cuts a safety check, no
+Every High from a check that runs carries `file:line` evidence and a `reproduction`
+proof. Re-read each cited line, and rerun the removal (or the feature's command)
+once, before the findings are written; a High that does not reproduce is downgraded
+to Med, unverified, with the reason in its limitations, or dropped. A High
+`recorded-response-age` finding rests on a read: `static` proof, with both dates and
+the source change re-read from git. Then run `checks.py guard`: no fix cuts a safety check, no
 output sets a target, no reproduction is claimed when nothing ran and no read cites a
 run.
 
@@ -365,4 +520,6 @@ The audit fails when:
 - a finding cites a run when `coverage.ran` is false, or a read cites a run result;
 - a check that could not run is reported `pass`, or a requested run that could not
   finish leaves the run `complete`;
+- a feature is counted as works with no passing test and no run, or one that needs a
+  credential or the network is run;
 - an output carries a home path, a scratch path, a secret or personal data.

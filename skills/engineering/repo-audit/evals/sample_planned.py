@@ -37,7 +37,9 @@ PLANNED = {
     "tests": [
         "assertion-free-test",
         "duplicate-failure-mode",
+        "feature-works",
         "mutation-run",
+        "recorded-response-age",
         "removed-behaviour-survives",
         "tautological-assertion",
     ],
