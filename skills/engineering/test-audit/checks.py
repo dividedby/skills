@@ -49,12 +49,12 @@ import importlib.util
 import json
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 MUTATION_ROW = "mutation-run"
 RECORDED_RESPONSE = "recorded-response-age"
@@ -136,6 +136,7 @@ def load_helper(name: str, base: Path | None = None) -> ModuleType:
 # The one status vocabulary: shared/audit/status.py, bundled as shared/status.py.
 _status = load_helper("status.py")
 _coverage = load_helper("coverage.py")
+_contract = load_helper("contract.py")
 NO_ROW_REASON: str = _coverage.NO_ROW_REASON
 PASS: str = _status.PASS
 FAIL: str = _status.FAIL
@@ -365,122 +366,22 @@ def gate_table(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 # ---------------------------------------------- input documents (closed, strict)
 #
-# The recordings and features documents, and the mutation conditions, are read the
-# same way. Every level has an exact key set; every key is present, and "optional"
-# means the value is `null`, never that the key is left out; every value is of its
-# type and range. After `_closed`, a key is read with `raw[k]`: a `.get` cannot tell
-# absent from misspelt from null, which is how a typo became the benign case.
-#
-# The author of a document is honest but sloppy. These parsers defend against an
-# omission, a typo, a default, the wrong type, a contradiction and an out-of-range
-# value. They do not defend against fabrication: a false date, a feature left out of
-# the list, a made-up `path:line`, or a row typed into `rollup --rows`.
+# The recordings and features documents, and the mutation conditions, are read as
+# the closed contract of the bundled contract.py: exact key sets, every key present
+# with `null` for "optional", every value of its type and range, no key twice. After
+# `_closed`, a key is read with `raw[k]`.
 
-
-class BadInput(ValueError):
-    """An input document of the wrong shape or with a bad value."""
-
-
-# Control characters and the Unicode line and paragraph separators: no string is
-# more than one line.
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-# `[0-9]`, not `\d`: `\d` also matches digits of other scripts.
-_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-# path ":" line [ ":" column ]; the path may start with a drive ("C:\", "C:/") and
-# otherwise holds no ":", no control character and no space at either end.
-_REF = re.compile(
-    r"(?:[A-Za-z]:(?=[\\/]))?[^:\s\x00-\x1f](?:[^:\x00-\x1f]*[^:\s\x00-\x1f])?"
-    r":[1-9][0-9]*(?::[1-9][0-9]*)?"
-)
-# The seed of the sample is the subject commit's SHA: it is fixed before any result
-# exists, so nobody picks it after seeing which features it selects.
-# A SHA-1 commit is 40 digits, a SHA-256 one 64.
-_SEED = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-
-T = TypeVar("T")
-
-
-def _closed(raw: Any, what: str, keys: frozenset[str]) -> Mapping[str, Any]:
-    """`raw` if it is an object with exactly `keys`; else BadInput naming both the
-    missing and the unknown ones."""
-    if not isinstance(raw, Mapping):
-        raise BadInput(f"{what} is an object")
-    missing = sorted(keys - set(raw))
-    unknown = sorted((k for k in raw if k not in keys), key=str)
-    if missing or unknown:
-        raise BadInput(f"{what}: missing {missing}, unknown {unknown}")
-    return raw
-
-
-def _opt(parse: Callable[[Any, str], T], raw: Any, what: str) -> T | None:
-    """`parse(raw)`, or None for a `null`."""
-    return None if raw is None else parse(raw, what)
-
-
-def _text(raw: Any, what: str) -> str:
-    if (
-        not isinstance(raw, str)
-        or not raw
-        or raw != raw.strip()
-        or _CONTROL.search(raw)
-    ):
-        raise BadInput(
-            f"{what} is a non-empty string with no space at either end and no "
-            "control character"
-        )
-    return raw
-
-
-def _flag(raw: Any, what: str) -> bool:
-    if not isinstance(raw, bool):
-        raise BadInput(f"{what} is true or false")
-    return raw
-
-
-def _date(raw: Any, what: str) -> dt.date:
-    """An ISO `YYYY-MM-DD` date."""
-    if not isinstance(raw, str) or not _ISO_DATE.fullmatch(raw):
-        raise BadInput(f"{what} is an ISO date (YYYY-MM-DD)")
-    try:
-        return dt.date.fromisoformat(raw)
-    except ValueError:
-        raise BadInput(f"{what} {raw!r} is not a date") from None
-
-
-def _ref(raw: Any, what: str) -> str:
-    """A `path:line` or `path:line:column` reference such as tests/t.py:12. The
-    column is kept as given; nothing reads it."""
-    text = _text(raw, what)
-    if not _REF.fullmatch(text):
-        raise BadInput(f"{what} is a file:line reference such as tests/t.py:12")
-    return text
-
-
-def _count(raw: Any, what: str, *, minimum: int) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
-        raise BadInput(f"{what} is an integer of at least {minimum}")
-    return raw
-
-
-def _seed(raw: Any) -> str:
-    if not isinstance(raw, str) or not _SEED.fullmatch(raw):
-        raise BadInput(
-            "seed is the subject commit's full SHA: 40 (SHA-1) or 64 (SHA-256) "
-            "lowercase hexadecimal digits"
-        )
-    return raw
-
-
-def _listed(raw: Any, what: str) -> list[Any]:
-    if not isinstance(raw, list):
-        raise BadInput(f"{what} is a list")
-    return raw
-
-
-def _once(names: Iterable[str], what: str) -> None:
-    seen = list(names)
-    if len(set(seen)) != len(seen):
-        raise BadInput(f"{what} is listed twice")
+BadInput = _contract.BadInput
+_closed = _contract.closed
+_opt = _contract.optional
+_text = _contract.text
+_flag = _contract.flag
+_date = _contract.iso_date
+_ref = _contract.ref
+_count = _contract.count
+_seed = _contract.seed
+_listed = _contract.listed
+_once = _contract.once
 
 
 # ------------------------------------------------- recorded responses (a read)
@@ -1252,20 +1153,7 @@ def _load_json(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _once_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [k for k, _ in pairs]
-    if len(set(keys)) != len(keys):
-        dup = sorted({k for k in keys if keys.count(k) > 1})
-        # json.loads keeps the last of two equal keys and drops the first.
-        raise BadInput(f"a key is given twice: {dup}")
-    return dict(pairs)
-
-
-def _load_input(path: str) -> Any:
-    """An input document: as `_load_json`, but a key given twice is refused."""
-    return json.loads(
-        Path(path).read_text(encoding="utf-8"), object_pairs_hook=_once_each
-    )
+_load_input = _contract.load_input
 
 
 def _findings_of(raw: Any) -> list[Mapping[str, Any]]:
@@ -1283,10 +1171,7 @@ def _ran_of(raw: Any) -> bool:
     )
 
 
-def _message(err: Exception) -> str:
-    # No path in the output: an OSError's filename is dropped.
-    detail = err.strerror if isinstance(err, OSError) and err.strerror else str(err)
-    return f"{type(err).__name__}: {detail}"
+_message = _contract.error_message
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1344,15 +1229,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.report
                 else "",
             )
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-        AssertionError,  # a row function reached a state no rule handles
-        RecursionError,  # input nested too deep to parse
-    ) as err:
+    except _contract.INPUT_ERRORS as err:
         # Unreadable input is an error, never a pass.
         out = {"run_state": "failed", "ok": False, "error": _message(err)}
         row_id = {"recordings": RECORDED_RESPONSE, "features": FEATURE_WORKS}.get(
