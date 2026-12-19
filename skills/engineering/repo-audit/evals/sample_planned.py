@@ -50,7 +50,11 @@ PLANNED = {
     ],
     "privacy": ["read"],
     "performance": ["lab-lcp-regression", "benchmark"],
-    "external-facts": ["external-facts-by-source", "uncited-program-value"],
+    "external-facts": [
+        "external-facts-by-source",
+        "uncited-program-value",
+        "update-path-recorded",
+    ],
 }
 
 # The primary methods each module prints (`evals.test.py` ties them to the modules'

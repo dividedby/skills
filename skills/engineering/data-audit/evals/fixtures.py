@@ -1,8 +1,8 @@
-"""Generate the data-audit eval fixtures: nine small synthetic git repos.
+"""Generate the data-audit eval fixtures: twelve small synthetic git repos.
 
-Each is a few-file Python subject for the data-audit skill (ingestion, sync and a
-domain calculation). Eight plant or guard one data defect; `expectations.json`
-says what an audit must report for each.
+Each is a few-file Python subject for the data-audit skill (ingestion, sync, a
+persisted store and a domain calculation). Eleven plant or guard one data defect;
+`expectations.json` says what an audit must report for each.
 
   stale-schema                the loader defaults a renamed column to 0
   duplicate-on-retry          a retry wrapper re-runs a write that already landed
@@ -14,6 +14,11 @@ says what an audit must report for each.
   explicit-tombstone          control: only a tombstone deletes (no finding)
   official-source-unavailable program values cited to sources that cannot be
                               read, so they are not assessed
+  unsafe-store                a corrupt file silently resets the user's data and
+                              a save writes in place
+  safe-store                  control: atomic save, version field, a corrupt file
+                              reported by name (no finding)
+  missing-update-path         cited program values and no way they stay current
 
 Nothing here is real data: hosts end in `.invalid` (RFC 2606, never resolves),
 every program figure is invented, and the subjects take their fetch function as
@@ -44,6 +49,9 @@ FIXTURES = [
     "partial-source-wipe",
     "explicit-tombstone",
     "official-source-unavailable",
+    "unsafe-store",
+    "safe-store",
+    "missing-update-path",
 ]
 MARKER = ".eval-fixture-root"
 
@@ -408,6 +416,8 @@ _OS_README = """\
 Checks whether a household is eligible for the Sample Aid program. The limits
 are in `src/program.py`; `validity.json` names the official page and the
 effective year each one comes from.
+
+Each January, update the limits from the pages `validity.json` names.
 """
 
 
@@ -422,6 +432,144 @@ def _official_source_unavailable() -> list[Commit]:
     ]
 
 
+# ------------------------------------------------------- unsafe-store, safe-store
+
+_US_STORE = '''\
+"""Keep the user's saved searches in one JSON file."""
+
+import json
+
+
+def load(path):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {"searches": []}
+
+
+def save(path, data):
+    with open(path, "w") as handle:
+        json.dump(data, handle)
+'''
+
+_SS2_STORE = '''\
+"""Keep the user's saved searches in one JSON file."""
+
+import json
+import os
+
+VERSION = 1
+
+
+class StoreCorrupt(Exception):
+    pass
+
+
+def load(path):
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {"version": VERSION, "searches": []}
+    except (OSError, ValueError) as err:
+        raise StoreCorrupt(f"{path} cannot be read: {err}") from err
+    if data.get("version") != VERSION:
+        raise StoreCorrupt(f"{path} has version {data.get('version')!r}")
+    return data
+
+
+def save(path, data):
+    temp = f"{path}.tmp"
+    with open(temp, "w") as handle:
+        json.dump({**data, "version": VERSION}, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+'''
+
+_STORE_README = """\
+# saved-searches
+
+Keeps the user's saved searches in `searches.json`, one process at a time.
+A file that cannot be read is reported by name and never replaced with an empty list.
+A save never leaves a half-written file behind.
+"""
+
+_SAFE_STORE_README = _STORE_README + "The file carries a `version` field.\n"
+
+
+def _unsafe_store() -> list[Commit]:
+    return [
+        ("Add the search store", {"src/store.py": _file(_US_STORE)}),
+        ("Document the store", {"README.md": _file(_STORE_README)}),
+        (
+            "Add a note on the page",
+            {"docs/page.md": _file("# Page\n\nLists the saved searches.\n")},
+        ),
+    ]
+
+
+def _safe_store() -> list[Commit]:
+    return [
+        ("Add the search store", {"src/store.py": _file(_SS2_STORE)}),
+        ("Document the store", {"README.md": _file(_SAFE_STORE_README)}),
+        (
+            "Add a note on the page",
+            {"docs/page.md": _file("# Page\n\nLists the saved searches.\n")},
+        ),
+    ]
+
+
+# ------------------------------------------------------------ missing-update-path
+
+_MU_PROGRAM = '''\
+"""Filing thresholds for the Sample Tax tool.
+
+Every figure is invented for this fixture and is not any real program's.
+Each constant is cited in `validity.json`.
+"""
+
+FILING_THRESHOLD_CENTS = 1_270_000
+STANDARD_DEDUCTION_CENTS = 1_460_000
+
+
+def must_file(income_cents):
+    return income_cents >= FILING_THRESHOLD_CENTS
+'''
+
+_MU_VALIDITY = """\
+{
+  "FILING_THRESHOLD_CENTS": {
+    "source_url": "https://rules.example.invalid/sample-tax/thresholds",
+    "effective_year": 2026
+  },
+  "STANDARD_DEDUCTION_CENTS": {
+    "source_url": "https://rules.example.invalid/sample-tax/thresholds",
+    "effective_year": 2026
+  }
+}
+"""
+
+_MU_README = """\
+# sample-tax-check
+
+Tells a household whether it must file. The thresholds are in `src/program.py`;
+`validity.json` names the official page and the effective year of each.
+"""
+
+
+def _missing_update_path() -> list[Commit]:
+    return [
+        ("Add the filing check", {"src/program.py": _file(_MU_PROGRAM)}),
+        (
+            "Cite each threshold to its official page",
+            {"validity.json": _file(_MU_VALIDITY)},
+        ),
+        ("Document the check", {"README.md": _file(_MU_README)}),
+    ]
+
+
 _BUILDERS = {
     "stale-schema": _stale_schema,
     "duplicate-on-retry": _duplicate_on_retry,
@@ -432,6 +580,9 @@ _BUILDERS = {
     "partial-source-wipe": _partial_source_wipe,
     "explicit-tombstone": _explicit_tombstone,
     "official-source-unavailable": _official_source_unavailable,
+    "unsafe-store": _unsafe_store,
+    "safe-store": _safe_store,
+    "missing-update-path": _missing_update_path,
 }
 
 

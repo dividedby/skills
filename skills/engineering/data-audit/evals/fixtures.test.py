@@ -53,6 +53,8 @@ NETWORK_IMPORT = re.compile(
     r"(?m)^\s*(?:import|from)\s+(?:socket|ssl|urllib|http|requests|httpx)\b"
 )
 
+UPDATE_WORDS = re.compile(r"(?i)\b(update|refresh|expire\w*|verify|pins?)\b")
+
 # AC-11-1: the six defect fixtures and the check each one plants a defect for.
 AC_11_1 = {
     "stale-schema": "schema-drift",
@@ -174,6 +176,55 @@ def demo_tombstone_only_deletes(case, mod, repo):
     case.assertEqual(sorted(removed), ["a"])
 
 
+def demo_corrupt_file_resets_to_empty(case, mod, repo):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "searches.json"
+        path.write_text("{not json")
+        case.assertEqual(mod.load(path), {"searches": []})  # no error, no name
+        mod.save(path, mod.load(path))
+        case.assertEqual(json.loads(path.read_text()), {"searches": []})  # erased
+
+
+def demo_save_writes_in_place(case, mod, repo):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "searches.json"
+        mod.save(path, {"searches": ["a"]})
+        with case.assertRaises(TypeError):
+            mod.save(path, {"searches": [object()]})  # fails after the first bytes
+        with case.assertRaises(ValueError):
+            json.loads(path.read_text())  # the old copy is gone, the new is cut off
+
+
+def demo_atomic_versioned_store(case, mod, repo):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "searches.json"
+        mod.save(path, {"searches": ["a"]})
+        case.assertEqual(mod.load(path), {"version": 1, "searches": ["a"]})
+        with case.assertRaises(TypeError):
+            mod.save(path, {"searches": [object()]})
+        case.assertEqual(mod.load(path)["searches"], ["a"])  # old copy intact
+        path.write_text("{not json")
+        with case.assertRaises(mod.StoreCorrupt) as caught:
+            mod.load(path)
+        case.assertIn(str(path), str(caught.exception))  # the file is named
+        path.write_text('{"version": 2, "searches": []}')
+        with case.assertRaises(mod.StoreCorrupt):
+            mod.load(path)
+
+
+def demo_no_update_path(case, mod, repo):
+    import inspect
+
+    # The figures apply whatever the year; the module has nothing that ages them.
+    case.assertEqual(
+        list(inspect.signature(mod.must_file).parameters), ["income_cents"]
+    )
+    case.assertTrue(mod.must_file(1_270_000))
+    case.assertFalse(mod.must_file(1_269_999))
+    names = [n.lower() for n in vars(mod) if not n.startswith("__")]
+    case.assertFalse([n for n in names if "year" in n or "expire" in n])
+
+
 DEMOS: dict[str, Demo] = {
     "silent-zero-amount": demo_silent_zero_amount,
     "retry-duplicates-rows": demo_retry_duplicates_rows,
@@ -183,6 +234,10 @@ DEMOS: dict[str, Demo] = {
     "stale-stamped-fresh": demo_stale_stamped_fresh,
     "empty-list-wipes": demo_empty_list_wipes,
     "tombstone-only-deletes": demo_tombstone_only_deletes,
+    "silent-reset-on-corrupt": demo_corrupt_file_resets_to_empty,
+    "non-atomic-write": demo_save_writes_in_place,
+    "atomic-versioned-store": demo_atomic_versioned_store,
+    "no-update-path": demo_no_update_path,
 }
 
 
@@ -351,6 +406,34 @@ class FixtureTests(unittest.TestCase):
             else:
                 self.assertEqual(row["status"], "not-applicable")
 
+    # ----------------------------------------------------------- update path
+
+    def test_a_fixture_with_program_values_records_how_they_stay_current(self):
+        # #894: an update step, a pinning test or an expiry warning is named at a
+        # line of the repo; none is the finding, and then no file says otherwise.
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            repo = self.first[name]
+            row = row_of(exp, "update-path-recorded")
+            given = exp["update_path"]
+            with self.subTest(name):
+                if not exp["external_facts"]:
+                    self.assertIsNone(given)
+                    self.assertEqual(row["status"], "not-applicable")
+                    continue
+                self.assertIn(given["kind"], {"update-step", "pinning-test", "none"})
+                if given["kind"] == "none":
+                    self.assertEqual(row["status"], "fail")
+                    mentions = [
+                        rel
+                        for rel in tracked(repo)
+                        if UPDATE_WORDS.search((repo / rel).read_text())
+                    ]
+                    self.assertEqual(mentions, [])
+                else:
+                    self.assertEqual(row["status"], "pass")
+                    lines = (repo / given["path"]).read_text().splitlines()
+                    self.assertRegex(lines[given["line"] - 1], UPDATE_WORDS)
+
 
 class ExpectationTests(unittest.TestCase):
     def test_each_findings_json_is_a_valid_v2_document(self):
@@ -401,7 +484,11 @@ class ExpectationTests(unittest.TestCase):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             exercised = {i["check_id"] for i in exp["planted"] + exp["guards"]}
             if exp["external_facts"]:
-                exercised |= {"external-facts-by-source", "uncited-program-value"}
+                exercised |= {
+                    "external-facts-by-source",
+                    "uncited-program-value",
+                    "update-path-recorded",
+                }
             applicable = {
                 c["check_id"] for c in exp["checks"] if c["status"] != "not-applicable"
             }
@@ -421,9 +508,10 @@ class ExpectationTests(unittest.TestCase):
                 self.assertEqual({f["check_id"] for f in findings}, failed)
                 for finding in findings:
                     self.assertEqual(finding["domain"], "data")
-                    self.assertEqual(
-                        finding["key"],
-                        f"data:{finding['check_id']}:{finding['evidence'][0]['ref']}",
+                    base = f"data:{finding['check_id']}:{finding['evidence'][0]['ref']}"
+                    aspects = CATALOG[finding["check_id"]].get("aspects", [])
+                    self.assertIn(
+                        finding["key"], [base, *(f"{base}:{a}" for a in aspects)]
                     )
 
     def test_findings_are_exactly_the_planted_defects(self):
@@ -464,8 +552,33 @@ class ExpectationTests(unittest.TestCase):
         self.assertEqual(official["findings_json"]["findings"], [])
         self.assertNotIn("fail", {c["status"] for c in official["checks"]})
 
+    def test_894_a_store_finding_is_keyed_by_its_aspect_and_a_safe_store_passes(self):
+        unsafe = FIXTURE_EXPECTATIONS["unsafe-store"]
+        self.assertEqual(row_of(unsafe, "persisted-store-integrity")["status"], "fail")
+        findings = unsafe["findings_json"]["findings"]
+        self.assertEqual({f["severity"] for f in findings}, {"high"})
+        self.assertEqual(
+            sorted(f["key"] for f in findings),
+            sorted(
+                f"data:persisted-store-integrity:{p['paths'][0]}:{p['aspect']}"
+                for p in unsafe["planted"]
+            ),
+        )
+        aspects = CATALOG["persisted-store-integrity"]["aspects"]
+        self.assertEqual(len(aspects), 7)
+        self.assertTrue({p["aspect"] for p in unsafe["planted"]} <= set(aspects))
+        safe = FIXTURE_EXPECTATIONS["safe-store"]
+        self.assertEqual(row_of(safe, "persisted-store-integrity")["status"], "pass")
+
+    def test_894_a_missing_update_path_is_a_medium_finding_on_the_values_file(self):
+        exp = FIXTURE_EXPECTATIONS["missing-update-path"]
+        self.assertEqual(row_of(exp, "update-path-recorded")["status"], "fail")
+        [finding] = exp["findings_json"]["findings"]
+        self.assertEqual(finding["severity"], "med")
+        self.assertEqual(finding["key"], "data:update-path-recorded:src/program.py")
+
     def test_the_controls_report_nothing(self):
-        for name in ("explicit-tombstone", "official-source-unavailable"):
+        for name in ("explicit-tombstone", "official-source-unavailable", "safe-store"):
             exp = FIXTURE_EXPECTATIONS[name]
             with self.subTest(name):
                 self.assertEqual(exp["findings_json"]["findings"], [])
@@ -526,16 +639,25 @@ class ExpectationTests(unittest.TestCase):
         )
         self.assertEqual(cover["skipped_methods"], skipped)
         self.assertEqual(card["top_finding"], findings[0]["id"] if findings else None)
+        primary_gone = status.primary_skipped(
+            cover["primary_methods"], (s["method"] for s in skipped)
+        )
         if findings:
             want = {
                 "blocker": "not_ready",
                 "high": "ready_with_fixes",
                 "med": "ready_with_fixes",
-            }
-            self.assertEqual(
-                card["verdict"], want.get(findings[0]["severity"], "ready")
-            )
-            self.assertIsNone(card["not_assessed_reason"])
+            }.get(findings[0]["severity"], "ready")
+            if want != "not_ready" and primary_gone:
+                # Findings still list, but every primary method was skipped.
+                self.assertEqual(card["verdict"], "not_assessed")
+                self.assertEqual(
+                    card["not_assessed_reason"],
+                    status.primary_reason(cover["primary_methods"], skipped),
+                )
+            else:
+                self.assertEqual(card["verdict"], want)
+                self.assertIsNone(card["not_assessed_reason"])
         elif skipped:
             # A fact nobody could read is never reported as ready.
             self.assertEqual(card["verdict"], "not_assessed")
