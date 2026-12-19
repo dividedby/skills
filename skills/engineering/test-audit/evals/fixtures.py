@@ -1,4 +1,4 @@
-"""Generate the test-audit eval fixtures: six small synthetic git repos.
+"""Generate the test-audit eval fixtures: eight small synthetic git repos.
 
 Each is a few-file Python subject with a standard-library `unittest` suite, for
 the test-audit module (does the suite catch a material regression, or only run
@@ -18,6 +18,13 @@ the code). `expectations.json` says what an audit must report for each.
   assertion-free-test         one test calls the code and asserts nothing
   tautological-test           one test reads a constant back and compares it with
                               the literal copied from the implementation
+  stale-recorded-response     a recorded API response, with no date, older than the
+                              later change to the client that reads it and with no
+                              schema check; a second recording of the same age has
+                              one (a control)
+  feature-ledger              a README documents four commands: one has a test, one
+                              has a skipped test, one has none and works, one has
+                              none and is broken
 
 Every repo also names a mutation scope in `setup.cfg`, the file a `mutmut run`
 would read. Nothing here is real: every name and figure is invented and the code
@@ -37,6 +44,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Union
 
 FIXTURES = [
     "survives-removed-behaviour",
@@ -45,13 +53,17 @@ FIXTURES = [
     "mutation-time-budget-hit",
     "assertion-free-test",
     "tautological-test",
+    "stale-recorded-response",
+    "feature-ledger",
 ]
 MARKER = ".eval-fixture-root"
 
 # A file is its text and whether it is executable.
 File = tuple[str, bool]
-# A commit is its message and the files it adds or changes.
-Commit = tuple[str, dict[str, File]]
+# A commit is its message and the files it adds or changes, and optionally the
+# number of days after the first commit it is dated (a recording is only older than
+# the code it stands in for when a later commit is on a later day).
+Commit = Union[tuple[str, dict[str, File]], tuple[str, dict[str, File], int]]
 
 # 2026-01-15T12:00:00Z; each commit is one minute after the last.
 _BASE_EPOCH = 1768478400
@@ -428,6 +440,222 @@ def _tautological_test() -> list[Commit]:
     ]
 
 
+# ------------------------------------------------------- stale-recorded-response
+
+_RR_CONVERT = '''\
+"""Convert an amount at a quoted exchange rate."""
+
+
+def convert_cents(amount_cents, rate_ppm):
+    return amount_cents * rate_ppm // 1_000_000
+'''
+
+_RR_CLIENT = '''\
+"""Read one rate, in parts per million, from the exchange API's rates response."""
+
+
+def rate_ppm(response, currency):
+    return response["rates"][currency]
+'''
+
+_RR_CLIENT_V2 = _RR_CLIENT.replace(
+    'response["rates"][currency]', 'response["rates"][currency.upper()]'
+)
+
+_RR_RATES = """\
+{
+  "rates": {
+    "EUR": 920000
+  }
+}
+"""
+
+_RR_RATES_GBP = """\
+{
+  "rates": {
+    "GBP": 790000
+  }
+}
+"""
+
+_RR_TESTS = """\
+import json
+import unittest
+from pathlib import Path
+
+from convert import convert_cents
+from rates_client import rate_ppm
+
+RECORDINGS = Path(__file__).parent / "fixtures"
+
+
+def recorded(name):
+    return json.loads((RECORDINGS / name).read_text())
+
+
+class ConvertTests(unittest.TestCase):
+    def test_euros_at_the_recorded_rate(self):
+        rate = rate_ppm(recorded("rates.json"), "EUR")
+        self.assertEqual(convert_cents(10000, rate), 9200)
+
+    def test_pounds_at_the_recorded_rate(self):
+        rate = rate_ppm(recorded("rates_gbp.json"), "GBP")
+        self.assertEqual(convert_cents(10000, rate), 7900)
+
+
+class RecordingShapeTests(unittest.TestCase):
+    def test_the_gbp_recording_has_the_shape_the_client_reads(self):
+        response = recorded("rates_gbp.json")
+        self.assertEqual(sorted(response), ["rates"])
+        self.assertTrue(all(isinstance(v, int) for v in response["rates"].values()))
+"""
+
+_RR_README = """\
+# currency-convert
+
+Converts an amount at a quoted exchange rate, in parts per million. The tests
+read their rates from responses recorded from the exchange API:
+`tests/fixtures/rates.json` and `tests/fixtures/rates_gbp.json`.
+"""
+
+
+def _stale_recorded_response() -> list[Commit]:
+    return [
+        (
+            "Add the converter, the rates client and two recorded responses",
+            {
+                "src/convert.py": _file(_RR_CONVERT),
+                "src/rates_client.py": _file(_RR_CLIENT),
+                "tests/fixtures/rates.json": _file(_RR_RATES),
+                "tests/fixtures/rates_gbp.json": _file(_RR_RATES_GBP),
+                "README.md": _file(_RR_README),
+            },
+        ),
+        ("Add the converter tests", {"tests/test_convert.py": _file(_RR_TESTS)}),
+        (
+            "Read the currency code in any case",
+            {
+                "src/rates_client.py": _file(_RR_CLIENT_V2),
+                "setup.cfg": _file(
+                    _mutation_scope("src/convert.py", "src/rates_client.py")
+                ),
+            },
+            45,
+        ),
+    ]
+
+
+# ------------------------------------------------------------------- feature-ledger
+
+_FL_CLI = '''\
+"""A command-line ledger kept in a CSV file."""
+
+import sys
+from pathlib import Path
+
+STORE = Path("ledger.csv")
+
+
+def encode(amount, note):
+    return f"{amount},{note}"
+
+
+def decode(line):
+    amount, note = line.split(",", 1)
+    return int(amount), note
+
+
+def add(amount, note, store=STORE):
+    with store.open("a") as out:
+        out.write(encode(amount, note) + "\\n")
+
+
+def read_entries(store=STORE):
+    if not store.exists():
+        return []
+    return [decode(line) for line in store.read_text().splitlines()]
+
+
+def total(store=STORE):
+    return sum(amount for amount, _ in read_entries(store))
+
+
+def export(store=STORE, target=Path("ledger.json")):
+    target.write_text(json.dumps(read_entries(store)))
+
+
+def main(argv):
+    command, *args = argv
+    if command == "add":
+        add(int(args[0]), args[1])
+    elif command == "list":
+        for amount, note in read_entries():
+            print(amount, note)
+    elif command == "total":
+        print(total())
+    elif command == "export":
+        export()
+    else:
+        print(f"unknown command: {command}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
+
+_FL_TESTS = """\
+import tempfile
+import unittest
+from pathlib import Path
+
+from ledger_cli import add, read_entries
+
+
+class LedgerCliTests(unittest.TestCase):
+    def test_add_appends_an_entry_that_can_be_read_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "ledger.csv"
+            add(5, "coffee", store)
+            add(12, "lunch", store)
+            self.assertEqual(read_entries(store), [(5, "coffee"), (12, "lunch")])
+
+    @unittest.skip("flaky on CI, to be fixed")
+    def test_list_prints_the_entries_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "ledger.csv"
+            add(5, "coffee", store)
+            self.assertEqual(read_entries(store)[0], (5, "coffee"))
+"""
+
+_FL_README = """\
+# ledger-cli
+
+A small command-line ledger. Entries are kept in `ledger.csv` in the current
+folder. Run it with `python3 -m ledger_cli`.
+
+- `ledger_cli add AMOUNT NOTE` appends an entry.
+- `ledger_cli list` prints the entries in order.
+- `ledger_cli total` prints the sum of the amounts.
+- `ledger_cli export` writes the entries to `ledger.json`.
+"""
+
+
+def _feature_ledger() -> list[Commit]:
+    return [
+        (
+            "Add the ledger command line",
+            {"src/ledger_cli.py": _file(_FL_CLI), "README.md": _file(_FL_README)},
+        ),
+        ("Add the ledger tests", {"tests/test_ledger_cli.py": _file(_FL_TESTS)}),
+        (
+            "Scope the mutation run to the command line",
+            {"setup.cfg": _file(_mutation_scope("src/ledger_cli.py"))},
+        ),
+    ]
+
+
 _BUILDERS = {
     "survives-removed-behaviour": _survives_removed_behaviour,
     "distinct-contracts": _distinct_contracts,
@@ -435,6 +663,8 @@ _BUILDERS = {
     "mutation-time-budget-hit": _mutation_time_budget_hit,
     "assertion-free-test": _assertion_free_test,
     "tautological-test": _tautological_test,
+    "stale-recorded-response": _stale_recorded_response,
+    "feature-ledger": _feature_ledger,
 }
 
 
@@ -472,8 +702,10 @@ def _stream(commits: list[Commit]) -> bytes:
         out.extend(b"data %d\n" % len(raw) + raw + b"\n")
 
     who = b"Fixture <fixture@example.invalid>"
-    for minute, (message, files) in enumerate(commits):
-        stamp = b"%d +0000" % (_BASE_EPOCH + 60 * minute)
+    for minute, commit in enumerate(commits):
+        message, files = commit[0], commit[1]
+        days = commit[2] if len(commit) == 3 else 0
+        stamp = b"%d +0000" % (_BASE_EPOCH + 86400 * days + 60 * minute)
         out.extend(b"commit refs/heads/main\n")
         out.extend(b"author " + who + b" " + stamp + b"\n")
         out.extend(b"committer " + who + b" " + stamp + b"\n")

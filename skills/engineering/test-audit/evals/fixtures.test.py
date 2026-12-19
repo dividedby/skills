@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,8 @@ TARGET_TALK = re.compile(
 )
 DELETE_ADVICE = re.compile(r"(?i)\b(delete|remove|prune|drop)\b[^.]{0,40}\btests?\b")
 EVIDENCE_COMMAND = "mutmut run"
+# The check decided from a fixture's `inputs`, and the input it reads.
+INPUT_OF = {"recorded-response-age": "recordings", "feature-works": "features"}
 
 # Run the generated suite and report which tests failed. A subTest failure id
 # carries a label after a space; keep the test's own id.
@@ -75,7 +78,7 @@ suite = unittest.defaultTestLoader.discover("tests")
 result = unittest.TestResult()
 suite.run(result)
 bad = result.failures + result.errors
-print(json.dumps({"ran": result.testsRun, "failed": sorted({t.id().split(" ")[0] for t, _ in bad})}))
+print(json.dumps({"ran": result.testsRun, "failed": sorted({t.id().split(" ")[0] for t, _ in bad}), "skipped": sorted(t.id() for t, _ in result.skipped)}))
 """
 
 
@@ -291,7 +294,8 @@ class FixtureTests(unittest.TestCase):
                     for rel in item["paths"]:
                         self.assertTrue((repo / rel).is_file(), f"{rel} missing")
                     self.assertIn(item["marker"], (repo / item["paths"][0]).read_text())
-                    self.assertIn(item["mutant"], [m["id"] for m in exp["mutants"]])
+                    if item["mutant"] is not None:
+                        self.assertIn(item["mutant"], [m["id"] for m in exp["mutants"]])
 
     def test_every_generated_suite_passes_before_anything_is_removed(self):
         # "Passes despite removed behaviour" only means something if it passes
@@ -313,6 +317,8 @@ class FixtureTests(unittest.TestCase):
     def test_a_planted_weak_test_passes_on_the_removal_it_should_catch(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             for item in exp["planted"]:
+                if item["mutant"] is None:  # a recording or a feature, not a test
+                    continue
                 failing = self.mutant_runs[(name, item["mutant"])]["suite"]["failed"]
                 with self.subTest(fixture=name, item=item["id"]):
                     self.assertNotIn(item["test_id"], failing)
@@ -357,6 +363,14 @@ class FixtureTests(unittest.TestCase):
                     "fail" if found["tautological-assertion"] else "pass"
                 ),
                 "duplicate-failure-mode": self.layer_status(exp, runs),
+                # Decided by `checks.py recordings` and `checks.py features` over
+                # the fixture's inputs (playbook.test.py); not applicable with none.
+                **{
+                    check_id: row_of(exp, check_id)["status"]
+                    if key in exp.get("inputs", {})
+                    else "not-applicable"
+                    for check_id, key in INPUT_OF.items()
+                },
                 # No mutation tool is run here: the row never has a result.
                 "mutation-run": "not-assessed",
             }
@@ -401,6 +415,102 @@ class FixtureTests(unittest.TestCase):
                         "failed"
                     ]
                     self.assertNotEqual(failing, [])
+
+    def test_each_recording_input_is_what_git_and_the_files_say(self):
+        seen = []
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            doc = exp.get("inputs", {}).get("recordings")
+            if doc is None:
+                continue
+            seen.append(name)
+            repo = self.first[name]
+            self.assertEqual(doc["as_of"], git_out(repo, "log", "-1", "--format=%cs"))
+            for rec in doc["recordings"]:
+                with self.subTest(fixture=name, recording=rec["path"]):
+                    for field, rel in (
+                        ("file_date", rec["path"]),
+                        ("source_changed", rec["source"]),
+                    ):
+                        self.assertEqual(
+                            rec[field],
+                            git_out(repo, "log", "-1", "--format=%cs", "--", rel),
+                        )
+                    # No stated date: the recording holds no date at all.
+                    self.assertIsNone(rec["stated_date"])
+                    self.assertNotRegex(
+                        (repo / rec["path"]).read_text(), r"\d{4}-\d{2}-\d{2}"
+                    )
+                    # A schema check is a test that fails when the recording's shape
+                    # changes: the guard names it and its removal fails that test.
+                    guard = next(
+                        (g for g in exp["guards"] if g["paths"][1] == rec["path"]),
+                        None,
+                    )
+                    self.assertEqual(rec["schema_check"] is not None, guard is not None)
+                    if guard:
+                        rel, at = rec["schema_check"].rsplit(":", 1)
+                        line = (repo / rel).read_text().splitlines()[int(at) - 1]
+                        self.assertIn(guard["test_id"].rsplit(".", 1)[1], line)
+                        failing = self.mutant_runs[(name, guard["mutant"])]["suite"][
+                            "failed"
+                        ]
+                        self.assertIn(guard["test_id"], failing)
+        self.assertEqual(seen, ["stale-recorded-response"])
+
+    def test_the_recording_that_is_a_finding_is_older_than_its_source(self):
+        doc = FIXTURE_EXPECTATIONS["stale-recorded-response"]["inputs"]["recordings"]
+        stale = [
+            r["path"]
+            for r in doc["recordings"]
+            if r["file_date"] < r["source_changed"] and r["schema_check"] is None
+        ]
+        planted = FIXTURE_EXPECTATIONS["stale-recorded-response"]["planted"]
+        self.assertEqual(stale, [p["paths"][0] for p in planted])
+
+    def test_each_feature_input_is_what_the_readme_the_tests_and_a_run_say(self):
+        seen = []
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            doc = exp.get("inputs", {}).get("features")
+            if doc is None:
+                continue
+            seen.append(name)
+            repo = self.first[name]
+            # The seed is the subject commit: fixed before any result is known.
+            self.assertEqual(doc["seed"], git_out(repo, "rev-parse", "HEAD"))
+            readme = (repo / "README.md").read_text().splitlines()
+            suite = self.original[name]
+            scratch = self.root / "features" / name
+            shutil.copytree(repo, scratch, ignore=shutil.ignore_patterns(".git"))
+            for feature in doc["features"]:
+                with self.subTest(fixture=name, feature=feature["id"]):
+                    # Documented at the line the input cites.
+                    line = int(feature["doc"].rsplit(":", 1)[1])
+                    self.assertIn(f"ledger_cli {feature['id']}", readme[line - 1])
+                    # Named by the test at the line it cites, and that test's result.
+                    if feature["named_by_test"] is None:
+                        self.assertIsNone(feature["test_result"])
+                    else:
+                        rel, at = feature["named_by_test"].rsplit(":", 1)
+                        text = (repo / rel).read_text().splitlines()[int(at) - 1]
+                        method = re.search(r"def (test\w+)", text)
+                        assert method, text
+                        ids = [
+                            t
+                            for t in (*suite["skipped"], *suite["failed"])
+                            if t.endswith(f".{method.group(1)}")
+                        ]
+                        self.assertEqual(
+                            feature["test_result"], "skipped" if ids else "pass"
+                        )
+                    # Running the documented command is what decides works or broken.
+                    parts = shlex.split(feature["command"])
+                    done = run_python(scratch, *parts[1:])
+                    self.assertEqual(
+                        feature["run_result"],
+                        "works" if done.returncode == 0 else "broken",
+                        done.stderr,
+                    )
+        self.assertEqual(seen, ["feature-ledger"])
 
     def test_the_mutation_row_names_the_scope_in_setup_cfg_and_the_command(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -533,10 +643,16 @@ class ExpectationTests(unittest.TestCase):
                 self.assertEqual({f["check_id"] for f in findings}, failed)
                 for finding in findings:
                     self.assertEqual(finding["domain"], "test")
-                    self.assertEqual(
-                        finding["key"],
-                        f"test:{finding['check_id']}:{finding['evidence'][0]['ref']}",
-                    )
+                    key = f"test:{finding['check_id']}:{finding['evidence'][0]['ref']}"
+                    if finding["check_id"] == "feature-works":
+                        # One finding per broken feature, not per README.
+                        item = next(
+                            p
+                            for p in exp["planted"]
+                            if p["check_id"] == "feature-works"
+                        )
+                        key += f":{item['subject']}"
+                    self.assertEqual(finding["key"], key)
 
     def test_findings_are_exactly_the_planted_defects(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -552,8 +668,12 @@ class ExpectationTests(unittest.TestCase):
                 ):
                     refs = {e["ref"] for e in finding["evidence"]}
                     self.assertTrue(refs <= set(item["paths"]))
-                    name_in_test = item["test_id"].rsplit(".", 1)[1]
-                    self.assertIn(name_in_test, finding["claim"])
+                    named = (
+                        item["test_id"].rsplit(".", 1)[1]
+                        if "test_id" in item
+                        else item["subject"]
+                    )
+                    self.assertIn(named, finding["claim"])
 
     def test_a_removal_finding_is_a_reproduction_that_matches_the_scratch_run(self):
         exp = FIXTURE_EXPECTATIONS["survives-removed-behaviour"]
