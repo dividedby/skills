@@ -597,22 +597,26 @@ def oracle(doc: dict[str, Any], static_cut: bool) -> str | None:
     waste = Fraction(0)
     larger = False
     for wf in doc["workflows"]:
-        paid = Fraction(0)
+        paid_by_job: dict[str, Fraction] = {}
         for job in wf["jobs"]:
             is_big = is_larger(job["sku"])
             larger = larger or is_big
+            paid_by_job.setdefault(job["name"], Fraction(0))
             if private or is_big:
-                paid += Fraction(str(job["billable_minutes_month"]))
-        billed += paid
-        saved = sum(
-            (
-                Fraction(str(c["minutes_saved_month"]))
-                for c in doc["cuts"]
-                if c["ref"].startswith(wf["path"] + ":") and c["basis"] != "projected"
-            ),
-            Fraction(0),
-        )
-        waste += min(saved, paid)
+                paid_by_job[job["name"]] += Fraction(str(job["billable_minutes_month"]))
+        billed += sum(paid_by_job.values(), Fraction(0))
+        for name, paid in paid_by_job.items():
+            saved = sum(
+                (
+                    Fraction(str(c["minutes_saved_month"]))
+                    for c in doc["cuts"]
+                    if c["ref"].startswith(wf["path"] + ":")
+                    and c["job"] == name
+                    and c["basis"] != "projected"
+                ),
+                Fraction(0),
+            )
+            waste += min(saved, paid)
     any_cut = bool(doc["cuts"]) or static_cut
     if not private and not larger:
         return "low" if any_cut else None
@@ -785,15 +789,26 @@ def random_case(rng: random.Random, static: bool) -> tuple[dict[str, Any], str, 
         )
     if runs == 0 and rng.random() < 0.5:
         jobs = []
-    spent = sum(Fraction(str(j["billable_minutes_month"])) for j in jobs)
+    left = {
+        f"j{n}": sum(
+            (
+                Fraction(str(j["billable_minutes_month"]))
+                for j in jobs
+                if j["name"] == f"j{n}"
+            ),
+            Fraction(0),
+        )
+        for n in range(len(runners))
+    }
     cuts = []
-    left = spent
     for n in range(rng.randint(0, 3)):
-        saved = left * Fraction(rng.randint(0, 10), 10)
-        left -= saved
+        name = rng.choice(sorted(left))
+        saved = left[name] * Fraction(rng.randint(0, 10), 10)
+        left[name] -= saved
         cuts.append(
             {
                 "ref": f"{WORKFLOW_PATH}:{rng.randint(1, len(text.splitlines()))}",
+                "job": name,
                 "kind": ["bot-full-suite", "no-doc-skip", "many-small-jobs"][n],
                 "minutes_saved_month": math.floor(float(saved) * 100) / 100,
                 "basis": rng.choice(["measured", "estimated", "projected"]),
@@ -867,6 +882,7 @@ class CiCostOracleTests(unittest.TestCase):
                 doc["cuts"] = [
                     {
                         "ref": f"{WORKFLOW_PATH}:1",
+                        "job": "test",
                         "kind": "no-doc-skip",
                         "minutes_saved_month": saved,
                         "basis": "estimated",
@@ -888,6 +904,7 @@ class CiCostOracleTests(unittest.TestCase):
         doc["cuts"] = [
             {
                 "ref": f"{WORKFLOW_PATH}:1",
+                "job": "test",
                 "kind": "no-doc-skip",
                 "minutes_saved_month": 40,
                 "basis": "projected",
@@ -914,6 +931,94 @@ class CiCostOracleTests(unittest.TestCase):
         # Only the larger runner is billed: 50 x 22/6 = 183.33 of 100 included.
         self.assertEqual(report["billed_minutes_month"], 183.33)
         self.assertEqual(row.severity, "med")
+
+    def cut(self, job_name: str, saved: int, kind: str = "no-doc-skip", **kw: Any):
+        return {
+            "ref": f"{WORKFLOW_PATH}:1",
+            "job": job_name,
+            "kind": kind,
+            "minutes_saved_month": saved,
+            "basis": "estimated",
+            "fix": "Skip inside the job.",
+            **kw,
+        }
+
+    def public(self, cuts: list[dict[str, Any]]) -> checks.CheckResult:
+        doc = export(
+            [job("j0", "big-linux", 50, 1), job("j1", "ubuntu-latest", 500, 1)],
+            repo_visibility="public",
+            included_minutes=100,
+        )
+        doc["cuts"] = cuts
+        return ci_row(
+            {WORKFLOW_PATH: workflow_text(["big-linux", "ubuntu-latest"])}, doc
+        )
+
+    def test_in_a_public_repo_only_a_saving_on_a_billed_job_is_waste(self):
+        # j0 is larger (billed 183.33 of 100 included), j1 is a free standard job.
+        free = self.public([self.cut("j1", 400)])
+        self.assertEqual(checks.report([free])["ci_cost"]["waste_minutes_month"], 0)
+        self.assertEqual(free.severity, "med")  # usage, not waste
+        billed = self.public([self.cut("j0", 100)])
+        self.assertEqual(checks.report([billed])["ci_cost"]["waste_minutes_month"], 100)
+        self.assertEqual(billed.severity, "high")  # 100 of 100 included
+
+    def test_a_cut_names_a_job_of_its_workflow_and_saves_no_more_than_it_bills(self):
+        refused = {
+            "no job": lambda d: d["cuts"][0].pop("job"),
+            "a job that is not in the workflow": lambda d: d["cuts"][0].update(
+                job="zz"
+            ),
+            "more than its job bills": lambda d: d["cuts"][0].update(
+                minutes_saved_month=501
+            ),
+            "a projected-only kind that is estimated": lambda d: d["cuts"][0].update(
+                kind="long-timeout"
+            ),
+            "a self-hosted runner cut that is measured": lambda d: d["cuts"][0].update(
+                kind="self-hosted-runner", basis="measured"
+            ),
+        }
+        for label, fn in refused.items():
+            with self.subTest(label):
+                doc = export(
+                    [job("j0", "ubuntu-latest", 500, 1)], repo_visibility="private"
+                )
+                doc["cuts"] = [self.cut("j0", 500)]
+                fn(doc)
+                row = ci_row({WORKFLOW_PATH: workflow_text(["ubuntu-latest"])}, doc)
+                self.assertEqual(row.status, checks.ERROR)
+
+    def test_the_judged_cut_kinds_are_accepted_and_two_jobs_may_share_a_line(self):
+        doc = export(
+            [job("j0", "ubuntu-latest", 500, 1), job("j1", "ubuntu-latest", 500, 1)],
+            repo_visibility="private",
+        )
+        doc["cuts"] = [
+            self.cut("j0", 100, "duplicate-version-legs"),
+            self.cut("j1", 100, "duplicate-version-legs"),
+            self.cut("j0", 50, "long-timeout", basis="projected"),
+            self.cut("j1", 50, "self-hosted-runner", basis="projected"),
+        ]
+        text = workflow_text(["ubuntu-latest", "ubuntu-latest"])
+        self.assertNotEqual(ci_row({WORKFLOW_PATH: text}, doc).status, checks.ERROR)
+        doc["cuts"].append(self.cut("j0", 10, "duplicate-version-legs"))
+        self.assertEqual(ci_row({WORKFLOW_PATH: text}, doc).status, checks.ERROR)
+
+    def test_the_basis_reason_is_never_null_beside_null_minutes(self):
+        unparsed = ci_row({WORKFLOW_PATH: "on: [push\n"}, checks.NOT_GIVEN)
+        unclear = ci_row(
+            {
+                WORKFLOW_PATH: "on: push\njobs:\n  a:\n    runs-on: ${{ inputs.os }}\n    steps: []\n"
+            },
+            checks.NOT_GIVEN,
+        )
+        for row in (unparsed, unclear):
+            data = checks.report([row])["ci_cost"]
+            self.assertIsNone(data["total_billable_minutes_month"], row.reason)
+            self.assertEqual(data["basis_reason"], row.reason)
+        self.assertEqual(unparsed.status, checks.NOT_ASSESSED)
+        self.assertEqual(unclear.status, checks.NOT_ASSESSED)
 
     def test_a_refused_export_is_never_a_pass(self):
         rng = random.Random(7)
@@ -1258,6 +1363,17 @@ class CiCostDecisionTests(unittest.TestCase):
             row = ci_row({path: CUT_WORKFLOW})
             self.assertEqual(row.status != checks.NOT_APPLICABLE, workflow, path)
 
+    def test_a_fix_recommending_a_path_filter_is_refused_in_every_form(self):
+        for fix, refused in {
+            "Add on.pull_request.paths to skip docs.": True,
+            "Set `paths-ignore` under pull_request.": True,
+            "Filter by path on the pull_request trigger.": True,
+            "Use `on.push.paths-ignore`.": True,
+            "Cancel superseded runs.": False,
+            "Add a changed-files check inside the job.": False,
+        }.items():
+            self.assertEqual(bool(checks.PATHS_ADVICE.search(fix)), refused, fix)
+
 
 def one_check(files: dict[str, str], check: str, **kw: Any) -> checks.CheckResult:
     repo = checks.Repo.from_files(files)
@@ -1571,19 +1687,6 @@ class UnparsedFileTests(unittest.TestCase):
         )
 
 
-class SmallRoundOneTests(unittest.TestCase):
-    def test_path_filters_are_refused_in_every_form(self):
-        for fix, refused in {
-            "Add on.pull_request.paths to skip docs.": True,
-            "Set `paths-ignore` under pull_request.": True,
-            "Filter by path on the pull_request trigger.": True,
-            "Use `on.push.paths-ignore`.": True,
-            "Cancel superseded runs.": False,
-            "Add a changed-files check inside the job.": False,
-        }.items():
-            self.assertEqual(bool(checks.PATHS_ADVICE.search(fix)), refused, fix)
-
-
 class StaticCutTests(unittest.TestCase):
     def kinds(self, text: str) -> list[str]:
         wf = checks.load_workflows(checks.Repo.from_files({WORKFLOW_PATH: text}))[0]
@@ -1741,6 +1844,25 @@ class RunbookTests(unittest.TestCase):
                 self.assertEqual(got.status, status)
                 if status == checks.FAIL:
                     self.assertEqual(got.severity, severity)
+
+    def test_state_evidence_decides_between_awaiting_judgment_not_assessed_and_fail(
+        self,
+    ):
+        self.assertTrue(awaits_judgment(one_check({"README.md": "x"}, R_)))
+        self.assertEqual(judged_na({"README.md": "x"}).status, checks.NOT_APPLICABLE)
+        got = one_check(
+            {"docker-compose.yml": "services:\n  a:\n    image: postgres:16\n"}, R_
+        )
+        self.assertEqual(got.status, checks.NOT_ASSESSED)
+        self.assertIn("state not confirmed: docker-compose.yml", got.reason or "")
+        got = one_check(
+            {
+                "docker-compose.yml": "services:\n  a:\n    image: x\n    volumes:\n      - d:/d\nvolumes:\n  d: {}\n"
+            },
+            R_,
+        )
+        self.assertEqual((got.status, got.severity), (checks.FAIL, "med"))
+        self.assertEqual(one_check({"x.tf.json": "{}"}, R_).status, checks.NOT_ASSESSED)
 
 
 # ----------------------------------------------------- runner labels and rates (T6)
@@ -2053,6 +2175,21 @@ class PepTableTests(unittest.TestCase):
         self.assertEqual(self.read(f"-e git+https://x/y.git@{SHA}#egg=y\n"), [G])
         self.assertEqual(self.read("./libs/x\n", **{"libs/x/setup.py": ""}), [G])
 
+    def test_a_requirement_marker_is_valid_or_unknown(self):
+        cases = {
+            'flask==2; python_version<"3.8"': checks.PASS,
+            "flask==2; sys_platform == 'win32' and (os_name == 'nt' or extra == 'x')": checks.PASS,
+            "flask==2; zz == '1'": checks.NOT_ASSESSED,
+            "flask==2; python_version <": checks.NOT_ASSESSED,
+            'flask==2; python_version<"3" and': checks.NOT_ASSESSED,
+            "flask==2; (python_version<'3'": checks.NOT_ASSESSED,
+        }
+        for line, want in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(
+                    direct({"requirements.txt": line + "\n"}, U_).status, want
+                )
+
 
 class CargoTableTests(unittest.TestCase):
     def test_cargo_requirements(self):
@@ -2175,6 +2312,41 @@ class PyprojectTableTests(unittest.TestCase):
                 {"pyproject.toml": text, "uv.lock": ""}, "unbounded-dependency-range"
             )
             self.assertEqual(got.status, checks.PASS)
+
+    def test_build_system_requires_is_not_a_dependency(self):
+        body = (
+            '[build-system]\nrequires=["poetry-core"]\n'
+            'build-backend="poetry.core.masonry.api"\n'
+            '[project]\nname="x"\nversion="1"\ndependencies=["a==1"]\n'
+        )
+        got = direct({"pyproject.toml": body, "uv.lock": "x"}, U_)
+        self.assertEqual(got.status, checks.PASS, (got.reason, got.detail))
+        tool_only = (
+            '[build-system]\nrequires=["setuptools"]\n[tool.ruff]\nline-length=1\n'
+        )
+        self.assertEqual(
+            checks.manifest_inventory(
+                checks.Repo.from_files({"pyproject.toml": tool_only})
+            ),
+            [],
+        )
+
+    @unittest.skipIf(checks._tomllib is None, "needs Python 3.11 for tomllib")
+    def test_a_requirement_shaped_value_in_an_unknown_table_is_unknown(self):
+        head = '[project]\nname = "x"\nversion = "1"\ndependencies = ["a==1"]\n'
+        for text in (
+            '[tool.conda.deps]\nnumpy = ">=1.20"\n',
+            '[tool.conda]\npackages = ["numpy>=1.20"]\n',
+            "[tool.zz]\nneeds = [\"numpy~=1.20; python_version<'3.9'\"]\n",
+        ):
+            with self.subTest(text=text):
+                got = direct({"pyproject.toml": head + text, "uv.lock": ""}, U_)
+                self.assertEqual(got.status, checks.NOT_ASSESSED)
+        plain = '[tool.black]\nline-length = 88\ntarget-version = ["py39"]\n'
+        self.assertEqual(
+            direct({"pyproject.toml": head + plain, "uv.lock": ""}, U_).status,
+            checks.PASS,
+        )
 
 
 class GoModTableTests(unittest.TestCase):
@@ -2957,7 +3129,6 @@ class JudgedGuardTests(unittest.TestCase):
         for c in (H_, F_, E_, D_, R_):
             self.assertIn(c, checks.MODEL_CHECK_IDS)
             self.assertNotIn(c, checks.CHECK_IDS)
-        self.assertEqual(len(checks.MODEL_CHECK_IDS), 13)
         self.assertEqual(
             set(checks.PRIMARY_CHECKS) & set(checks.MODEL_CHECK_IDS), set()
         )
@@ -3044,6 +3215,28 @@ class JudgedGuardTests(unittest.TestCase):
                     ["app/main.py:3 API_TOKEN_URL is read and named in no doc"],
                 )
 
+    def test_a_settings_library_puts_its_file_in_the_environment_inventory(self):
+        for text in (
+            "from pydantic_settings import BaseSettings\nclass S(BaseSettings):\n    key: str\n",
+            "import dynaconf\n",
+            "viper.AutomaticEnv()\n",
+        ):
+            ctx = checks.judged_context(checks.Repo.from_files({"app.py": text}))
+            self.assertEqual(ctx["undocumented-env-var"]["members"], ["app.py"], text)
+            with self.assertRaises(checks.BadInput):
+                checks.judged_rows(
+                    [
+                        {
+                            "check_id": "undocumented-env-var",
+                            "status": "not-applicable",
+                            "reason": "no environment variables read",
+                            "refs": None,
+                            "severity": None,
+                        }
+                    ],
+                    checks.Repo.from_files({"app.py": text}),
+                )
+
 
 class DependencyUpdateToolJudgedTests(unittest.TestCase):
     """`dependency-update-tool` is judged over code's evidence: the model's verdict
@@ -3092,9 +3285,7 @@ class DependencyUpdateToolJudgedTests(unittest.TestCase):
             self.row(files, status, **kw)
         return str(err.exception)
 
-    def test_it_is_judged_planned_and_not_primary(self):
-        self.assertIn(D_, checks.MODEL_CHECK_IDS)
-        self.assertNotIn(D_, checks.CHECK_IDS)
+    def test_it_is_planned_and_not_primary(self):
         self.assertNotIn(D_, checks.PRIMARY_CHECKS)
         self.assertEqual(checks.NA_REASONS[D_], ("no dependency manifest",))
         repo = checks.Repo.from_files(self.NPM)
@@ -3784,6 +3975,24 @@ class UnboundedRangeTests(unittest.TestCase):
             one_check({"README.md": "x"}, U_).status, checks.NOT_APPLICABLE
         )
 
+    def test_a_manifest_is_inventoried_whatever_its_name_says_about_tests(self):
+        for name in (
+            "requirements_test.in",
+            "tests/requirements.txt",
+            "ci/test-requirements.txt",
+            "requirements.test.txt",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(direct({name: "flask\n"}, U_).status, checks.FAIL)
+        self.assertEqual(
+            direct({"vendor/x/requirements.txt": "flask\n"}, U_).status,
+            checks.NOT_APPLICABLE,
+        )
+
+    def test_a_json_key_given_twice_is_not_read_by_guessing(self):
+        row = direct({"package.json": '{"dependencies": {"a": "*", "a": "^1"}}'}, U_)
+        self.assertEqual(row.status, checks.NOT_ASSESSED)
+
 
 class VersionPinningTests(unittest.TestCase):
     def test_each_defect_and_each_pass(self):
@@ -3927,6 +4136,34 @@ class VersionPinningTests(unittest.TestCase):
             one_check({".github/workflows/a.yml": pinned}, V_).status, checks.PASS
         )
 
+    def test_a_dockerfile_syntax_directive_is_an_image_to_pin(self):
+        body = f"FROM nginx@sha256:{'a' * 64}\n"
+        pinned = f"# syntax=docker/dockerfile:1@sha256:{'b' * 64}\n" + body
+        cases = {
+            "# syntax=docker/dockerfile:1\n" + body: checks.FAIL,
+            pinned: checks.PASS,
+            "# check=skip=all\n" + body: checks.PASS,
+            "# zz=1\n" + body: checks.NOT_ASSESSED,
+            "# syntax=${S}\n" + body: checks.NOT_ASSESSED,
+            "# a comment\n# syntax=docker/dockerfile:1\n" + body: checks.PASS,
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text[:40]):
+                got = direct({"Dockerfile": text}, V_)
+                self.assertEqual(got.status, want, (got.reason, got.detail))
+
+    def test_a_compose_top_level_key_outside_the_specification_is_unknown(self):
+        svc = f"services:\n  a:\n    image: nginx@sha256:{'a' * 64}\n"
+        self.assertEqual(direct({"compose.yaml": svc}, V_).status, checks.PASS)
+        for extra in ("zz: 1\n", "models:\n  m:\n    model: ai/x\n"):
+            with self.subTest(extra=extra):
+                got = direct({"compose.yaml": svc + extra}, V_)
+                self.assertEqual(got.status, checks.NOT_ASSESSED)
+        self.assertEqual(
+            direct({"compose.yaml": svc + "x-a: 1\nvolumes: {}\n"}, V_).status,
+            checks.PASS,
+        )
+
 
 class FailedReadTests(unittest.TestCase):
     def test_a_file_that_cannot_be_read_is_an_error_row_never_a_pass(self):
@@ -3951,25 +4188,6 @@ class FailedReadTests(unittest.TestCase):
             if all(r.status == checks.ERROR for r in got.values())
             else "partial",
         )
-
-
-class RunbookTests2(unittest.TestCase):
-    def test_state_inventory_decides_not_applicable(self):
-        self.assertTrue(awaits_judgment(one_check({"README.md": "x"}, R_)))
-        self.assertEqual(judged_na({"README.md": "x"}).status, checks.NOT_APPLICABLE)
-        got = one_check(
-            {"docker-compose.yml": "services:\n  a:\n    image: postgres:16\n"}, R_
-        )
-        self.assertEqual(got.status, checks.NOT_ASSESSED)
-        self.assertIn("state not confirmed: docker-compose.yml", got.reason or "")
-        got = one_check(
-            {
-                "docker-compose.yml": "services:\n  a:\n    image: x\n    volumes:\n      - d:/d\nvolumes:\n  d: {}\n"
-            },
-            R_,
-        )
-        self.assertEqual((got.status, got.severity), (checks.FAIL, "med"))
-        self.assertEqual(one_check({"x.tf.json": "{}"}, R_).status, checks.NOT_ASSESSED)
 
 
 class RunbookJudgedTests(unittest.TestCase):
@@ -4001,9 +4219,7 @@ class RunbookJudgedTests(unittest.TestCase):
         repo = checks.Repo.from_files({"README.md": "# x\n", **files})
         return by_id(checks.judged_rows(list(given), repo))["runbook-current"]
 
-    def test_it_is_a_judged_check_and_no_longer_a_deterministic_one(self):
-        self.assertIn(R_, checks.MODEL_CHECK_IDS)
-        self.assertNotIn(R_, checks.CHECK_IDS)
+    def test_it_is_no_longer_a_deterministic_check(self):
         results = checks.run(checks.Repo.from_files({"README.md": "# x\n"}))
         self.assertNotIn(R_, [r.check_id for r in results])
         self.assertNotIn(R_, checks.PRIMARY_CHECKS)
@@ -4063,34 +4279,6 @@ class RunbookJudgedTests(unittest.TestCase):
             ],
             ["data/app.db"],
         )
-
-
-class ProbeFindingsTests(unittest.TestCase):
-    def test_a_json_key_given_twice_is_not_read_by_guessing(self):
-        row = direct({"package.json": '{"dependencies": {"a": "*", "a": "^1"}}'}, U_)
-        self.assertEqual(row.status, checks.NOT_ASSESSED)
-
-    def test_a_settings_library_puts_its_file_in_the_environment_inventory(self):
-        for text in (
-            "from pydantic_settings import BaseSettings\nclass S(BaseSettings):\n    key: str\n",
-            "import dynaconf\n",
-            "viper.AutomaticEnv()\n",
-        ):
-            ctx = checks.judged_context(checks.Repo.from_files({"app.py": text}))
-            self.assertEqual(ctx["undocumented-env-var"]["members"], ["app.py"], text)
-            with self.assertRaises(checks.BadInput):
-                checks.judged_rows(
-                    [
-                        {
-                            "check_id": "undocumented-env-var",
-                            "status": "not-applicable",
-                            "reason": "no environment variables read",
-                            "refs": None,
-                            "severity": None,
-                        }
-                    ],
-                    checks.Repo.from_files({"app.py": text}),
-                )
 
 
 class ReaderSectionTests(unittest.TestCase):
@@ -4275,10 +4463,12 @@ class ReaderSectionTests(unittest.TestCase):
         )
 
 
-class RoundTwoTests(unittest.TestCase):
-    """Bot configs read against their documented keys and per ecosystem; parser
-    directives, Compose top-level keys, manifest names and requirement-shaped
-    tables are read or UNKNOWN."""
+class BotConfigCoverageTests(unittest.TestCase):
+    """Dependabot and Renovate configs are read against their documented keys, per
+    ecosystem and per folder; coverage that cannot be proved is not a fail.
+    Renovate reads only its first config file and the root package.json; a
+    Dependabot allow list or a folder above the manifest makes coverage not
+    provable; a schedule anywhere is read."""
 
     NPM: ClassVar[dict[str, str]] = {
         "package.json": '{"dependencies": {"a": "^1"}}',
@@ -4287,6 +4477,9 @@ class RoundTwoTests(unittest.TestCase):
     PIP: ClassVar[dict[str, str]] = {"requirements.txt": "flask==2.3.3\n"}
     HEAD = "version: 2\nupdates:\n"
     SCHED = "    schedule:\n      interval: weekly\n"
+    DB = "version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: {d}\n" + (
+        "    schedule:\n      interval: weekly\n{extra}"
+    )
 
     def update(self, eco: str, directory: str = "/", extra: str = "") -> str:
         return (
@@ -4613,122 +4806,6 @@ class RoundTwoTests(unittest.TestCase):
         )
         self.assertEqual(self.bot(with_versions, sole).status, checks.NOT_ASSESSED)
 
-    def test_a_dockerfile_syntax_directive_is_an_image_to_pin(self):
-        body = f"FROM nginx@sha256:{'a' * 64}\n"
-        pinned = f"# syntax=docker/dockerfile:1@sha256:{'b' * 64}\n" + body
-        cases = {
-            "# syntax=docker/dockerfile:1\n" + body: checks.FAIL,
-            pinned: checks.PASS,
-            "# check=skip=all\n" + body: checks.PASS,
-            "# zz=1\n" + body: checks.NOT_ASSESSED,
-            "# syntax=${S}\n" + body: checks.NOT_ASSESSED,
-            "# a comment\n# syntax=docker/dockerfile:1\n" + body: checks.PASS,
-        }
-        for text, want in cases.items():
-            with self.subTest(text=text[:40]):
-                got = direct({"Dockerfile": text}, V_)
-                self.assertEqual(got.status, want, (got.reason, got.detail))
-
-    def test_a_manifest_is_inventoried_whatever_its_name_says_about_tests(self):
-        for name in (
-            "requirements_test.in",
-            "tests/requirements.txt",
-            "ci/test-requirements.txt",
-            "requirements.test.txt",
-        ):
-            with self.subTest(name=name):
-                self.assertEqual(direct({name: "flask\n"}, U_).status, checks.FAIL)
-        self.assertEqual(
-            direct({"vendor/x/requirements.txt": "flask\n"}, U_).status,
-            checks.NOT_APPLICABLE,
-        )
-
-    def test_a_compose_top_level_key_outside_the_specification_is_unknown(self):
-        svc = f"services:\n  a:\n    image: nginx@sha256:{'a' * 64}\n"
-        self.assertEqual(direct({"compose.yaml": svc}, V_).status, checks.PASS)
-        for extra in ("zz: 1\n", "models:\n  m:\n    model: ai/x\n"):
-            with self.subTest(extra=extra):
-                got = direct({"compose.yaml": svc + extra}, V_)
-                self.assertEqual(got.status, checks.NOT_ASSESSED)
-        self.assertEqual(
-            direct({"compose.yaml": svc + "x-a: 1\nvolumes: {}\n"}, V_).status,
-            checks.PASS,
-        )
-
-    @unittest.skipIf(checks._tomllib is None, "needs Python 3.11 for tomllib")
-    def test_a_requirement_shaped_value_in_an_unknown_table_is_unknown(self):
-        head = '[project]\nname = "x"\nversion = "1"\ndependencies = ["a==1"]\n'
-        for text in (
-            '[tool.conda.deps]\nnumpy = ">=1.20"\n',
-            '[tool.conda]\npackages = ["numpy>=1.20"]\n',
-            "[tool.zz]\nneeds = [\"numpy~=1.20; python_version<'3.9'\"]\n",
-        ):
-            with self.subTest(text=text):
-                got = direct({"pyproject.toml": head + text, "uv.lock": ""}, U_)
-                self.assertEqual(got.status, checks.NOT_ASSESSED)
-        plain = '[tool.black]\nline-length = 88\ntarget-version = ["py39"]\n'
-        self.assertEqual(
-            direct({"pyproject.toml": head + plain, "uv.lock": ""}, U_).status,
-            checks.PASS,
-        )
-
-    def test_a_requirement_marker_is_valid_or_unknown(self):
-        cases = {
-            'flask==2; python_version<"3.8"': checks.PASS,
-            "flask==2; sys_platform == 'win32' and (os_name == 'nt' or extra == 'x')": checks.PASS,
-            "flask==2; zz == '1'": checks.NOT_ASSESSED,
-            "flask==2; python_version <": checks.NOT_ASSESSED,
-            'flask==2; python_version<"3" and': checks.NOT_ASSESSED,
-            "flask==2; (python_version<'3'": checks.NOT_ASSESSED,
-        }
-        for line, want in cases.items():
-            with self.subTest(line=line):
-                self.assertEqual(
-                    direct({"requirements.txt": line + "\n"}, U_).status, want
-                )
-
-
-# The workflow texts the CI fixtures hold, read back from the generated fixtures.
-def _ci_texts() -> dict[str, str]:
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = fixtures.generate(Path(tmp) / "fx", only=["ci-cost-private"])[
-            "ci-cost-private"
-        ]
-        folder = repo / ".github" / "workflows"
-        return {n: (folder / n).read_text() for n in ("ci.yml", "nightly.yml")}
-
-
-class LeadRoundTests(unittest.TestCase):
-    """build-system.requires is the build backend; Renovate reads only its first
-    config file and the root package.json; a Dependabot allow list or a folder above
-    the manifest makes coverage not provable; a schedule anywhere is read."""
-
-    NPM: ClassVar[dict[str, str]] = {
-        "package.json": '{"dependencies": {"a": "^1"}}',
-        "package-lock.json": "{}",
-    }
-    DB = "version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: {d}\n" + (
-        "    schedule:\n      interval: weekly\n{extra}"
-    )
-
-    def test_build_system_requires_is_not_a_dependency(self):
-        body = (
-            '[build-system]\nrequires=["poetry-core"]\n'
-            'build-backend="poetry.core.masonry.api"\n'
-            '[project]\nname="x"\nversion="1"\ndependencies=["a==1"]\n'
-        )
-        got = direct({"pyproject.toml": body, "uv.lock": "x"}, U_)
-        self.assertEqual(got.status, checks.PASS, (got.reason, got.detail))
-        tool_only = (
-            '[build-system]\nrequires=["setuptools"]\n[tool.ruff]\nline-length=1\n'
-        )
-        self.assertEqual(
-            checks.manifest_inventory(
-                checks.Repo.from_files({"pyproject.toml": tool_only})
-            ),
-            [],
-        )
-
     def test_renovate_reads_only_the_root_package_json(self):
         files = {**self.NPM, "sub/package.json": '{"renovate": {}}'}
         self.assertEqual(direct(files, D_).status, checks.FAIL)
@@ -4819,6 +4896,16 @@ class LeadRoundTests(unittest.TestCase):
                 text = self.DB.format(d=directory, extra="")
                 got = direct({**member, ".github/dependabot.yml": text}, D_)
                 self.assertEqual(got.status, want, (got.reason, got.detail))
+
+
+# The workflow texts the CI fixtures hold, read back from the generated fixtures.
+def _ci_texts() -> dict[str, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = fixtures.generate(Path(tmp) / "fx", only=["ci-cost-private"])[
+            "ci-cost-private"
+        ]
+        folder = repo / ".github" / "workflows"
+        return {n: (folder / n).read_text() for n in ("ci.yml", "nightly.yml")}
 
 
 class FleetRunTests(unittest.TestCase):

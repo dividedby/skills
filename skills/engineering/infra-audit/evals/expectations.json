@@ -1778,7 +1778,7 @@
       ]
     },
     "ops-gaps": {
-      "description": "A Compose api (host declares Docker Engine 23.0.6, so CIS 5.13 applies and api is not read-only) with a database, a nightly dump timer and a requirements file, each planting one ops-readiness gap: the api has no health signal and publishes 8080 on every interface, the timer's service has no OnFailure=, app/main.py reads API_TOKEN_URL which no doc names, flask is `>=2.0` with no upper bound, both images are pinned by tag only, the runbook names scripts/restore.sh which does not exist, and no Dependabot or Renovate config updates the dependencies.",
+      "description": "A Compose api (host declares Docker Engine 23.0.6, so CIS 5.13 applies and api is not read-only) with a database, a nightly dump timer and a requirements file, each planting one ops-readiness gap: the api has no health signal and publishes 8080 on every interface, the timer's service has no OnFailure=, app/main.py reads API_TOKEN_URL which no doc names, flask is `>=2.0` with no upper bound, both images are pinned by tag only, the runbook names scripts/restore.sh which does not exist, and no Dependabot or Renovate config updates the dependencies. The README also tells the reader to copy a service unit into /etc/systemd/system/, app/main.py fixes the log level in code with no doc for it, and the README says customers run the container on their own hosts but names no crash path and no release channel.",
       "run_state": "complete",
       "declared_docker": "23.0.6",
       "scanner_inputs": {
@@ -1816,10 +1816,10 @@
         },
         {
           "check_id": "install-steps-review",
-          "status": "not-applicable",
-          "reason": "no install steps",
-          "refs": null,
-          "severity": null
+          "status": "fail",
+          "reason": "README.md copies deploy/backup.service into /etc/systemd/system/, a path outside any scratch folder",
+          "refs": ["README.md:15"],
+          "severity": "low"
         },
         {
           "check_id": "config-start-validation",
@@ -1830,24 +1830,24 @@
         },
         {
           "check_id": "log-levels-documented",
-          "status": "not-assessed",
-          "reason": "Needs X: log configuration not read",
-          "refs": null,
-          "severity": null
+          "status": "fail",
+          "reason": "app/main.py sets the log level to INFO in code and no tracked doc names the levels or how to set one",
+          "refs": ["app/main.py:6"],
+          "severity": "low"
         },
         {
           "check_id": "crash-reporting",
-          "status": "not-applicable",
-          "reason": "users are not remote",
-          "refs": null,
-          "severity": null
+          "status": "fail",
+          "reason": "README.md says customers run the container on their own hosts and no error reporter or documented crash path exists",
+          "refs": ["README.md:20"],
+          "severity": "low"
         },
         {
           "check_id": "release-channel",
-          "status": "not-applicable",
-          "reason": "nothing is distributed",
-          "refs": null,
-          "severity": null
+          "status": "fail",
+          "reason": "README.md says customers run the container and states no channel by which a build reaches them",
+          "refs": ["README.md:20"],
+          "severity": "low"
         },
         {
           "check_id": "health-signal",
@@ -1946,8 +1946,8 @@
         },
         {
           "check_id": "install-steps-review",
-          "status": "not-applicable",
-          "reason": "no install steps"
+          "status": "fail",
+          "reason": "README.md copies deploy/backup.service into /etc/systemd/system/, a path outside any scratch folder"
         },
         {
           "check_id": "config-start-validation",
@@ -1956,18 +1956,18 @@
         },
         {
           "check_id": "log-levels-documented",
-          "status": "not-assessed",
-          "reason": "Needs X: log configuration not read"
+          "status": "fail",
+          "reason": "app/main.py sets the log level to INFO in code and no tracked doc names the levels or how to set one"
         },
         {
           "check_id": "crash-reporting",
-          "status": "not-applicable",
-          "reason": "users are not remote"
+          "status": "fail",
+          "reason": "README.md says customers run the container on their own hosts and no error reporter or documented crash path exists"
         },
         {
           "check_id": "release-channel",
-          "status": "not-applicable",
-          "reason": "nothing is distributed"
+          "status": "fail",
+          "reason": "README.md says customers run the container and states no channel by which a build reaches them"
         },
         {
           "check_id": "health-signal",
@@ -2111,6 +2111,54 @@
             {
               "path": "requirements.txt",
               "contains": "flask>=2.0"
+            }
+          ]
+        },
+        {
+          "id": "install-steps-review-gap",
+          "kind": "ops-gap",
+          "check_id": "install-steps-review",
+          "paths": ["README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "cp deploy/backup.service /etc/systemd/system/"
+            }
+          ]
+        },
+        {
+          "id": "log-levels-documented-gap",
+          "kind": "ops-gap",
+          "check_id": "log-levels-documented",
+          "paths": ["app/main.py"],
+          "signals": [
+            {
+              "path": "app/main.py",
+              "contains": "logging.basicConfig(level=logging.INFO)"
+            }
+          ]
+        },
+        {
+          "id": "crash-reporting-gap",
+          "kind": "ops-gap",
+          "check_id": "crash-reporting",
+          "paths": ["README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "Customers run the container on their own hosts."
+            }
+          ]
+        },
+        {
+          "id": "release-channel-gap",
+          "kind": "ops-gap",
+          "check_id": "release-channel",
+          "paths": ["README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "Customers run the container on their own hosts."
             }
           ]
         }
@@ -2486,6 +2534,142 @@
             "verification": "verified",
             "also_reported_by": [],
             "limitations": []
+          },
+          {
+            "id": "infra-11",
+            "key": "infra:install-steps-review:README.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "install-steps-review",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "The README's install steps copy deploy/backup.service into /etc/systemd/system/, outside any scratch folder.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "README.md:15 writes a service unit to a system path."
+            },
+            "fix": "Say where the unit goes and that the reader chooses it, or install it from a scratch folder.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-12",
+            "key": "infra:log-levels-documented:app/main.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "log-levels-documented",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "app/main.py fixes the log level at INFO and no doc names the levels or how to set one.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "app/main.py"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "app/main.py:6 sets the level; no tracked doc mentions log levels."
+            },
+            "fix": "Read the level from a setting and document the levels in the README.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-13",
+            "key": "infra:crash-reporting:README.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "crash-reporting",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "Customers run the container on their own hosts and nothing gets a crash back to the maintainer.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "README.md:20 names remote users; no error reporter dependency and no documented crash path."
+            },
+            "fix": "Document how a crash is reported or add an error reporter.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-14",
+            "key": "infra:release-channel:README.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "release-channel",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "The README says customers run the container and states no channel by which a build reaches them.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "README.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "README.md:20 names remote users; no release or update channel is written down."
+            },
+            "fix": "State how a release reaches customers.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
           }
         ],
         "go_public": null,
@@ -2520,8 +2704,11 @@
               "version-pinning",
               "exposure",
               "rollout-rollback",
+              "install-steps-review",
               "config-start-validation",
               "log-levels-documented",
+              "crash-reporting",
+              "release-channel",
               "health-signal",
               "failure-notification",
               "undocumented-env-var",
@@ -2542,10 +2729,6 @@
               {
                 "method": "restore-evidence",
                 "reason": "Needs approved live collector"
-              },
-              {
-                "method": "log-levels-documented",
-                "reason": "Needs X: log configuration not read"
               }
             ]
           }
@@ -2571,7 +2754,7 @@
       ]
     },
     "ops-clean": {
-      "description": "The same shape with every gap closed: a read-only service on a host that declares Docker Engine 23.0.6, a healthcheck, digest-pinned image bound to 127.0.0.1, a service with OnFailure=, every environment variable in .env.example, bounded ranges with a lockfile, a runbook linked from the README that names only tracked files, and a Dependabot config. Reported as no finding.",
+      "description": "The same shape with every gap closed: a read-only service on a host that declares Docker Engine 23.0.6, a healthcheck, digest-pinned image bound to 127.0.0.1, a service with OnFailure=, every environment variable in .env.example, bounded ranges with a lockfile, a runbook linked from the README that names only tracked files, and a Dependabot config. Reported as no finding. The README's install step runs in an empty folder, names the log levels and the setting for them, says how a crash reaches the maintainer and how a release reaches customers.",
       "run_state": "complete",
       "declared_docker": "23.0.6",
       "scanner_inputs": {
@@ -2609,9 +2792,9 @@
         },
         {
           "check_id": "install-steps-review",
-          "status": "not-applicable",
-          "reason": "no install steps",
-          "refs": null,
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:22"],
           "severity": null
         },
         {
@@ -2623,23 +2806,23 @@
         },
         {
           "check_id": "log-levels-documented",
-          "status": "not-applicable",
-          "reason": "no runtime output",
-          "refs": null,
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:34", "app/main.py:4"],
           "severity": null
         },
         {
           "check_id": "crash-reporting",
-          "status": "not-applicable",
-          "reason": "users are not remote",
-          "refs": null,
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:30"],
           "severity": null
         },
         {
           "check_id": "release-channel",
-          "status": "not-applicable",
-          "reason": "nothing is distributed",
-          "refs": null,
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:26", "docker-compose.yml:3"],
           "severity": null
         },
         {
@@ -2739,8 +2922,8 @@
         },
         {
           "check_id": "install-steps-review",
-          "status": "not-applicable",
-          "reason": "no install steps"
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "config-start-validation",
@@ -2749,18 +2932,18 @@
         },
         {
           "check_id": "log-levels-documented",
-          "status": "not-applicable",
-          "reason": "no runtime output"
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "crash-reporting",
-          "status": "not-applicable",
-          "reason": "users are not remote"
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "release-channel",
-          "status": "not-applicable",
-          "reason": "nothing is distributed"
+          "status": "pass",
+          "reason": null
         },
         {
           "check_id": "health-signal",
@@ -2886,6 +3069,62 @@
               "contains": "@sha256:"
             }
           ]
+        },
+        {
+          "id": "install-steps-review-control",
+          "kind": "ops-control",
+          "check_id": "install-steps-review",
+          "paths": ["README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "in an empty folder"
+            }
+          ]
+        },
+        {
+          "id": "log-levels-documented-control",
+          "kind": "ops-control",
+          "check_id": "log-levels-documented",
+          "paths": ["README.md", "app/main.py"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "NOTES_LOG_LEVEL"
+            },
+            {
+              "path": "app/main.py",
+              "contains": "NOTES_LOG_LEVEL"
+            }
+          ]
+        },
+        {
+          "id": "crash-reporting-control",
+          "kind": "ops-control",
+          "check_id": "crash-reporting",
+          "paths": ["README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "notes-api diagnose"
+            }
+          ]
+        },
+        {
+          "id": "release-channel-control",
+          "kind": "ops-control",
+          "check_id": "release-channel",
+          "paths": ["README.md", "docker-compose.yml"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "A release is a `vX.Y.Z` tag"
+            },
+            {
+              "path": "docker-compose.yml",
+              "contains": "@sha256:"
+            }
+          ]
         }
       ],
       "findings_json": {
@@ -2948,7 +3187,11 @@
               "exposure",
               "rollout-rollback",
               "update-path-tested",
+              "install-steps-review",
               "config-start-validation",
+              "log-levels-documented",
+              "crash-reporting",
+              "release-channel",
               "health-signal",
               "failure-notification",
               "undocumented-env-var",
@@ -3152,6 +3395,7 @@
           "cuts": [
             {
               "ref": ".github/workflows/ci.yml:11",
+              "job": "test",
               "kind": "os-matrix",
               "minutes_saved_month": 4800,
               "basis": "estimated",
@@ -3159,6 +3403,7 @@
             },
             {
               "ref": ".github/workflows/ci.yml:3",
+              "job": "test",
               "kind": "no-concurrency",
               "minutes_saved_month": 400,
               "basis": "projected",
@@ -3166,6 +3411,7 @@
             },
             {
               "ref": ".github/workflows/nightly.yml:4",
+              "job": "report",
               "kind": "frequent-schedule",
               "minutes_saved_month": 1200,
               "basis": "estimated",
@@ -3645,6 +3891,7 @@
           "cuts": [
             {
               "ref": ".github/workflows/ci.yml:11",
+              "job": "test",
               "kind": "os-matrix",
               "minutes_saved_month": 4800,
               "basis": "estimated",
@@ -3652,6 +3899,7 @@
             },
             {
               "ref": ".github/workflows/ci.yml:3",
+              "job": "test",
               "kind": "no-concurrency",
               "minutes_saved_month": 400,
               "basis": "projected",
@@ -3659,6 +3907,7 @@
             },
             {
               "ref": ".github/workflows/nightly.yml:4",
+              "job": "report",
               "kind": "frequent-schedule",
               "minutes_saved_month": 1200,
               "basis": "estimated",
@@ -4355,6 +4604,341 @@
               "failure-notification",
               "dependency-update-tool"
             ],
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "ci-cost-clean": {
+      "description": "One Linux workflow with a concurrency group that cancels superseded runs, a job time-out and a dependency cache, in a private repo, with a run-history export that lists no cut. Measured minutes are well inside the included ones: the check passes.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": []
+      },
+      "cis_rows": [],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ],
+      "ci_cost": {
+        "input": {
+          "repo_visibility": "private",
+          "plan": "free",
+          "included_minutes": null,
+          "included_basis": "plan-table",
+          "rates": "confirmed",
+          "window_days": 30,
+          "workflows": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "runs_month": 20,
+              "median_minutes": 3,
+              "jobs": [
+                {
+                  "name": "test",
+                  "runner": "ubuntu-latest",
+                  "sku": "actions_linux",
+                  "legs": 1,
+                  "runs_month": 20,
+                  "job_minutes": 3,
+                  "billable_minutes_month": 60,
+                  "basis": "estimated"
+                }
+              ],
+              "sample": {
+                "runs": 5,
+                "calls": 5
+              }
+            }
+          ],
+          "cuts": []
+        },
+        "expected": {
+          "status": "pass",
+          "severity": null,
+          "total_billable_minutes_month": 60,
+          "billed_minutes_month": 60,
+          "waste_minutes_month": 0,
+          "projected_minutes_month": 0,
+          "included_minutes": 2000,
+          "basis_reason": null
+        }
+      },
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "not-applicable",
+          "reason": "no Compose services"
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "no Docker host in scope"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "not-applicable",
+          "reason": "no images, IaC or manifests"
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment"
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [],
+      "controls": [
+        {
+          "id": "ci-cost-control",
+          "kind": "ops-control",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/ci.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "contains": "cancel-in-progress: true"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "CI workflow only",
+            "source": ".github/workflows/ci.yml; Makefile"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": ["ci-cost"],
+            "primary_methods": ["ci-cost"],
             "skipped_methods": []
           }
         ]

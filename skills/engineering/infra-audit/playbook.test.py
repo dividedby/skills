@@ -201,7 +201,12 @@ class FixtureResultTests(FixtureCase):
         self.assertEqual(listed, 2)
 
     def test_the_ci_cost_figures_are_the_expected_ones(self):
-        for name in ("ci-cost-private", "ci-cost-public", "ci-cost-static"):
+        for name in (
+            "ci-cost-private",
+            "ci-cost-public",
+            "ci-cost-static",
+            "ci-cost-clean",
+        ):
             want = FIXTURE_EXPECTATIONS[name]["ci_cost"]["expected"]
             report = checks.report(self.run_checks(name))["ci_cost"]
             with self.subTest(name):

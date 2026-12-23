@@ -2050,18 +2050,9 @@ def npm_state(spec: Any) -> tuple[str, str]:
     return UNKNOWN, "a spec this check does not read"
 
 
-def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"key {key!r} given twice")  # which one wins is a guess
-        out[key] = value
-    return out
-
-
 def strict_json(text: str) -> Any:
     """JSON with no key given twice: the reader never guesses which one a tool takes."""
-    return json.loads(text, object_pairs_hook=_once)
+    return json.loads(text, object_pairs_hook=_contract.once_each)
 
 
 def read_package_json(path: str, text: str) -> list[Member]:
@@ -5351,7 +5342,17 @@ STATIC_CUT_KINDS = (
 # Cuts only a reader of the run data can see. None is `paths` or `paths-ignore`:
 # the fleet rule keeps the always-reporting `ci-ok` job and never skips a
 # pull_request workflow by path.
-MODEL_CUT_KINDS = ("bot-full-suite", "no-doc-skip", "many-small-jobs")
+MODEL_CUT_KINDS = (
+    "bot-full-suite",
+    "no-doc-skip",
+    "many-small-jobs",
+    "duplicate-version-legs",
+    "long-timeout",
+    "self-hosted-runner",
+)
+# These two rest on a change nobody has made (a shorter time-out, a runner of one's
+# own), so their saving is a projection and nothing else.
+PROJECTED_ONLY_KINDS = ("long-timeout", "self-hosted-runner")
 CUT_KINDS = STATIC_CUT_KINDS + MODEL_CUT_KINDS
 PATHS_ADVICE = re.compile(
     r"(?i)\bpaths(?:-ignore)?\s*:|\bpaths-ignore\b|\bpath filters?\b|\.paths\b"
@@ -5853,6 +5854,7 @@ class CiWorkflow:
 class CiCut:
     path: str
     line: int
+    job: str
     kind: str
     saved: Fraction
     basis: str
@@ -5899,7 +5901,9 @@ _CI_JOB_KEYS = frozenset(
     ]
 )
 _CI_SAMPLE_KEYS = frozenset({"runs", "calls"})
-_CI_CUT_KEYS = frozenset(["ref", "kind", "minutes_saved_month", "basis", "fix"])
+_CI_CUT_KEYS = frozenset(
+    ["ref", "job", "kind", "minutes_saved_month", "basis", "fix"]
+)
 _CI_REF = re.compile(r"(.+?):([1-9][0-9]*)(?::[1-9][0-9]*)?")
 
 
@@ -6059,7 +6063,16 @@ def parse_ci_cost(
         path, line = match.group(1), int(match.group(2))
         if path not in found or line > len(found[path]):
             raise BadInput(f"{where}.ref is not a line of a workflow in the repo")
+        job = _contract.text(row["job"], f"{where}.job")
+        known = {j.name for w in workflows if w.path == path for j in w.jobs}
+        if plans and path in plans:
+            known |= set(plans[path].jobs)
+        if job not in known:
+            raise BadInput(f"{where}.job {job} is not a job of {path}")
         kind = _enum(row["kind"], CUT_KINDS, f"{where}.kind")
+        basis = _enum(row["basis"], CUT_BASES, f"{where}.basis")
+        if kind in PROJECTED_ONLY_KINDS and basis != "projected":
+            raise BadInput(f"{where}.basis of a {kind} cut is projected")
         if (
             kind in STATIC_CUT_KINDS
             and static is not None
@@ -6076,20 +6089,25 @@ def parse_ci_cost(
             CiCut(
                 path,
                 line,
+                job,
                 kind,
                 _number(row["minutes_saved_month"], f"{where}.minutes_saved_month"),
-                _enum(row["basis"], CUT_BASES, f"{where}.basis"),
+                basis,
                 fix,
             )
         )
-    _contract.once([f"{c.path}:{c.line}:{c.kind}" for c in cuts], "cut")
+    _contract.once([f"{c.path}:{c.line}:{c.kind}:{c.job}" for c in cuts], "cut")
     for w in workflows:
-        spent = sum((j.billable for j in w.jobs), Fraction(0))
-        saved = sum((c.saved for c in cuts if c.path == w.path), Fraction(0))
-        if saved > spent:
-            raise BadInput(
-                f"the cuts of {w.path} save more minutes than the workflow costs"
+        for name in {j.name for j in w.jobs} | {c.job for c in cuts if c.path == w.path}:
+            spent = sum((j.billable for j in w.jobs if j.name == name), Fraction(0))
+            saved = sum(
+                (c.saved for c in cuts if c.path == w.path and c.job == name),
+                Fraction(0),
             )
+            if saved > spent:
+                raise BadInput(
+                    f"the cuts of job {name} in {w.path} save more minutes than it costs"
+                )
     return CiCostDoc(
         visibility,
         plan,
@@ -6123,11 +6141,20 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
     larger = any(j.larger for w in doc.workflows for j in w.jobs)
     private = doc.visibility == "private"
 
-    def billed_of(w: CiWorkflow) -> Fraction:
-        return sum((j.billable for j in w.jobs if private or j.larger), Fraction(0))
+    def billed_of(w: CiWorkflow, job: str | None = None) -> Fraction:
+        return sum(
+            (
+                j.billable
+                for j in w.jobs
+                if (private or j.larger) and (job is None or j.name == job)
+            ),
+            Fraction(0),
+        )
 
     total = sum((j.billable for w in doc.workflows for j in w.jobs), Fraction(0))
     billed = sum((billed_of(w) for w in doc.workflows), Fraction(0))
+    # A saving counts only on a job that is billed: any job of a private repo, a
+    # larger-runner job of a public one (standard runners there are free).
     waste = sum(
         (
             min(
@@ -6135,13 +6162,16 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
                     (
                         c.saved
                         for c in doc.cuts
-                        if c.path == w.path and c.basis != "projected"
+                        if c.path == w.path
+                        and c.job == name
+                        and c.basis != "projected"
                     ),
                     Fraction(0),
                 ),
-                billed_of(w),
+                billed_of(w, name),
             )
             for w in doc.workflows
+            for name in {j.name for j in w.jobs}
         ),
         Fraction(0),
     )
@@ -6220,6 +6250,7 @@ def ci_cost_report(
                 cuts=[
                     {
                         "ref": f"{c.path}:{c.line}",
+                        "job": c.job,
                         "kind": c.kind,
                         "minutes_saved_month": _figure(c.saved),
                         "basis": c.basis,
@@ -6300,25 +6331,27 @@ def ci_cost(workflows: list[Workflow], raw: Any = NOT_GIVEN) -> CheckResult:
         return settle(check, [], "no CI workflows")
     unparsed = [w for w in workflows if not w.parsed]
     if unparsed:
+        reason = "not parsed: " + "; ".join(f"{w.path} ({w.reason})" for w in unparsed)
         return CheckResult(
             check,
             NOT_ASSESSED,
-            "not parsed: " + "; ".join(f"{w.path} ({w.reason})" for w in unparsed),
+            reason,
             mode="static",
             model_reads=True,
             partial=True,
-            data=ci_cost_report(workflows, cuts, None, None, None),
+            data=ci_cost_report(workflows, cuts, None, None, reason),
         )
     unclear = [f"{p}: {why}" for p, wp in plans.items() for why in wp.unclear]
     if unclear:
+        reason = "not understood: " + "; ".join(unclear)
         return CheckResult(
             check,
             NOT_ASSESSED,
-            "not understood: " + "; ".join(unclear),
+            reason,
             mode="static",
             model_reads=True,
             partial=True,
-            data=ci_cost_report(workflows, cuts, None, None, None),
+            data=ci_cost_report(workflows, cuts, None, None, reason),
         )
     no_data = doc is None or all(w.runs == 0 for w in doc.workflows)
     if doc is None or no_data:

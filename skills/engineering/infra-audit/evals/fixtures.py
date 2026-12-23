@@ -1,4 +1,4 @@
-"""Generate the infra-audit eval fixtures: ten small synthetic git repos.
+"""Generate the infra-audit eval fixtures: eleven small synthetic git repos.
 
 Each plants one infra situation; `expectations.json` says what an audit must
 report for it, with no live collector and no scanner run by the generator.
@@ -23,8 +23,10 @@ report for it, with no live collector and no scanner run by the generator.
   ops-gaps             a Compose app and a timer that each plant one ops-readiness
                        gap: no health signal, a timer with no OnFailure, an
                        undocumented environment variable, an unbounded range, an
-                       image tag with no digest, a runbook naming a missing path
-                       and no update tool
+                       image tag with no digest, a runbook naming a missing path,
+                       no update tool, an install step that writes outside a
+                       scratch folder, log levels nobody documents, customers
+                       with no crash path and no release channel
   ops-clean            the same shape with each gap closed; nothing is reported
   ci-cost-private      a private repo whose CI runs a three-OS matrix and a
                        half-hourly schedule, with a run-history export: the
@@ -32,6 +34,8 @@ report for it, with no live collector and no scanner run by the generator.
   ci-cost-public       the same workflows, public: the rating is capped at Low
   ci-cost-static       the same workflows with no export: the minutes are not
                        measured and the cuts are read from the files
+  ci-cost-clean        one Linux workflow with a concurrency group, a time-out and
+                       a cache, and an export with no cut: nothing is reported
 
 Nothing here is real data: hosts end in `.invalid`, no file holds a credential.
 The CIS Docker Benchmark is linked and cited by recommendation number only; its
@@ -63,6 +67,7 @@ FIXTURES = [
     "ci-cost-private",
     "ci-cost-public",
     "ci-cost-static",
+    "ci-cost-clean",
 ]
 MARKER = ".eval-fixture-root"
 
@@ -421,6 +426,8 @@ import os
 
 TOKEN_URL = os.environ["API_TOKEN_URL"]
 TTL = int(os.getenv("CACHE_TTL", "60"))
+import logging
+logging.basicConfig(level=logging.INFO)
 """
 
 _HOST_NOTE_TEMPLATE = """\
@@ -462,6 +469,15 @@ Serves the orders API from a container.
 ## Operations
 
 See [the runbook](docs/runbook.md).
+
+## Install
+
+Copy the unit to the host with `cp deploy/backup.service /etc/systemd/system/`,
+then run `docker compose up -d`.
+
+## Customers
+
+Customers run the container on their own hosts.
 """
 
 _GAPS_RUNBOOK = """\
@@ -528,6 +544,7 @@ import os
 
 DB_URL = os.environ["NOTES_DB_URL"]
 TTL = int(os.getenv("NOTES_TTL", "60"))
+LEVEL = os.getenv("NOTES_LOG_LEVEL", "info")
 """
 
 _CLEAN_ENV = """\
@@ -535,6 +552,8 @@ _CLEAN_ENV = """\
 NOTES_DB_URL=
 # Seconds a response is cached.
 NOTES_TTL=60
+# Log level: debug, info or warning.
+NOTES_LOG_LEVEL=info
 """
 
 _CLEAN_BACKUP_SERVICE = """\
@@ -579,6 +598,22 @@ before you deploy.
 ## Operations
 
 See [the runbook](docs/runbook.md).
+
+## Install
+
+Install Docker 24 or later, then run `docker compose up -d` in an empty folder that holds `docker-compose.yml`.
+
+## Customers
+
+Customers run the container on their own hosts and pull `acme/notes-api` by its digest. A release is a `vX.Y.Z` tag announced in the changelog, and the digest in `docker-compose.yml` fixes what a build contains.
+
+## Reporting a crash
+
+If the service stops, run `notes-api diagnose` and attach its output to an issue.
+
+## Logging
+
+Set `NOTES_LOG_LEVEL` to debug, info or warning; the default is info.
 """
 
 _CLEAN_RUNBOOK = """\
@@ -679,6 +714,42 @@ updates:
 """
 
 
+_CI_CLEAN_WORKFLOW = """\
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+"""
+
+
+def _ci_cost_clean() -> list[Commit]:
+    return [
+        (
+            "Add the tests",
+            {
+                "Makefile": _file("test:\n\tsh tests/run.sh\n"),
+                "tests/run.sh": _file("echo ok\n"),
+            },
+        ),
+        (
+            "Add the test workflow",
+            {".github/workflows/ci.yml": _file(_CI_CLEAN_WORKFLOW)},
+        ),
+        ("Name the project", {"README.md": _file("# widgets\n")}),
+    ]
+
+
 def _ci_cost() -> list[Commit]:
     return [
         (
@@ -714,6 +785,7 @@ _BUILDERS = {
     "ci-cost-private": _ci_cost,
     "ci-cost-public": _ci_cost,
     "ci-cost-static": _ci_cost,
+    "ci-cost-clean": _ci_cost_clean,
 }
 
 

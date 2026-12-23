@@ -32,7 +32,8 @@ key when unquoted: its value is an alias, a flow list of aliases, or a mapping o
 a list of mappings; explicit keys win over merged ones and an earlier merged
 mapping wins over a later one; a second `<<` in one mapping is a duplicate key.
 
-Not parsed (with a reason): anchors, aliases, tags, a second document or `...`,
+Not parsed (with a reason): anchors, aliases and `<<` merge keys (unless the caller
+passed `anchors=True`, above), tags, a second document or `...`,
 directives, `? ` complex keys, indentation with a tab character (a line whose
 first non-space character is a tab, block scalar content included), a plain
 scalar containing `: ` (invalid YAML), a flow single-pair map (`[a: b]`), a flow

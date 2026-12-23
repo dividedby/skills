@@ -1,8 +1,9 @@
 """Closed, strict input-document helpers the audit modules share.
 
-Standard library only; no import of a sibling helper. Each module's `checks.py`
-loads this with its own `load_helper("contract.py")`, by path from
-${CLAUDE_SKILL_DIR}/shared, never with `import`.
+Standard library only; no import of a sibling helper. The `checks.py` of the
+modules that read such a document (`infra-audit` and `test-audit` today) loads this
+with its own `load_helper("contract.py")`, by path from ${CLAUDE_SKILL_DIR}/shared,
+never with `import`.
 
 A module that reads a JSON document the model hands in (recordings, features,
 conditions, run results) reads it as a closed contract:

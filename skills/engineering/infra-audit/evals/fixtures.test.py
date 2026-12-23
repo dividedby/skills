@@ -451,7 +451,13 @@ class ExpectationTests(unittest.TestCase):
         controlled = [n for n, e in FIXTURE_EXPECTATIONS.items() if e["controls"]]
         self.assertEqual(
             sorted(controlled),
-            ["cis-nonmatching", "compose-justified", "iac-no-collector", "ops-clean"],
+            [
+                "ci-cost-clean",
+                "cis-nonmatching",
+                "compose-justified",
+                "iac-no-collector",
+                "ops-clean",
+            ],
         )
         for name in controlled:
             exp = FIXTURE_EXPECTATIONS[name]
@@ -518,7 +524,7 @@ class ExpectationTests(unittest.TestCase):
 
     def test_the_expected_ci_figures_follow_from_the_export(self):
         # The rules worked a second time, from the export alone.
-        for name in ("ci-cost-private", "ci-cost-public"):
+        for name in ("ci-cost-private", "ci-cost-public", "ci-cost-clean"):
             doc = FIXTURE_EXPECTATIONS[name]["ci_cost"]["input"]
             want = FIXTURE_EXPECTATIONS[name]["ci_cost"]["expected"]
             private = doc["repo_visibility"] == "private"
@@ -543,13 +549,22 @@ class ExpectationTests(unittest.TestCase):
                     )
                 total += cost
                 billed += cost if private else 0
-                saved = sum(
-                    c["minutes_saved_month"]
-                    for c in doc["cuts"]
-                    if c["ref"].startswith(wf["path"] + ":")
-                    and c["basis"] != "projected"
-                )
-                waste += min(saved, cost if private else 0)
+                # Standard runners are free on a public repo: only a billed job's
+                # saving is waste.
+                for job in {j["name"] for j in wf["jobs"]}:
+                    paid = sum(
+                        j["billable_minutes_month"]
+                        for j in wf["jobs"]
+                        if j["name"] == job
+                    )
+                    saved = sum(
+                        c["minutes_saved_month"]
+                        for c in doc["cuts"]
+                        if c["ref"].startswith(wf["path"] + ":")
+                        and c["job"] == job
+                        and c["basis"] != "projected"
+                    )
+                    waste += min(saved, paid if private else 0)
             projected = sum(
                 c["minutes_saved_month"]
                 for c in doc["cuts"]
@@ -569,7 +584,12 @@ class ExpectationTests(unittest.TestCase):
                     if billed > included * 0.1
                     else "low"
                 )
-                self.assertEqual(want["severity"], severity if private else "low")
+                if doc["cuts"] or name != "ci-cost-clean":
+                    self.assertEqual(want["severity"], severity if private else "low")
+                else:
+                    # No cut and a usage inside the band: nothing to report.
+                    self.assertIsNone(want["severity"])
+                    self.assertEqual(want["status"], "pass")
 
     def test_each_findings_json_passes_the_strict_verdict_gate(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():

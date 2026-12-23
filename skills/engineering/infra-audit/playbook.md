@@ -388,7 +388,7 @@ Area `ops-release`. Judged by the model; read, never run. The README's install
 steps, read in order, name their prerequisites and write nothing outside a scratch
 folder (a global install, a service unit, a path in the user's home, a call to a
 provider is a finding). No fresh clone is made and no step is run: that earlier
-method is retired, and only the static review is kept (ADR 0054 will record it).
+method is retired, and only the static review is kept (#779 records it).
 `not-applicable` ("no install steps") where the README gives none.
 
 ### `config-start-validation`
@@ -965,7 +965,7 @@ type; `null` only where a key says so. Every workflow in the repo is listed once
 | `workflows`        | `{path, runs_month, median_minutes, jobs, sample}` for each workflow                           |
 | job                | `{name, runner, sku, legs, runs_month, job_minutes, billable_minutes_month, basis}`            |
 | `sample`           | `{runs, calls}`                                                                                |
-| `cuts`             | `{ref, kind, minutes_saved_month, basis, fix}`                                                 |
+| `cuts`             | `{ref, job, kind, minutes_saved_month, basis, fix}`                                            |
 
 A job is a job id of the workflow and its `runner` label; the rate comes from the
 billing `sku`, never from a rate the export states. The code holds the pinned
@@ -991,12 +991,21 @@ job nor a job it `needs` has an `if:`, at most the workflow's when one does. `ba
 (run and job durations). The script recomputes each job's billable minutes (a
 leg's median duration rounded up to the whole minute, times its rate, times
 its legs, times the job's runs) and refuses a figure more than half a minute
-off, and it refuses cuts that save more than their workflow costs. A cut's `ref`
-is a workflow `path:line` that exists; its `kind` is one of `os-matrix`,
+off, and it refuses cuts that save more than their job bills. A cut's `ref`
+is a workflow `path:line` that exists and its `job` the name of a job of that
+workflow; a saving that spans jobs is one cut per job, and a cut is unique by path,
+line, kind and job. Its `kind` is one of `os-matrix`,
 `heavy-runner`, `no-concurrency`, `no-cache`, `frequent-schedule`, `no-timeout`,
 `artifact-retention` (each of these must be one the script finds in that file),
-`bot-full-suite`, `no-doc-skip` or `many-small-jobs`; its `basis` is `measured`,
-`estimated` or `projected`; its `fix` never recommends a path filter.
+`bot-full-suite`, `no-doc-skip`, `many-small-jobs`, `duplicate-version-legs` (the same
+test job on two supported language versions), `long-timeout` (a job time-out far
+above its median duration) or `self-hosted-runner` (a heavy user that could run on a
+runner of its own); the last three are judged from the run data, and `long-timeout`
+and `self-hosted-runner` rest on a change nobody has made, so their `basis` is
+`projected` and nothing else. The `basis` of any cut is `measured`,
+`estimated` or `projected`; its `fix` never recommends a path filter. Waste counts a
+cut only when its job is billed: any job of a private repo, a larger-runner job of
+a public one (standard runners are free there).
 
 **Collecting it** (outside this skill). Whoever writes the export reads the last 30
 days of runs and each workflow's jobs, and the billing usage once, within a
