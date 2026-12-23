@@ -5901,9 +5901,7 @@ _CI_JOB_KEYS = frozenset(
     ]
 )
 _CI_SAMPLE_KEYS = frozenset({"runs", "calls"})
-_CI_CUT_KEYS = frozenset(
-    ["ref", "job", "kind", "minutes_saved_month", "basis", "fix"]
-)
+_CI_CUT_KEYS = frozenset(["ref", "job", "kind", "minutes_saved_month", "basis", "fix"])
 _CI_REF = re.compile(r"(.+?):([1-9][0-9]*)(?::[1-9][0-9]*)?")
 
 
@@ -6098,7 +6096,9 @@ def parse_ci_cost(
         )
     _contract.once([f"{c.path}:{c.line}:{c.kind}:{c.job}" for c in cuts], "cut")
     for w in workflows:
-        for name in {j.name for j in w.jobs} | {c.job for c in cuts if c.path == w.path}:
+        for name in {j.name for j in w.jobs} | {
+            c.job for c in cuts if c.path == w.path
+        }:
             spent = sum((j.billable for j in w.jobs if j.name == name), Fraction(0))
             saved = sum(
                 (c.saved for c in cuts if c.path == w.path and c.job == name),
@@ -6162,9 +6162,7 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
                     (
                         c.saved
                         for c in doc.cuts
-                        if c.path == w.path
-                        and c.job == name
-                        and c.basis != "projected"
+                        if c.path == w.path and c.job == name and c.basis != "projected"
                     ),
                     Fraction(0),
                 ),
