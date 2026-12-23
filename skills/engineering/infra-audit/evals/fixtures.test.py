@@ -474,13 +474,14 @@ class ExpectationTests(unittest.TestCase):
             repo = FIXTURE_REPOS[name]
             files = set(tracked(repo))
             with self.subTest(name):
-                # `runbook-current` is the model's only where the code found no
-                # state (not-applicable); otherwise the code's own reading stands.
+                # `runbook-current` is judged where the code found no state
+                # (not-applicable) and where its own reading passes (the model
+                # must pass it too); a code fail or gap stands without an answer.
                 wanted = [
                     c
                     for c in judged_ids
                     if c != "runbook-current"
-                    or check_row(exp, c)["status"] == "not-applicable"
+                    or check_row(exp, c)["status"] in ("pass", "not-applicable")
                 ]
                 self.assertEqual(sorted(j["check_id"] for j in exp["judged"]), wanted)
                 for j in exp["judged"]:
@@ -491,12 +492,21 @@ class ExpectationTests(unittest.TestCase):
                     self.assertEqual(
                         j["refs"] is not None, j["status"] in ("pass", "fail")
                     )
-                    for ref in j["refs"] or []:
+                    # Each cited line holds the word the entry says it is cited for
+                    # (`judged_markers`, one per ref, apart from the entry because
+                    # `--judged` is a closed document).
+                    markers = exp["judged_markers"].get(j["check_id"], [])
+                    self.assertEqual(len(markers), len(j["refs"] or []), j["check_id"])
+                    for ref, marker in zip(j["refs"] or [], markers):
                         path, line = ref.rsplit(":", 1)
                         self.assertIn(path, files)
-                        self.assertLessEqual(
-                            int(line), len((repo / path).read_text().splitlines())
-                        )
+                        text = (repo / path).read_text().splitlines()
+                        self.assertLessEqual(int(line), len(text))
+                        self.assertIn(marker, text[int(line) - 1], (ref, marker))
+                self.assertEqual(
+                    sorted(exp["judged_markers"]),
+                    sorted(j["check_id"] for j in exp["judged"] if j["refs"]),
+                )
 
     def test_a_refused_judged_answer_is_one_the_fixture_itself_disproves(self):
         # Re-derived from the files: the floor of `dependency-update-tool` refuses a
@@ -549,22 +559,17 @@ class ExpectationTests(unittest.TestCase):
                     )
                 total += cost
                 billed += cost if private else 0
-                # Standard runners are free on a public repo: only a billed job's
-                # saving is waste.
-                for job in {j["name"] for j in wf["jobs"]}:
-                    paid = sum(
-                        j["billable_minutes_month"]
-                        for j in wf["jobs"]
-                        if j["name"] == job
-                    )
+                # Standard runners are free on a public repo: a saving is waste
+                # only on the job entry it names, and only where that is billed.
+                for j in wf["jobs"]:
                     saved = sum(
                         c["minutes_saved_month"]
                         for c in doc["cuts"]
                         if c["ref"].startswith(wf["path"] + ":")
-                        and c["job"] == job
+                        and (c["job"], c["runner"]) == (j["name"], j["runner"])
                         and c["basis"] != "projected"
                     )
-                    waste += min(saved, paid if private else 0)
+                    waste += min(saved, j["billable_minutes_month"] if private else 0)
             projected = sum(
                 c["minutes_saved_month"]
                 for c in doc["cuts"]

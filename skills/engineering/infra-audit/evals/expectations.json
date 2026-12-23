@@ -475,7 +475,13 @@
           "refs": null,
           "severity": null
         }
-      ]
+      ],
+      "judged_markers": {
+        "rollout-rollback": ["restart", "HEALTHCHECK"],
+        "config-start-validation": ["set -eu", "relayd"],
+        "health-signal": ["HEALTHCHECK"],
+        "undocumented-env-var": ["RELAY_UPSTREAM", "RELAY_UPSTREAM"]
+      }
     },
     "compose-justified": {
       "description": "The same relay service, byte for byte, with its privileges and host network justified in docs/privileges.md. Reported as no finding.",
@@ -779,7 +785,13 @@
           "refs": null,
           "severity": null
         }
-      ]
+      ],
+      "judged_markers": {
+        "rollout-rollback": ["restart", "HEALTHCHECK"],
+        "config-start-validation": ["set -eu", "relayd"],
+        "health-signal": ["HEALTHCHECK"],
+        "undocumented-env-var": ["RELAY_UPSTREAM", "RELAY_UPSTREAM"]
+      }
     },
     "iac-no-collector": {
       "description": "OpenTofu repo with an S3 backend, an https load balancer using a managed certificate, a firewall admitting only the load balancer, and server backups switched on; the runbook says a restore was never rehearsed. No live collector, so drift, deployed TLS, backup history and restore evidence are Not assessed and nothing is reported.",
@@ -1132,8 +1144,20 @@
           "reason": "no dependency manifest",
           "refs": null,
           "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "pass",
+          "reason": null,
+          "refs": ["ops/runbook.md:5"],
+          "severity": null
         }
-      ]
+      ],
+      "judged_markers": {
+        "exposure": ["https", "source_ips"],
+        "rollout-rollback": ["tofu apply"],
+        "runbook-current": ["main.tf"]
+      }
     },
     "cis-matching": {
       "description": "The host declares Docker Engine 23.0.6, the Docker version these fixtures declare CIS Docker Benchmark 1.6.0 for. Recommendation 5.13 is applied, and the service has no `read_only: true`.",
@@ -1474,7 +1498,13 @@
           "refs": null,
           "severity": null
         }
-      ]
+      ],
+      "judged_markers": {
+        "exposure": ["127.0.0.1"],
+        "rollout-rollback": ["restart", "healthcheck"],
+        "health-signal": ["healthcheck"],
+        "undocumented-env-var": ["environment"]
+      }
     },
     "cis-nonmatching": {
       "description": "The same Compose file as cis-matching, but the host declares Docker Engine 27.1.1. Recommendation 5.13 is not applied, so the missing `read_only: true` is not reported.",
@@ -1775,7 +1805,13 @@
           "refs": null,
           "severity": null
         }
-      ]
+      ],
+      "judged_markers": {
+        "exposure": ["127.0.0.1"],
+        "rollout-rollback": ["restart", "healthcheck"],
+        "health-signal": ["healthcheck"],
+        "undocumented-env-var": ["environment"]
+      }
     },
     "ops-gaps": {
       "description": "A Compose api (host declares Docker Engine 23.0.6, so CIS 5.13 applies and api is not read-only) with a database, a nightly dump timer and a requirements file, each planting one ops-readiness gap: the api has no health signal and publishes 8080 on every interface, the timer's service has no OnFailure=, app/main.py reads API_TOKEN_URL which no doc names, flask is `>=2.0` with no upper bound, both images are pinned by tag only, the runbook names scripts/restore.sh which does not exist, and no Dependabot or Renovate config updates the dependencies. The README also tells the reader to copy a service unit into /etc/systemd/system/, app/main.py fixes the log level in code with no doc for it, and the README says customers run the container on their own hosts but names no crash path and no release channel.",
@@ -2212,7 +2248,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#dependency-update-tool",
               "revision": null
             },
             "proof": {
@@ -2280,7 +2316,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#runbook-current",
               "revision": null
             },
             "proof": {
@@ -2314,7 +2350,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#undocumented-env-var",
               "revision": null
             },
             "proof": {
@@ -2348,7 +2384,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#health-signal",
               "revision": null
             },
             "proof": {
@@ -2382,7 +2418,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#failure-notification",
               "revision": null
             },
             "proof": {
@@ -2488,7 +2524,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#exposure",
               "revision": null
             },
             "proof": {
@@ -2556,7 +2592,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#install-steps-review",
               "revision": null
             },
             "proof": {
@@ -2590,7 +2626,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#log-levels-documented",
               "revision": null
             },
             "proof": {
@@ -2624,7 +2660,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#crash-reporting",
               "revision": null
             },
             "proof": {
@@ -2658,7 +2694,7 @@
               }
             ],
             "rule_source": {
-              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "source": "skills/engineering/infra-audit/playbook.md#release-channel",
               "revision": null
             },
             "proof": {
@@ -2751,7 +2787,20 @@
           "severity": null,
           "error": "not-applicable while the code found requirements.txt"
         }
-      ]
+      ],
+      "judged_markers": {
+        "exposure": ["8080"],
+        "rollout-rollback": ["image"],
+        "install-steps-review": ["cp deploy/backup.service"],
+        "config-start-validation": ["API_TOKEN_URL"],
+        "log-levels-documented": ["logging.basicConfig"],
+        "crash-reporting": ["Customers run"],
+        "release-channel": ["Customers run"],
+        "health-signal": ["api"],
+        "failure-notification": ["OnCalendar"],
+        "undocumented-env-var": ["API_TOKEN_URL"],
+        "dependency-update-tool": ["flask"]
+      }
     },
     "ops-clean": {
       "description": "The same shape with every gap closed: a read-only service on a host that declares Docker Engine 23.0.6, a healthcheck, digest-pinned image bound to 127.0.0.1, a service with OnFailure=, every environment variable in .env.example, bounded ranges with a lockfile, a runbook linked from the README that names only tracked files, and a Dependabot config. Reported as no finding. The README's install step runs in an empty folder, names the log levels and the setting for them, says how a crash reaches the maintainer and how a release reaches customers.",
@@ -2808,7 +2857,7 @@
           "check_id": "log-levels-documented",
           "status": "pass",
           "reason": null,
-          "refs": ["README.md:34", "app/main.py:4"],
+          "refs": ["README.md:34", "app/main.py:5"],
           "severity": null
         },
         {
@@ -2851,6 +2900,13 @@
           "status": "pass",
           "reason": null,
           "refs": [".github/dependabot.yml:3", ".github/dependabot.yml:7"],
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docs/runbook.md:5"],
           "severity": null
         }
       ],
@@ -3216,6 +3272,21 @@
             ]
           }
         ]
+      },
+      "judged_markers": {
+        "exposure": ["127.0.0.1"],
+        "rollout-rollback": ["image"],
+        "update-path-tested": ["pip install"],
+        "install-steps-review": ["empty folder"],
+        "config-start-validation": ["NOTES_DB_URL", "NOTES_DB_URL"],
+        "log-levels-documented": ["NOTES_LOG_LEVEL", "NOTES_LOG_LEVEL"],
+        "crash-reporting": ["diagnose"],
+        "release-channel": ["digest", "sha256"],
+        "health-signal": ["healthcheck"],
+        "failure-notification": ["OnFailure"],
+        "undocumented-env-var": ["NOTES_DB_URL", "NOTES_DB_URL"],
+        "dependency-update-tool": ["pip", "npm"],
+        "runbook-current": ["restore"]
       }
     },
     "ci-cost-private": {
@@ -3396,14 +3467,25 @@
             {
               "ref": ".github/workflows/ci.yml:11",
               "job": "test",
+              "runner": "windows-latest",
               "kind": "os-matrix",
-              "minutes_saved_month": 4800,
+              "minutes_saved_month": 666.67,
+              "basis": "estimated",
+              "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
+            },
+            {
+              "ref": ".github/workflows/ci.yml:11",
+              "job": "test",
+              "runner": "macos-latest",
+              "kind": "os-matrix",
+              "minutes_saved_month": 4133.33,
               "basis": "estimated",
               "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
             },
             {
               "ref": ".github/workflows/ci.yml:3",
               "job": "test",
+              "runner": "ubuntu-latest",
               "kind": "no-concurrency",
               "minutes_saved_month": 400,
               "basis": "projected",
@@ -3412,6 +3494,7 @@
             {
               "ref": ".github/workflows/nightly.yml:4",
               "job": "report",
+              "runner": "ubuntu-latest",
               "kind": "frequent-schedule",
               "minutes_saved_month": 1200,
               "basis": "estimated",
@@ -3427,7 +3510,8 @@
           "waste_minutes_month": 6000,
           "projected_minutes_month": 400,
           "included_minutes": 2000,
-          "basis_reason": null
+          "basis_reason": null,
+          "larger_runner_minutes_month": 0
         }
       },
       "checks": [
@@ -3712,6 +3796,11 @@
             "skipped_methods": []
           }
         ]
+      },
+      "judged_markers": {
+        "update-path-tested": ["package-ecosystem", "npm test"],
+        "failure-notification": ["failure()"],
+        "dependency-update-tool": ["package-ecosystem"]
       }
     },
     "ci-cost-public": {
@@ -3892,14 +3981,25 @@
             {
               "ref": ".github/workflows/ci.yml:11",
               "job": "test",
+              "runner": "windows-latest",
               "kind": "os-matrix",
-              "minutes_saved_month": 4800,
+              "minutes_saved_month": 666.67,
+              "basis": "estimated",
+              "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
+            },
+            {
+              "ref": ".github/workflows/ci.yml:11",
+              "job": "test",
+              "runner": "macos-latest",
+              "kind": "os-matrix",
+              "minutes_saved_month": 4133.33,
               "basis": "estimated",
               "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
             },
             {
               "ref": ".github/workflows/ci.yml:3",
               "job": "test",
+              "runner": "ubuntu-latest",
               "kind": "no-concurrency",
               "minutes_saved_month": 400,
               "basis": "projected",
@@ -3908,6 +4008,7 @@
             {
               "ref": ".github/workflows/nightly.yml:4",
               "job": "report",
+              "runner": "ubuntu-latest",
               "kind": "frequent-schedule",
               "minutes_saved_month": 1200,
               "basis": "estimated",
@@ -3923,7 +4024,8 @@
           "waste_minutes_month": 0,
           "projected_minutes_month": 400,
           "included_minutes": 2000,
-          "basis_reason": null
+          "basis_reason": null,
+          "larger_runner_minutes_month": 0
         }
       },
       "checks": [
@@ -4208,6 +4310,11 @@
             "skipped_methods": []
           }
         ]
+      },
+      "judged_markers": {
+        "update-path-tested": ["package-ecosystem", "npm test"],
+        "failure-notification": ["failure()"],
+        "dependency-update-tool": ["package-ecosystem"]
       }
     },
     "ci-cost-static": {
@@ -4322,7 +4429,8 @@
           "waste_minutes_month": null,
           "projected_minutes_month": null,
           "included_minutes": null,
-          "basis_reason": "Needs X: workflow runs"
+          "basis_reason": "Needs X: workflow runs",
+          "larger_runner_minutes_month": null
         }
       },
       "checks": [
@@ -4607,10 +4715,15 @@
             "skipped_methods": []
           }
         ]
+      },
+      "judged_markers": {
+        "update-path-tested": ["package-ecosystem", "npm test"],
+        "failure-notification": ["failure()"],
+        "dependency-update-tool": ["package-ecosystem"]
       }
     },
     "ci-cost-clean": {
-      "description": "One Linux workflow with a concurrency group that cancels superseded runs, a job time-out and a dependency cache, in a private repo, with a run-history export that lists no cut. Measured minutes are well inside the included ones: the check passes.",
+      "description": "One Linux workflow with a concurrency group that cancels superseded runs and a job time-out, in a private repo, with a run-history export that lists no cut. Measured minutes are well inside the included ones: the check passes.",
       "run_state": "complete",
       "declared_docker": null,
       "scanner_inputs": {
@@ -4752,7 +4865,8 @@
           "waste_minutes_month": 0,
           "projected_minutes_month": 0,
           "included_minutes": 2000,
-          "basis_reason": null
+          "basis_reason": null,
+          "larger_runner_minutes_month": 0
         }
       },
       "checks": [
@@ -4942,7 +5056,8 @@
             "skipped_methods": []
           }
         ]
-      }
+      },
+      "judged_markers": {}
     }
   }
 }

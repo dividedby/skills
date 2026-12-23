@@ -9,31 +9,31 @@ Two kinds of check, one catalog (ids as in `evals/expectations.json`), each with
 the mode that produced its evidence. The first seven are the area's primary
 checks; the rest are planned, and none of them is primary.
 
-| Check                        | Mode      | Kind                                                                |
-| ---------------------------- | --------- | ------------------------------------------------------------------- |
-| `service-privilege`          | static    | deterministic, plus the model's reading                             |
-| `cis-docker`                 | static    | deterministic, version-gated                                        |
-| `iac-validate`               | sandboxed | scanner result, mapped by `checks.py`                               |
-| `iac-drift`                  | none      | needs a live collector: not assessed                                |
-| `deployed-tls`               | none      | needs a live collector: not assessed                                |
-| `backup-history`             | none      | needs a live collector: not assessed                                |
-| `restore-evidence`           | none      | needs a live collector: not assessed                                |
-| `ci-cost`                    | static    | deterministic over the workflows and a supplied run-history export  |
-| `dependency-update-tool`     | static    | judged over the code's evidence, floor and refs checked by code     |
-| `unbounded-dependency-range` | static    | deterministic                                                       |
-| `runbook-current`            | static    | the code's reading where it finds state; judged where it finds none |
-| `version-pinning`            | static    | deterministic                                                       |
-| `exposure`                   | static    | judged by the model, refs verified by code                          |
-| `rollout-rollback`           | static    | judged by the model, refs verified by code                          |
-| `update-path-tested`         | static    | judged by the model, refs verified by code                          |
-| `install-steps-review`       | static    | judged by the model, read and never run                             |
-| `config-start-validation`    | static    | judged by the model, refs verified by code                          |
-| `log-levels-documented`      | static    | judged by the model, refs verified by code                          |
-| `crash-reporting`            | static    | judged by the model, refs verified by code                          |
-| `release-channel`            | static    | judged by the model, refs verified by code                          |
-| `health-signal`              | static    | judged over the code's inventory, refs verified by code             |
-| `failure-notification`       | static    | judged over the code's inventory, refs verified by code             |
-| `undocumented-env-var`       | static    | judged over the code's inventory, floor checked by code             |
+| Check                        | Mode      | Kind                                                                                                |
+| ---------------------------- | --------- | --------------------------------------------------------------------------------------------------- |
+| `service-privilege`          | static    | deterministic, plus the model's reading                                                             |
+| `cis-docker`                 | static    | deterministic, version-gated                                                                        |
+| `iac-validate`               | sandboxed | scanner result, mapped by `checks.py`                                                               |
+| `iac-drift`                  | none      | needs a live collector: not assessed                                                                |
+| `deployed-tls`               | none      | needs a live collector: not assessed                                                                |
+| `backup-history`             | none      | needs a live collector: not assessed                                                                |
+| `restore-evidence`           | none      | needs a live collector: not assessed                                                                |
+| `ci-cost`                    | static    | deterministic over the workflows and a supplied run-history export                                  |
+| `dependency-update-tool`     | static    | judged over the code's evidence, floor and refs checked by code                                     |
+| `unbounded-dependency-range` | static    | deterministic                                                                                       |
+| `runbook-current`            | static    | the code's reading where it finds state, passed only with your judgment; judged where it finds none |
+| `version-pinning`            | static    | deterministic                                                                                       |
+| `exposure`                   | static    | judged by the model, refs verified by code                                                          |
+| `rollout-rollback`           | static    | judged by the model, refs verified by code                                                          |
+| `update-path-tested`         | static    | judged by the model, refs verified by code                                                          |
+| `install-steps-review`       | static    | judged by the model, read and never run                                                             |
+| `config-start-validation`    | static    | judged by the model, refs verified by code                                                          |
+| `log-levels-documented`      | static    | judged by the model, refs verified by code                                                          |
+| `crash-reporting`            | static    | judged by the model, refs verified by code                                                          |
+| `release-channel`            | static    | judged by the model, refs verified by code                                                          |
+| `health-signal`              | static    | judged over the code's inventory, refs verified by code                                             |
+| `failure-notification`       | static    | judged over the code's inventory, refs verified by code                                             |
+| `undocumented-env-var`       | static    | judged over the code's inventory, floor checked by code                                             |
 
 The deterministic checks are run by [`checks.py`](./checks.py). The script reads
 and never runs repo code, never writes, and its output is the status and the
@@ -249,7 +249,9 @@ trivy's check bundle once, into scratch) and, in sandboxed mode only, what
    check it is yours. `rule_source` is the OWASP cheat sheet for
    `service-privilege`, the benchmark URL with its edition as `revision` for
    `cis-docker`, and the GitHub billing page, with the revision read, for
-   `ci-cost`.
+   `ci-cost`; for a judged check it is this playbook's section for the check
+   (`skills/engineering/infra-audit/playbook.md#<check_id>`), since no outside
+   standard states those rules.
    Fixes are written down, never made.
    Before either leaves scratch, run the verdict gate,
    `python3 "${CLAUDE_SKILL_DIR}/shared/status.py" check-verdicts --require-planned <findings.json>`.
@@ -677,15 +679,25 @@ exists, is reachable from the README by a chain of relative Markdown links, and
 names only paths that are tracked. No runbook, or a path it names that is not
 tracked, is `fail` Med; a runbook the README does not reach is `fail` Low. The key is
 the runbook, or the file that declares the state when there is no runbook. `pass`
-means present, reachable and its paths exist; that it is current against the code
-beyond those paths is your reading, and the script does not claim it.
+is the script's reading only: present, reachable and its paths exist. The row is a
+`pass` only when you also judge the runbook current against the code: its commands,
+paths, service names and restore order still match what the code does. The two readings
+combine (the script's reading never rises above your answer, and yours never rises
+above the script's):
+
+| Script       | You: pass (refs include the runbook) | You: fail                         | You: not-assessed or no answer                       |
+| ------------ | ------------------------------------ | --------------------------------- | ---------------------------------------------------- |
+| pass         | `pass`                               | `fail`, on your refs and severity | `not-assessed` ("read the runbook against the code") |
+| fail         | `fail` (the script's)                | `fail`, your refs added           | `fail` (the script's)                                |
+| not-assessed | `not-assessed`                       | `fail`, on your refs and severity | `not-assessed`                                       |
+
+A `not-applicable` from you is refused wherever the script found state evidence.
 
 **Judging "no durable state".** The code never gives this row `not-applicable`. Where
 it finds state evidence (every detector below, the confirmed state files, a Compose
-file or IaC file it could not read) the row is its own reading, below, and
-`judged_context["runbook-current"].members` lists those files; a `--judged` entry for
-the row is not used there, and `not-applicable` is refused ("answer not-assessed with
-the reason"). Where it finds none the row is `not-assessed` ("Needs the model's
+file or IaC file it could not read) the row is the combination above, and
+`judged_context["runbook-current"].members` lists those files; `not-applicable` is
+refused ("answer not-assessed with the reason"). Where it finds none the row is `not-assessed` ("Needs the model's
 judgment: the code found no durable state") until you judge it, and `members` is
 empty. Read the repo for what the code cannot: state held by a service the repo only
 configures, a store reached through an SDK, a file written at run time. When there is
@@ -766,8 +778,9 @@ step or setting is a notification, so you judge.
 
 `judged_context["failure-notification"].members` lists every file by name
 (`cron`, `.timer`, `schedul`) and every text file, source included, that mentions a
-schedule, a cron expression, `OnCalendar` or an `@daily`-style entry. There is no
-floor. `fail` with a ref to the job; Med for a scheduled job, Low otherwise.
+schedule, a cron expression, `OnCalendar` or an `@daily`-style entry. A Dependabot or
+Renovate config is not in it: the bot's schedule is the bot's, and nothing of this
+repo's runs on it. There is no floor. `fail` with a ref to the job; Med for a scheduled job, Low otherwise.
 `not-applicable` ("no scheduled jobs") is refused while `members` is not empty.
 
 ### `undocumented-env-var`
@@ -965,7 +978,7 @@ type; `null` only where a key says so. Every workflow in the repo is listed once
 | `workflows`        | `{path, runs_month, median_minutes, jobs, sample}` for each workflow                           |
 | job                | `{name, runner, sku, legs, runs_month, job_minutes, billable_minutes_month, basis}`            |
 | `sample`           | `{runs, calls}`                                                                                |
-| `cuts`             | `{ref, job, kind, minutes_saved_month, basis, fix}`                                            |
+| `cuts`             | `{ref, job, runner, kind, minutes_saved_month, basis, fix}`                                    |
 
 A job is a job id of the workflow and its `runner` label; the rate comes from the
 billing `sku`, never from a rate the export states. The code holds the pinned
@@ -991,10 +1004,10 @@ job nor a job it `needs` has an `if:`, at most the workflow's when one does. `ba
 (run and job durations). The script recomputes each job's billable minutes (a
 leg's median duration rounded up to the whole minute, times its rate, times
 its legs, times the job's runs) and refuses a figure more than half a minute
-off, and it refuses cuts that save more than their job bills. A cut's `ref`
-is a workflow `path:line` that exists and its `job` the name of a job of that
-workflow; a saving that spans jobs is one cut per job, and a cut is unique by path,
-line, kind and job. Its `kind` is one of `os-matrix`,
+off, and it refuses cuts that save more than their entry bills. A cut's `ref`
+is a workflow `path:line` that exists; its `job` and `runner` name exactly one job
+entry of the export (a cut that matches none is refused). A saving that spans entries
+is one cut per entry, and a cut is unique by path, line, kind, job and runner. Its `kind` is one of `os-matrix`,
 `heavy-runner`, `no-concurrency`, `no-cache`, `frequent-schedule`, `no-timeout`,
 `artifact-retention` (each of these must be one the script finds in that file),
 `bot-full-suite`, `no-doc-skip`, `many-small-jobs`, `duplicate-version-legs` (the same
@@ -1004,8 +1017,9 @@ runner of its own); the last three are judged from the run data, and `long-timeo
 and `self-hosted-runner` rest on a change nobody has made, so their `basis` is
 `projected` and nothing else. The `basis` of any cut is `measured`,
 `estimated` or `projected`; its `fix` never recommends a path filter. Waste counts a
-cut only when its job is billed: any job of a private repo, a larger-runner job of
-a public one (standard runners are free there).
+cut only when its entry is billed: any entry of a private repo, a larger-runner entry
+of a public one (standard runners are free there, so the free leg of a mixed-runner
+job saves nothing that is billed).
 
 **Collecting it** (outside this skill). Whoever writes the export reads the last 30
 days of runs and each workflow's jobs, and the billing usage once, within a
@@ -1134,12 +1148,15 @@ listed, and the tables here need an update before a rating is trusted).
    is Low; none is `pass`.
 
 Waste is the minutes the cuts save that are `measured` or `estimated`, never more
-than a workflow's billed minutes; a `projected` saving is listed beside it and
+than their entry's billed minutes; a `projected` saving is listed beside it and
 never counted. The output gives `total_billable_minutes_month`,
-`billed_minutes_month`, `waste_minutes_month`, `projected_minutes_month`,
+`billed_minutes_month`, `larger_runner_minutes_month` (the minutes on larger
+runners, which stay billed once a repo is public: `repo-audit`'s go-public "Minutes
+saved" is the total minus this), `waste_minutes_month`, `projected_minutes_month`,
 `share_of_included`, the sample statement and `basis_reason` ("Needs X: GitHub
 billing docs (rates of 2026-12-18 used)", "Needs X: billing scope (plan assumed)",
-"Needs X: workflow runs"), and `table` with one row per workflow (triggers, SKU and
+"Needs X: workflow runs"; with a refused export or input, the refusal, and the
+static table is still given), and `table` with one row per workflow (triggers, SKU and
 multiplier, legs, median duration, runs a month, billable minutes with `measured`
 or `estimated`, the cuts and the minutes saved with their basis).
 

@@ -60,7 +60,8 @@ anything reaches the page:
 6. Fill the go-public minutes-saved line. The architecture lens and `infra-audit`
    run together, so the architecture report leaves it as "from the CI cost
    table": fill it from `infra-audit`'s `ci_cost` output
-   (`total_billable_minutes_month`, and `waste_minutes_month` for the cuts), as
+   (`total_billable_minutes_month` minus `larger_runner_minutes_month`, which stay
+   billed once the repo is public, and `waste_minutes_month` for the cuts), as
    [`briefs.md`](../briefs.md#security-privacy-and-data)
    **Minutes saved** says, labelled measured or estimated as the table's rows
    label it. With no `infra-audit` run or no figure (`total_billable_minutes_month`

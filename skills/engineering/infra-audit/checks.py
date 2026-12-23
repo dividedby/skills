@@ -13,8 +13,9 @@ are `not-assessed` with COLLECTOR_REASON wherever the repo has something to
 assess and never `pass` or `fail` (#741, Q07-2); then the ops-readiness and
 release-path checks of #897 (unbounded-dependency-range, version-pinning) and the CI cost review of #890 (ci-cost); `dependency-update-tool`
 is judged, over the evidence `bot_coverage_evidence` reads, and so is `runbook-current`:
-the code reads the state, runbook and reachability evidence where there is any, and
-where it finds none the row is `not-assessed` until the model judges "no durable state". Each
+the code reads the state, runbook and reachability evidence where there is any, and a
+pass there needs the model's judgment too (`_runbook_row`); where it finds none the row
+is `not-assessed` until the model judges "no durable state". Each
 yields a CheckResult with a status from the audit status vocabulary
 (shared/status.py, the bundled shared/audit/status.py, loaded once by
 `load_helper`) and the mode that produced its evidence. A check that could not run
@@ -139,6 +140,13 @@ NO_JUDGMENT = "Needs the model's result for this check"
 # `runbook-current` with no durable-state evidence in the repo: the code never says
 # `not-applicable` itself, the model judges "no durable state" (`NA_REASONS`).
 NO_STATE_JUDGMENT = "Needs the model's judgment: the code found no durable state"
+# `runbook-current` where the code found state and its own reading passes: the code
+# proves the runbook exists, is reachable and names tracked files, never that it is
+# current, so a pass waits for the model.
+RUNBOOK_JUDGMENT = (
+    "Needs the model's judgment: read the runbook against the code (its commands, "
+    "paths, service names and restore order)"
+)
 # The only reasons a judged check may be `not-applicable` for (the playbook's),
 NA_REASONS: dict[str, tuple[str, ...]] = {
     "exposure": ("no published service",),
@@ -1803,6 +1811,9 @@ _HEALTH_MARK = re.compile(
     r"(?im)^\s*kind:\s*\S|^\s*(?:services|containers|processes)\s*:"
     r"|ExecStart\s*=|^\s*(?:ENTRYPOINT|CMD)\b"
 )
+_BOT_CONFIG = re.compile(
+    r"(?:^|/)(?:dependabot\.ya?ml|renovate[\w.-]*\.json5?|\.renovaterc[\w.-]*)$"
+)
 _FAIL_NAME = re.compile(r"(?i)cron|\.timer$|schedul")
 _FAIL_MARK = re.compile(
     r"(?i)\bcron|schedule|OnCalendar|@(?:every|hourly|daily|weekly|monthly|yearly"
@@ -1915,7 +1926,11 @@ def census(repo: Repo) -> Census:
             c.state.append(path)
         if _HEALTH_NAME.search(base) or (not source and _HEALTH_MARK.search(body)):
             c.health.append(path)
-        if _FAIL_NAME.search(base) or _FAIL_MARK.search(body):
+        # A Dependabot or Renovate schedule is the bot's, not a job of this repo's
+        # (ng-29): nothing here runs and nothing can fail unnoticed.
+        if not _BOT_CONFIG.search(path) and (
+            _FAIL_NAME.search(base) or _FAIL_MARK.search(body)
+        ):
             c.failure.append(path)
         plain = "\n".join(s for s in body.splitlines() if not s.startswith("#!"))
         shellish = (
@@ -5042,10 +5057,16 @@ def runbook_evidence(repo: Repo, files: list[ComposeFile]) -> list[str]:
     return sorted({*state, *suspects, *unread})
 
 
+def runbook_docs(repo: Repo) -> list[str]:
+    """The tracked docs whose names say they are a runbook."""
+    return [p for p in repo.tracked if _DOC.search(p) and _RUNBOOK.search(p)]
+
+
 def runbook_current(repo: Repo, files: list[ComposeFile]) -> CheckResult:
     """A runbook is present, reachable from the README, and every path it names is
     tracked. That it is current against the code beyond those paths is the
-    model's reading, not claimed here. The state inventory is the confirmed state
+    model's reading: `_runbook_row` turns this row's pass into `not-assessed` until
+    the model has judged it. The state inventory is the confirmed state
     files and every config file that may hold state; a suspect with no runbook is
     `not-assessed`. This never returns `not-applicable`: with an empty inventory the
     row awaits the model's judgment of "no durable state" (`judged_rows` takes it, and
@@ -5063,7 +5084,7 @@ def runbook_current(repo: Repo, files: list[ComposeFile]) -> CheckResult:
             # model's "no durable state", and refuses it wherever code found evidence.
             return CheckResult(check, NOT_ASSESSED, NO_STATE_JUDGMENT)
         return settle(check, members, "no durable state")
-    books = [p for p in repo.tracked if _DOC.search(p) and _RUNBOOK.search(p)]
+    books = runbook_docs(repo)
     if not books:
         for p in state:
             members.append(
@@ -5472,7 +5493,8 @@ def _matrix_values(matrix: Any) -> list[str]:
     if not isinstance(matrix, dict):
         return out
     for key, value in matrix.items():
-        if key in ("include", "exclude") and isinstance(value, list):
+        # An `exclude` only removes combinations: an OS it names alone is no leg.
+        if key == "include" and isinstance(value, list):
             for item in value:
                 out += _matrix_values(
                     {k: v for k, v in item.items() if k != "include"}
@@ -5488,19 +5510,60 @@ def _matrix_values(matrix: Any) -> list[str]:
     return out
 
 
-def _line_after(lines: list[str], job: str, pattern: str) -> int:
-    """The line of `pattern` after the job's own line, else the job's, else 1."""
-    start = next(
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _job_block(lines: list[str], job: str) -> tuple[int, int] | None:
+    """The line range (0-based, end exclusive) of one job's block: inside the
+    top-level `jobs:` mapping, at the indent its first entry sets, whether the key is
+    quoted or has a trailing comment. A same-named key elsewhere in the file (an
+    `env:` entry, a step's `with:`) is not the job."""
+    comment = r"\s*(?:#.*)?"
+    top = next(
         (
             i
             for i, ln in enumerate(lines)
-            if re.match(rf"\s*{re.escape(job)}\s*:\s*$", ln)
+            if re.fullmatch(rf"""(?:"jobs"|'jobs'|jobs)\s*:{comment}""", ln)
         ),
         None,
     )
+    if top is None:
+        return None
+    name = re.escape(job)
+    child: int | None = None
+    start: int | None = None
+    for i in range(top + 1, len(lines)):
+        ln = lines[i]
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        indent = _indent(ln)
+        if indent == 0:
+            if start is not None:
+                return start, i
+            break  # the next top-level key: the jobs mapping ended
+        if child is None:
+            child = indent
+        if indent == child:
+            if start is not None:
+                return start, i
+            if re.fullmatch(rf"""\s*(?:"{name}"|'{name}'|{name})\s*:{comment}""", ln):
+                start = i
     if start is None:
-        return 1
-    for i in range(start + 1, len(lines)):
+        return None
+    return start, len(lines)
+
+
+def _line_after(lines: list[str], job: str, pattern: str) -> int:
+    """The line of `pattern` inside the job's own block, else the job's line, else
+    the `jobs:` line, else 1."""
+    block = _job_block(lines, job)
+    if block is None:
+        return next(
+            (i + 1 for i, ln in enumerate(lines) if re.match(r"jobs\s*:", ln)), 1
+        )
+    start, end = block
+    for i in range(start + 1, end):
         if re.match(rf"\s*{pattern}", lines[i]):
             return i + 1
     return start + 1
@@ -5855,6 +5918,7 @@ class CiCut:
     path: str
     line: int
     job: str
+    runner: str
     kind: str
     saved: Fraction
     basis: str
@@ -5901,7 +5965,9 @@ _CI_JOB_KEYS = frozenset(
     ]
 )
 _CI_SAMPLE_KEYS = frozenset({"runs", "calls"})
-_CI_CUT_KEYS = frozenset(["ref", "job", "kind", "minutes_saved_month", "basis", "fix"])
+_CI_CUT_KEYS = frozenset(
+    ["ref", "job", "runner", "kind", "minutes_saved_month", "basis", "fix"]
+)
 _CI_REF = re.compile(r"(.+?):([1-9][0-9]*)(?::[1-9][0-9]*)?")
 
 
@@ -6062,11 +6128,18 @@ def parse_ci_cost(
         if path not in found or line > len(found[path]):
             raise BadInput(f"{where}.ref is not a line of a workflow in the repo")
         job = _contract.text(row["job"], f"{where}.job")
-        known = {j.name for w in workflows if w.path == path for j in w.jobs}
-        if plans and path in plans:
-            known |= set(plans[path].jobs)
-        if job not in known:
-            raise BadInput(f"{where}.job {job} is not a job of {path}")
+        runner = _contract.text(row["runner"], f"{where}.runner")
+        # A cut belongs to one entry of the export (a job on one runner): the
+        # entries differ in what they bill, and a free leg's saving is no waste.
+        if not any(
+            (j.name, j.runner) == (job, runner)
+            for w in workflows
+            if w.path == path
+            for j in w.jobs
+        ):
+            raise BadInput(
+                f"{where} names job {job} on {runner}, which is no job entry of {path}"
+            )
         kind = _enum(row["kind"], CUT_KINDS, f"{where}.kind")
         basis = _enum(row["basis"], CUT_BASES, f"{where}.basis")
         if kind in PROJECTED_ONLY_KINDS and basis != "projected":
@@ -6088,25 +6161,30 @@ def parse_ci_cost(
                 path,
                 line,
                 job,
+                runner,
                 kind,
                 _number(row["minutes_saved_month"], f"{where}.minutes_saved_month"),
                 basis,
                 fix,
             )
         )
-    _contract.once([f"{c.path}:{c.line}:{c.kind}:{c.job}" for c in cuts], "cut")
+    _contract.once(
+        [f"{c.path}:{c.line}:{c.kind}:{c.job}:{c.runner}" for c in cuts], "cut"
+    )
     for w in workflows:
-        for name in {j.name for j in w.jobs} | {
-            c.job for c in cuts if c.path == w.path
-        }:
-            spent = sum((j.billable for j in w.jobs if j.name == name), Fraction(0))
+        for j in w.jobs:
             saved = sum(
-                (c.saved for c in cuts if c.path == w.path and c.job == name),
+                (
+                    c.saved
+                    for c in cuts
+                    if (c.path, c.job, c.runner) == (w.path, j.name, j.runner)
+                ),
                 Fraction(0),
             )
-            if saved > spent:
+            if saved > j.billable:
                 raise BadInput(
-                    f"the cuts of job {name} in {w.path} save more minutes than it costs"
+                    f"the cuts of job {j.name} on {j.runner} in {w.path} save more "
+                    "minutes than it costs"
                 )
     return CiCostDoc(
         visibility,
@@ -6129,6 +6207,7 @@ class CiRating:
     projected: Fraction  # listed beside the waste, never counted
     included: int
     cut_paths: tuple[str, ...]
+    larger: Fraction  # minutes on larger runners: they stay billed on a public repo
 
 
 def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
@@ -6141,20 +6220,14 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
     larger = any(j.larger for w in doc.workflows for j in w.jobs)
     private = doc.visibility == "private"
 
-    def billed_of(w: CiWorkflow, job: str | None = None) -> Fraction:
-        return sum(
-            (
-                j.billable
-                for j in w.jobs
-                if (private or j.larger) and (job is None or j.name == job)
-            ),
-            Fraction(0),
-        )
+    def billed(job: CiJob) -> Fraction:
+        return job.billable if private or job.larger else Fraction(0)
 
     total = sum((j.billable for w in doc.workflows for j in w.jobs), Fraction(0))
-    billed = sum((billed_of(w) for w in doc.workflows), Fraction(0))
-    # A saving counts only on a job that is billed: any job of a private repo, a
-    # larger-runner job of a public one (standard runners there are free).
+    billed_total = sum((billed(j) for w in doc.workflows for j in w.jobs), Fraction(0))
+    # A saving counts only on the entry it names, and only where that entry is
+    # billed: any entry of a private repo, a larger-runner one of a public repo
+    # (a standard runner's minutes there are free).
     waste = sum(
         (
             min(
@@ -6162,14 +6235,15 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
                     (
                         c.saved
                         for c in doc.cuts
-                        if c.path == w.path and c.job == name and c.basis != "projected"
+                        if (c.path, c.job, c.runner) == (w.path, j.name, j.runner)
+                        and c.basis != "projected"
                     ),
                     Fraction(0),
                 ),
-                billed_of(w, name),
+                billed(j),
             )
             for w in doc.workflows
-            for name in {j.name for j in w.jobs}
+            for j in w.jobs
         ),
         Fraction(0),
     )
@@ -6181,14 +6255,26 @@ def rate_ci_cost(doc: CiCostDoc, static: Iterable[StaticCut] = ()) -> CiRating:
         severity = "low" if cuts_exist else None
     elif waste > doc.included * WASTE_HIGH:
         severity = "high"
-    elif billed > doc.included * USAGE_MED:
+    elif billed_total > doc.included * USAGE_MED:
         severity = "med"
     else:
         severity = "low" if cuts_exist else None
     if severity and not paths:
-        paths = sorted(w.path for w in doc.workflows if billed_of(w) > 0)
+        paths = sorted(
+            w.path for w in doc.workflows if any(billed(j) > 0 for j in w.jobs)
+        )
+    larger_minutes = sum(
+        (j.billable for w in doc.workflows for j in w.jobs if j.larger), Fraction(0)
+    )
     return CiRating(
-        severity, total, billed, waste, projected, doc.included, tuple(paths)
+        severity,
+        total,
+        billed_total,
+        waste,
+        projected,
+        doc.included,
+        tuple(paths),
+        larger_minutes,
     )
 
 
@@ -6249,6 +6335,7 @@ def ci_cost_report(
                     {
                         "ref": f"{c.path}:{c.line}",
                         "job": c.job,
+                        "runner": c.runner,
                         "kind": c.kind,
                         "minutes_saved_month": _figure(c.saved),
                         "basis": c.basis,
@@ -6262,6 +6349,7 @@ def ci_cost_report(
         "table": rows,
         "total_billable_minutes_month": None,
         "billed_minutes_month": None,
+        "larger_runner_minutes_month": None,
         "waste_minutes_month": None,
         "projected_minutes_month": None,
         "share_of_included": None,
@@ -6273,6 +6361,7 @@ def ci_cost_report(
         out.update(
             total_billable_minutes_month=_figure(rating.total),
             billed_minutes_month=_figure(rating.billed),
+            larger_runner_minutes_month=_figure(rating.larger),
             waste_minutes_month=_figure(rating.waste),
             projected_minutes_month=_figure(rating.projected),
             share_of_included=round(float(rating.billed / rating.included), 4)
@@ -6315,16 +6404,36 @@ def ci_cost(workflows: list[Workflow], raw: Any = NOT_GIVEN) -> CheckResult:
         static_kinds.setdefault(c.path, set()).add(c.kind)
     plans = {w.path: plan_workflow(w) for w in workflows if w.parsed}
     given = raw is not NOT_GIVEN
-    doc = (
-        parse_ci_cost(
-            raw,
-            lines,
-            {w.path: static_kinds.get(w.path, set()) for w in workflows if w.parsed},
-            {p: wp for p, wp in plans.items() if not wp.unclear},
+    try:
+        doc = (
+            parse_ci_cost(
+                raw,
+                lines,
+                {
+                    w.path: static_kinds.get(w.path, set())
+                    for w in workflows
+                    if w.parsed
+                },
+                {p: wp for p, wp in plans.items() if not wp.unclear},
+            )
+            if given
+            else None
         )
-        if given
-        else None
-    )
+    except Exception as err:  # noqa: BLE001  a refused export is an error row, never a pass
+        message = _contract.error_message(err)
+        return CheckResult(
+            check,
+            ERROR,
+            message,
+            partial=True,
+            data=ci_cost_report(
+                workflows,
+                cuts,
+                None,
+                None,
+                f"the --ci-cost export was refused: {message}",
+            ),
+        )
     if not workflows:
         return settle(check, [], "no CI workflows")
     unparsed = [w for w in workflows if not w.parsed]
@@ -6619,7 +6728,7 @@ def judged_rows(
             check,
             state,
             reason,
-            paths=paths if state == FAIL else [],
+            paths=paths,
             detail="refs: " + ", ".join(refs) if refs else None,
             mode="static" if state in (PASS, FAIL) else None,
             severity=severity,
@@ -6633,17 +6742,53 @@ def judged_rows(
 
 
 def _runbook_row(repo: Repo, model: CheckResult | None) -> CheckResult:
-    """`runbook-current`'s row. Where the code found state evidence its own reading
-    stands (the model's result for it is not used, and a `not-applicable` is refused,
-    so the model can never raise the row); where it found none the row is the
-    model's, or `not-assessed` while there is none."""
+    """`runbook-current`'s row. Where the code found no state evidence the row is the
+    model's judgment of "no durable state", or `not-assessed` while there is none.
+    Where it found state the model never raises the code's reading, and a pass
+    needs both:
+
+    - the code's `fail` stays a `fail` (a model `fail` adds its refs and severity);
+    - a model `fail` makes a `fail` whatever the code's reading was;
+    - the code's `pass` is `not-assessed` until the model passes it, citing the
+      runbook (a model that is `not-assessed` leaves it so);
+    - the code's `not-assessed` stays so under a model `pass`;
+    - a model `not-applicable` is refused."""
     det = _guard("runbook-current", lambda: runbook_current(repo, load_compose(repo)))
     pending = det.status == NOT_ASSESSED and det.reason == NO_STATE_JUDGMENT
-    if not pending:
-        if model is not None and model.status == NOT_APPLICABLE:
-            raise BadInput("runbook-current: not-applicable while the code found state")
-        return det
-    return model or det
+    if pending:
+        return model or det
+    if model is not None and model.status == NOT_APPLICABLE:
+        raise BadInput("runbook-current: not-applicable while the code found state")
+    if (
+        model is not None
+        and model.status == PASS
+        and det.status == PASS
+        and not set(model.paths) & set(runbook_docs(repo))
+    ):
+        raise BadInput(
+            "runbook-current: a pass cites the runbook it read, one of "
+            f"{', '.join(runbook_docs(repo)) or 'a tracked runbook doc'}"
+        )
+    if model is not None and model.status == FAIL:
+        if det.status != FAIL:
+            return model
+        rank = {"low": 0, "med": 1, "high": 2}
+        return _replace(
+            det,
+            paths=sorted({*det.paths, *model.paths}),
+            severity=max(
+                det.severity, model.severity, key=lambda v: rank.get(v or "", -1)
+            ),
+        )
+    if det.status == PASS:
+        if model is not None and model.status == PASS:
+            return _replace(det, detail=model.detail)
+        return (
+            model
+            if model is not None
+            else CheckResult(det.check_id, NOT_ASSESSED, RUNBOOK_JUDGMENT)
+        )
+    return det
 
 
 def coverage(
@@ -6705,6 +6850,7 @@ def report(
     scanners: list[dict[str, Any]] | None = None,
     judged: list[CheckResult] | None = None,
     context: Mapping[str, Any] | None = None,
+    refused: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The run's document. A scanner row that is `error` or `not-assessed`
     (not installed, no result supplied, a failed run) makes the run `partial`:
@@ -6719,6 +6865,7 @@ def report(
         state = "partial"
     scanner_keys = [f["key"] for r in rows for f in r.get("findings", [])]
     spend = next((r.data for r in results if r.check_id == "ci-cost" and r.data), None)
+    spend = spend or (dict(refused) if refused else None)
     return {
         "run_state": state,
         "keys": sorted(finding_keys([*results, *(judged or [])]) + scanner_keys),
@@ -6810,6 +6957,23 @@ def _pair(text: str, sep: str) -> tuple[str, str]:
     return left, right
 
 
+def refused_ci_cost(repo: Repo | None, err: Exception) -> dict[str, Any]:
+    """The `ci_cost` object of a run whose input was refused: the static table the
+    workflows alone give, and a `basis_reason` naming the refusal."""
+    reason = f"the input was refused: {_contract.error_message(err)}"
+    workflows: list[Workflow] = []
+    cuts: list[StaticCut] = []
+    try:
+        if repo is not None:
+            workflows = load_workflows(repo)
+            for wf in workflows:
+                if wf.parsed:
+                    cuts += static_cuts(wf)
+    except Exception:  # noqa: BLE001  the table is a courtesy beside the refusal
+        workflows, cuts = [], []
+    return ci_cost_report(workflows, cuts, None, None, reason)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("repo")
@@ -6837,6 +7001,7 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON file: the CI run history and billing export (the playbook's closed schema)",
     )
     args = parser.parse_args(argv)
+    repo: Repo | None = None
     try:
         repo = Repo.from_git(Path(args.repo))
         benchmark = None
@@ -6877,7 +7042,9 @@ def main(argv: list[str] | None = None) -> int:
             ci_cost=exported,
         )
     except Exception as err:  # noqa: BLE001  unreadable input is an error, not a pass
-        print(json.dumps(report([_error(c, err) for c in CHECK_IDS]), indent=2))
+        errors = [_error(c, err) for c in CHECK_IDS]
+        refused = refused_ci_cost(repo, err)
+        print(json.dumps(report(errors, refused=refused), indent=2))
         return 0
     print(json.dumps(report(results, scanners, judged, context), indent=2))
     return 0

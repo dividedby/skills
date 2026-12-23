@@ -34,8 +34,8 @@ report for it, with no live collector and no scanner run by the generator.
   ci-cost-public       the same workflows, public: the rating is capped at Low
   ci-cost-static       the same workflows with no export: the minutes are not
                        measured and the cuts are read from the files
-  ci-cost-clean        one Linux workflow with a concurrency group, a time-out and
-                       a cache, and an export with no cut: nothing is reported
+  ci-cost-clean        one Linux workflow with a concurrency group and a time-out,
+                       and an export with no cut: nothing is reported
 
 Nothing here is real data: hosts end in `.invalid`, no file holds a credential.
 The CIS Docker Benchmark is linked and cited by recommendation number only; its

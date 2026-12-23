@@ -213,6 +213,7 @@ class FixtureResultTests(FixtureCase):
                 for key in (
                     "total_billable_minutes_month",
                     "billed_minutes_month",
+                    "larger_runner_minutes_month",
                     "waste_minutes_month",
                     "projected_minutes_month",
                     "included_minutes",
@@ -1976,66 +1977,55 @@ class JudgedContractTests(unittest.TestCase):
 
     def test_an_entry_the_contract_refuses(self):
         refused = {
-            "no list": ({"check_id": "exposure"}, None),
-            "a bare id": (["exposure"], None),
-            "an unknown id": (self.one(check_id="iac-drift"), None),
-            "an id twice": (self.one() * 2, None),
-            "a fail with no severity": (
-                self.one(status="fail", reason="x", severity=None),
-                None,
+            "no list": {"check_id": "exposure"},
+            "a bare id": ["exposure"],
+            "an unknown id": self.one(check_id="iac-drift"),
+            "an id twice": self.one() * 2,
+            "a fail with no severity": self.one(
+                status="fail", reason="x", severity=None
             ),
-            "a fail with a severity outside the scale": (
-                self.one(status="fail", reason="x", severity="critical"),
-                None,
+            "a fail with a severity outside the scale": self.one(
+                status="fail", reason="x", severity="critical"
             ),
-            "a severity that is not a string": (
-                self.one(status="fail", reason="x", severity=2),
-                None,
+            "a severity that is not a string": self.one(
+                status="fail", reason="x", severity=2
             ),
-            "a pass with a severity": (self.one(severity="low"), None),
-            "a gap with a severity": (
-                self.one(status="not-assessed", reason="x", refs=None, severity="low"),
-                None,
+            "a pass with a severity": self.one(severity="low"),
+            "a gap with a severity": self.one(
+                status="not-assessed", reason="x", refs=None, severity="low"
             ),
-            "a missing key": (
-                [{"check_id": "exposure", "status": "pass", "reason": None}],
-                None,
+            "a missing key": [
+                {"check_id": "exposure", "status": "pass", "reason": None}
+            ],
+            "an extra key": self.one(primary_methods=["exposure"]),
+            "a status outside the vocabulary": self.one(status="green"),
+            "a pass with no refs": self.one(refs=None),
+            "a pass with empty refs": self.one(refs=[]),
+            "a pass with a reason": self.one(reason="fine"),
+            "a fail with no reason": self.one(status="fail", reason=None),
+            "a fail with no refs": self.one(status="fail", reason="x", refs=None),
+            "a ref to an untracked file": self.one(refs=["nope.md:1"]),
+            "a ref past the end of the file": self.one(refs=["README.md:4"]),
+            "a ref to line zero": self.one(refs=["README.md:0"]),
+            "a ref with a leading zero": self.one(refs=["README.md:01"]),
+            "a ref with a space": self.one(refs=[" README.md:1"]),
+            "a ref with no line": self.one(refs=["README.md"]),
+            "a ref that is not a string": self.one(refs=[1]),
+            "a ref twice": self.one(refs=["README.md:1", "README.md:1"]),
+            "refs that are not a list": self.one(refs="README.md:1"),
+            "refs on a gap": self.one(status="not-assessed", reason="x"),
+            "a not-applicable with a made-up reason": self.one(
+                status="not-applicable", reason="meh", refs=None
             ),
-            "an extra key": (self.one(primary_methods=["exposure"]), None),
-            "a status outside the vocabulary": (self.one(status="green"), None),
-            "a pass with no refs": (self.one(refs=None), None),
-            "a pass with empty refs": (self.one(refs=[]), None),
-            "a pass with a reason": (self.one(reason="fine"), None),
-            "a fail with no reason": (self.one(status="fail", reason=None), None),
-            "a fail with no refs": (
-                self.one(status="fail", reason="x", refs=None),
-                None,
+            "a not-applicable with no reason": self.one(
+                status="not-applicable", reason=None, refs=None
             ),
-            "a ref to an untracked file": (self.one(refs=["nope.md:1"]), None),
-            "a ref past the end of the file": (self.one(refs=["README.md:4"]), None),
-            "a ref to line zero": (self.one(refs=["README.md:0"]), None),
-            "a ref with a leading zero": (self.one(refs=["README.md:01"]), None),
-            "a ref with a space": (self.one(refs=[" README.md:1"]), None),
-            "a ref with no line": (self.one(refs=["README.md"]), None),
-            "a ref that is not a string": (self.one(refs=[1]), None),
-            "a ref twice": (self.one(refs=["README.md:1", "README.md:1"]), None),
-            "refs that are not a list": (self.one(refs="README.md:1"), None),
-            "refs on a gap": (self.one(status="not-assessed", reason="x"), None),
-            "a not-applicable with a made-up reason": (
-                self.one(status="not-applicable", reason="meh", refs=None),
-                None,
+            "a gap with no reason": self.one(
+                status="not-assessed", reason=None, refs=None
             ),
-            "a not-applicable with no reason": (
-                self.one(status="not-applicable", reason=None, refs=None),
-                None,
-            ),
-            "a gap with no reason": (
-                self.one(status="not-assessed", reason=None, refs=None),
-                None,
-            ),
-            "a blank reason": (self.one(status="error", reason=" ", refs=None), None),
+            "a blank reason": self.one(status="error", reason=" ", refs=None),
         }
-        for label, (raw, _) in refused.items():
+        for label, raw in refused.items():
             with self.subTest(label), self.assertRaises(checks.BadInput):
                 judged_rows(raw)
 

@@ -540,6 +540,18 @@ class CliInputTests(unittest.TestCase):
                         self.assertEqual(report["run_state"], "partial")
                     else:
                         self.assert_refused(report)
+                    # Whatever was refused, Stage 6 still gets the static table
+                    # and the reason the minutes are missing.
+                    spend = report["ci_cost"]
+                    self.assertEqual(
+                        [r["workflow"] for r in spend["table"]],
+                        [
+                            ".github/workflows/ci.yml",
+                            ".github/workflows/nightly.yml",
+                        ],
+                    )
+                    self.assertTrue(spend["basis_reason"])
+                    self.assertIsNone(spend["total_billable_minutes_month"])
 
     def test_a_missing_file_is_refused(self):
         done = subprocess.run(
@@ -597,21 +609,20 @@ def oracle(doc: dict[str, Any], static_cut: bool) -> str | None:
     waste = Fraction(0)
     larger = False
     for wf in doc["workflows"]:
-        paid_by_job: dict[str, Fraction] = {}
         for job in wf["jobs"]:
             is_big = is_larger(job["sku"])
             larger = larger or is_big
-            paid_by_job.setdefault(job["name"], Fraction(0))
-            if private or is_big:
-                paid_by_job[job["name"]] += Fraction(str(job["billable_minutes_month"]))
-        billed += sum(paid_by_job.values(), Fraction(0))
-        for name, paid in paid_by_job.items():
+            paid = (
+                Fraction(str(job["billable_minutes_month"])) if private or is_big else 0
+            )
+            billed += paid
+            # A saving belongs to the one entry it names (job name and runner).
             saved = sum(
                 (
                     Fraction(str(c["minutes_saved_month"]))
                     for c in doc["cuts"]
                     if c["ref"].startswith(wf["path"] + ":")
-                    and c["job"] == name
+                    and (c["job"], c["runner"]) == (job["name"], job["runner"])
                     and c["basis"] != "projected"
                 ),
                 Fraction(0),
@@ -690,12 +701,20 @@ def workflow_text(
     `skippable[n]` puts an `if:` on it."""
     jobs = ""
     for n, runner in enumerate(runners):
-        jobs += f"  j{n}:\n    runs-on: {runner}\n    timeout-minutes: 5\n"
+        # `a|b` is one job that runs on both labels, a matrix over the runner.
+        pair = runner.split("|")
+        on = "${{ matrix.os }}" if len(pair) > 1 else runner
+        jobs += f"  j{n}:\n    runs-on: {on}\n    timeout-minutes: 5\n"
         if skippable and skippable[n]:
             jobs += "    if: github.ref == 'refs/heads/main'\n"
+        axes = []
+        if len(pair) > 1:
+            axes.append(f"        os: [{', '.join(pair)}]\n")
         if legs and legs[n] > 1:
             axis = ", ".join(str(18 + i) for i in range(legs[n]))
-            jobs += f"    strategy:\n      matrix:\n        node: [{axis}]\n"
+            axes.append(f"        node: [{axis}]\n")
+        if axes:
+            jobs += "    strategy:\n      matrix:\n" + "".join(axes)
         jobs += "    steps:\n      - run: make\n"
     return f"name: ci\non:\n  {trigger}:\njobs:\n{jobs}"
 
@@ -766,49 +785,52 @@ def random_case(rng: random.Random, static: bool) -> tuple[dict[str, Any], str, 
         "big-linux",
         "macos-latest-xlarge",
     ]
-    runners = [rng.choice(labels) for _ in range(rng.randint(1, 3))]
+    mixed = ["ubuntu-latest|big-linux", "macos-latest|macos-latest-xlarge"]
+    runners = [
+        rng.choice(mixed) if rng.random() < 0.3 else rng.choice(labels)
+        for _ in range(rng.randint(1, 3))
+    ]
     legs = [rng.choice([1, 1, 2, 3]) for _ in runners]
     skippable = [rng.random() < 0.3 for _ in runners]
     text = workflow_text(
         runners, "pull_request" if static else "push", legs=legs, skippable=skippable
     )
-    shows_cut = static or any(family(r) != "linux" for r in runners)
+    # The code reads a cut from a literal `runs-on` label, not from a matrix over
+    # labels, so a mixed-runner job (`a|b`) shows none.
+    shows_cut = static or any("|" not in r and family(r) != "linux" for r in runners)
     runs = rng.choice([0, 1, 5, 30, 200, 1500])
     jobs = []
     for n, runner in enumerate(runners):
         ran = rng.randint(0, runs) if skippable[n] else runs
-        jobs.append(
-            job(
-                f"j{n}",
-                runner,
-                rng.choice([1, 2, 5, 12, 40]),
-                ran,
-                legs=legs[n],
-                basis=rng.choice(["measured", "estimated"]),
+        minutes = rng.choice([1, 2, 5, 12, 40])
+        for label in runner.split("|"):
+            jobs.append(
+                job(
+                    f"j{n}",
+                    label,
+                    minutes,
+                    ran,
+                    legs=legs[n],
+                    basis=rng.choice(["measured", "estimated"]),
+                )
             )
-        )
     if runs == 0 and rng.random() < 0.5:
         jobs = []
+    # A cut names one job entry (a job on one runner), as the export lists them.
     left = {
-        f"j{n}": sum(
-            (
-                Fraction(str(j["billable_minutes_month"]))
-                for j in jobs
-                if j["name"] == f"j{n}"
-            ),
-            Fraction(0),
-        )
-        for n in range(len(runners))
+        (j["name"], j["runner"]): Fraction(str(j["billable_minutes_month"]))
+        for j in jobs
     }
     cuts = []
-    for n in range(rng.randint(0, 3)):
-        name = rng.choice(sorted(left))
-        saved = left[name] * Fraction(rng.randint(0, 10), 10)
-        left[name] -= saved
+    for n in range(rng.randint(0, 3) if left else 0):
+        name, runner = rng.choice(sorted(left))
+        saved = left[name, runner] * Fraction(rng.randint(0, 10), 10)
+        left[name, runner] -= saved
         cuts.append(
             {
                 "ref": f"{WORKFLOW_PATH}:{rng.randint(1, len(text.splitlines()))}",
                 "job": name,
+                "runner": runner,
                 "kind": ["bot-full-suite", "no-doc-skip", "many-small-jobs"][n],
                 "minutes_saved_month": math.floor(float(saved) * 100) / 100,
                 "basis": rng.choice(["measured", "estimated", "projected"]),
@@ -883,6 +905,7 @@ class CiCostOracleTests(unittest.TestCase):
                     {
                         "ref": f"{WORKFLOW_PATH}:1",
                         "job": "test",
+                        "runner": "ubuntu-latest",
                         "kind": "no-doc-skip",
                         "minutes_saved_month": saved,
                         "basis": "estimated",
@@ -905,6 +928,7 @@ class CiCostOracleTests(unittest.TestCase):
             {
                 "ref": f"{WORKFLOW_PATH}:1",
                 "job": "test",
+                "runner": "ubuntu-latest",
                 "kind": "no-doc-skip",
                 "minutes_saved_month": 40,
                 "basis": "projected",
@@ -932,10 +956,18 @@ class CiCostOracleTests(unittest.TestCase):
         self.assertEqual(report["billed_minutes_month"], 183.33)
         self.assertEqual(row.severity, "med")
 
-    def cut(self, job_name: str, saved: int, kind: str = "no-doc-skip", **kw: Any):
+    def cut(
+        self,
+        job_name: str,
+        saved: int,
+        kind: str = "no-doc-skip",
+        runner: str = "ubuntu-latest",
+        **kw: Any,
+    ):
         return {
             "ref": f"{WORKFLOW_PATH}:1",
             "job": job_name,
+            "runner": runner,
             "kind": kind,
             "minutes_saved_month": saved,
             "basis": "estimated",
@@ -959,13 +991,17 @@ class CiCostOracleTests(unittest.TestCase):
         free = self.public([self.cut("j1", 400)])
         self.assertEqual(checks.report([free])["ci_cost"]["waste_minutes_month"], 0)
         self.assertEqual(free.severity, "med")  # usage, not waste
-        billed = self.public([self.cut("j0", 100)])
+        billed = self.public([self.cut("j0", 100, runner="big-linux")])
         self.assertEqual(checks.report([billed])["ci_cost"]["waste_minutes_month"], 100)
         self.assertEqual(billed.severity, "high")  # 100 of 100 included
 
     def test_a_cut_names_a_job_of_its_workflow_and_saves_no_more_than_it_bills(self):
         refused = {
             "no job": lambda d: d["cuts"][0].pop("job"),
+            "no runner": lambda d: d["cuts"][0].pop("runner"),
+            "a runner the job does not use": lambda d: d["cuts"][0].update(
+                runner="windows-latest"
+            ),
             "a job that is not in the workflow": lambda d: d["cuts"][0].update(
                 job="zz"
             ),
@@ -988,6 +1024,50 @@ class CiCostOracleTests(unittest.TestCase):
                 fn(doc)
                 row = ci_row({WORKFLOW_PATH: workflow_text(["ubuntu-latest"])}, doc)
                 self.assertEqual(row.status, checks.ERROR)
+
+    def test_a_saving_on_a_free_leg_of_a_mixed_runner_job_is_no_waste(self):
+        # One job on a free standard runner (200 minutes) and a billed larger one
+        # (110): a 110-minute saving on the free leg saves nothing that is billed.
+        text = workflow_text(["ubuntu-latest|big-linux"])
+        doc = export(
+            [
+                job("j0", "ubuntu-latest", 20, 10),
+                job("j0", "big-linux", 3, 10),
+            ],
+            repo_visibility="public",
+            included_minutes=2000,
+            runs=10,
+        )
+        doc["cuts"] = [self.cut("j0", 110)]
+        row = ci_row({WORKFLOW_PATH: text}, doc)
+        self.assertEqual(row.severity, "low")
+        self.assertEqual(checks.report([row])["ci_cost"]["waste_minutes_month"], 0)
+        doc["cuts"] = [self.cut("j0", 110, runner="big-linux")]
+        row = ci_row({WORKFLOW_PATH: text}, doc)
+        self.assertEqual(row.severity, "high")
+        self.assertEqual(checks.report([row])["ci_cost"]["waste_minutes_month"], 110)
+        # The same saving on both legs is two cuts, one per entry.
+        doc["cuts"] = [
+            self.cut("j0", 150),
+            self.cut("j0", 50, runner="big-linux"),
+        ]
+        row = ci_row({WORKFLOW_PATH: text}, doc)
+        self.assertEqual(checks.report([row])["ci_cost"]["waste_minutes_month"], 50)
+
+    def test_the_minutes_that_stay_billed_once_public_are_the_larger_runner_ones(self):
+        text = workflow_text(["ubuntu-latest|big-linux"])
+        doc = export(
+            [
+                job("j0", "ubuntu-latest", 1, 100),
+                job("j0", "big-linux", 6, 100),
+            ],
+            repo_visibility="private",
+            runs=100,
+        )
+        report = checks.report([ci_row({WORKFLOW_PATH: text}, doc)])["ci_cost"]
+        # 100 standard and 22/6 x 6 x 100 = 2200 larger: going public saves 100.
+        self.assertEqual(report["total_billable_minutes_month"], 2300)
+        self.assertEqual(report["larger_runner_minutes_month"], 2200)
 
     def test_the_judged_cut_kinds_are_accepted_and_two_jobs_may_share_a_line(self):
         doc = export(
@@ -1709,6 +1789,46 @@ class StaticCutTests(unittest.TestCase):
                 self.assertIn(kind, checks.STATIC_CUT_KINDS)
         self.assertEqual(self.kinds(CLEAN_WORKFLOW), [])
 
+    def test_an_os_named_only_in_an_exclude_is_not_an_os_matrix(self):
+        def text(extra: str) -> str:
+            return (
+                "on: push\njobs:\n  t:\n    runs-on: ${{ matrix.os }}\n"
+                "    timeout-minutes: 5\n    strategy:\n      matrix:\n"
+                "        os: [ubuntu-latest, ubuntu-22.04]\n"
+                + extra
+                + "    steps:\n      - run: make\n"
+            )
+
+        exclude = "        exclude:\n          - os: windows-latest\n"
+        include = "        include:\n          - os: windows-latest\n"
+        self.assertNotIn("os-matrix", self.kinds(text(exclude)))
+        self.assertIn("os-matrix", self.kinds(text(include)))
+
+    def test_a_cut_cites_the_line_of_its_own_job(self):
+        # The job is a quoted key with a comment after it, and a key of the same
+        # name stands earlier in the file.
+        wf = (
+            "name: x\n"  # 1
+            "env:\n"  # 2
+            "  build: yes\n"  # 3
+            "on: push\n"  # 4
+            "jobs:\n"  # 5
+            "  other:\n"  # 6
+            "    runs-on: ubuntu-latest\n"  # 7
+            "    timeout-minutes: 5\n"  # 8
+            "    steps:\n"  # 9
+            "      - run: make\n"  # 10
+            '  "build": # the heavy one\n'  # 11
+            "    runs-on: macos-latest\n"  # 12
+            "    timeout-minutes: 5\n"  # 13
+            "    steps:\n"  # 14
+            "      - run: make lint\n"  # 15
+        )
+        parsed = checks.load_workflows(checks.Repo.from_files({WORKFLOW_PATH: wf}))[0]
+        self.assertTrue(parsed.parsed, parsed.reason)
+        cuts = {c.kind: c.line for c in checks.static_cuts(parsed)}
+        self.assertEqual(cuts["heavy-runner"], 12)
+
     def test_what_is_not_a_cut(self):
         quiet = {
             "one OS family": "on: push\njobs:\n  t:\n    runs-on: ${{ matrix.os }}\n    timeout-minutes: 5\n    strategy:\n      matrix:\n        os: [ubuntu-22.04, ubuntu-latest]\n    steps:\n      - run: make\n",
@@ -1751,7 +1871,9 @@ class StaticCutTests(unittest.TestCase):
 
 class RunbookTests(unittest.TestCase):
     def run_one(self, check: str, files: dict[str, str]) -> checks.CheckResult:
-        return one_check(files, check)
+        """The code's own reading, before the model has judged the runbook."""
+        repo = checks.Repo.from_files(files)
+        return checks.runbook_current(repo, checks.load_compose(repo))
 
     def test_runbooks(self):
         compose = {
@@ -3215,6 +3337,25 @@ class JudgedGuardTests(unittest.TestCase):
                     ["app/main.py:3 API_TOKEN_URL is read and named in no doc"],
                 )
 
+    def test_a_bot_config_is_not_a_scheduled_job(self):
+        bot_files = {
+            ".github/dependabot.yml": "version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: /\n    schedule:\n      interval: weekly\n",
+            "renovate.json": '{"schedule": ["before 5am on monday"]}',
+            ".github/renovate.json5": '{schedule: ["daily"]}',
+            ".renovaterc.json": '{"schedule": ["daily"]}',
+        }
+        for path, text in bot_files.items():
+            with self.subTest(path):
+                ctx = checks.judged_context(checks.Repo.from_files({path: text}))
+                self.assertEqual(ctx[F_]["members"], [])
+        # A timer of the repo's own still is one.
+        ctx = checks.judged_context(
+            checks.Repo.from_files(
+                {**bot_files, "deploy/x.timer": "OnCalendar=daily\n"}
+            )
+        )
+        self.assertEqual(ctx[F_]["members"], ["deploy/x.timer"])
+
     def test_a_settings_library_puts_its_file_in_the_environment_inventory(self):
         for text in (
             "from pydantic_settings import BaseSettings\nclass S(BaseSettings):\n    key: str\n",
@@ -4257,7 +4398,94 @@ class RunbookJudgedTests(unittest.TestCase):
                 self.assertNotEqual(self.row(files).status, checks.NOT_APPLICABLE)
                 self.assertFalse(awaits_judgment(self.row(files)))
 
-    def test_where_the_code_found_state_its_own_reading_stands(self):
+    CODE: ClassVar[dict[str, dict[str, str]]] = {
+        "pass": {
+            "docker-compose.yml": "services:\n  a:\n    image: x\n    volumes:\n      - d:/d\nvolumes:\n  d: {}\n",
+            "README.md": "# x\n\nSee [the runbook](docs/runbook.md).\n",
+            "docs/runbook.md": "# Runbook\n\nRestore from `docker-compose.yml`.\n",
+        },
+        "fail": {
+            "docker-compose.yml": "services:\n  a:\n    image: x\n    volumes:\n      - d:/d\nvolumes:\n  d: {}\n",
+            "README.md": "# x\n\nSee [the runbook](docs/runbook.md).\n",
+            "docs/runbook.md": "# Runbook\n\nRun `scripts/restore.sh`.\n",
+        },
+        "not-assessed": {"requirements.txt": "psycopg2-binary==2.9.9\n"},
+    }
+
+    def model(self, status: str, refs: list[str] | None = None) -> dict[str, Any]:
+        base = {**self.ENTRY, "status": status, "reason": None, "refs": None}
+        if status == "pass":
+            base["refs"] = refs or ["docs/runbook.md:1"]
+        elif status == "fail":
+            base.update(refs=refs or ["docs/runbook.md:1"], severity="med")
+            base["reason"] = "the restore order is stale"
+        elif status == "not-assessed":
+            base["reason"] = "Needs X: read the code"
+        else:
+            base["reason"] = "no durable state"
+        return base
+
+    def test_a_pass_where_the_code_found_state_needs_the_model_too(self):
+        # (the code's reading, the model's answer) -> the row; "refused" is BadInput.
+        table = {
+            ("pass", None): "not-assessed",
+            ("pass", "pass"): "pass",
+            ("pass", "fail"): "fail",
+            ("pass", "not-assessed"): "not-assessed",
+            ("pass", "not-applicable"): "refused",
+            ("fail", None): "fail",
+            ("fail", "pass"): "fail",
+            ("fail", "fail"): "fail",
+            ("fail", "not-assessed"): "fail",
+            ("fail", "not-applicable"): "refused",
+            ("not-assessed", None): "not-assessed",
+            ("not-assessed", "pass"): "not-assessed",
+            ("not-assessed", "fail"): "fail",
+            ("not-assessed", "not-assessed"): "not-assessed",
+            ("not-assessed", "not-applicable"): "refused",
+        }
+        for (code, answer), want in table.items():
+            with self.subTest(code=code, model=answer):
+                files = self.CODE[code]
+                refs = (
+                    ["docs/runbook.md:1"]
+                    if "docs/runbook.md" in files
+                    else ["requirements.txt:1"]
+                )
+                given = [self.model(answer, refs)] if answer else []
+                if want == "refused":
+                    with self.assertRaises(checks.BadInput):
+                        self.row(files, *given)
+                    continue
+                got = self.row(files, *given)
+                self.assertEqual(got.status, want)
+                if code == "pass" and answer is None:
+                    self.assertIn("read the runbook against the code", got.reason or "")
+                if want == "fail":
+                    self.assertTrue(got.severity)
+                    self.assertTrue(got.paths)
+
+    def test_the_code_reading_alone_is_what_the_code_says_before_the_model_answers(
+        self,
+    ):
+        repo = checks.Repo.from_files({"README.md": "# x\n", **self.CODE["pass"]})
+        det = checks.runbook_current(repo, checks.load_compose(repo))
+        self.assertEqual(det.status, checks.PASS)
+
+    def test_a_model_pass_must_cite_the_runbook(self):
+        with self.assertRaises(checks.BadInput):
+            self.row(self.CODE["pass"], self.model("pass", ["README.md:1"]))
+        got = self.row(
+            self.CODE["pass"], self.model("pass", ["README.md:1", "docs/runbook.md:3"])
+        )
+        self.assertEqual(got.status, checks.PASS)
+
+    def test_a_model_fail_is_keyed_on_its_own_refs_and_severity(self):
+        got = self.row(self.CODE["pass"], self.model("fail", ["docker-compose.yml:2"]))
+        self.assertEqual((got.status, got.severity), (checks.FAIL, "med"))
+        self.assertEqual(got.paths, ["docker-compose.yml"])
+
+    def test_where_the_code_found_state_its_own_failure_stands(self):
         files = self.STATE["a volume"]
         entry = {**self.ENTRY, "status": "not-assessed", "reason": "Needs X: look"}
         got = self.row(files, entry)
