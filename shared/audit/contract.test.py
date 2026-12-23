@@ -333,8 +333,9 @@ class LoadInputTests(unittest.TestCase):
         with self.assertRaises(OSError):
             ct.load_input(self.tmp / "absent.json")
 
-    def test_input_nested_too_deep_to_parse_is_a_recursion_error(self):
-        with self.assertRaises(RecursionError):
+    def test_input_nested_too_deep_to_parse_is_a_caught_input_error(self):
+        # Whether the parser runs out of stack or of text depends on the platform.
+        with self.assertRaises(ct.INPUT_ERRORS):
             ct.load_input(self.write("[" * 100000))
 
 
