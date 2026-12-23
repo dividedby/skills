@@ -1,7 +1,7 @@
 {
   "version": 1,
   "schema": "shared/audit/findings.v2.schema.json",
-  "note": "Expected result of an infra-audit run on each fixture, with no live collector and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field. Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted. planned_methods is every check that applies, the live-collector rows included (shared/audit/status.py method_coverage); exposure and rollout-rollback are judged by the model, so each fixture records a judged result its files support: the relay fixtures publish nothing (no ports mapping or edge configuration, so exposure is not-applicable with the playbook's reason \"no published service\") and run from a tag-pinned image with a restart policy and a health check (rollout-rollback passes); the notes app binds its one port to 127.0.0.1 behind the host's reverse proxy (exposure passes) and runs from a tag-pinned image with a health check (rollout-rollback passes); the OpenTofu fixture publishes one https load balancer service on 443 that uses the managed certificate, and a firewall admits only the load balancer to the server (exposure passes), and its runbook gives the rollout (`tofu apply` after a reviewed plan) and the rollback (revert and apply; the backend keeps earlier state versions) (rollout-rollback passes). The scanner rows are not asserted. A pass verdict with more than half its planned methods skipped is not_assessed with the count: iac-no-collector has 4 of 7 skipped (drift, TLS, backup and restore were never checked), so its area is not_assessed and its overall verdict is not_assessed. primary_methods is each planned check but exposure and rollout-rollback (PRIMARY_CHECKS in checks.py), and no fixture has every primary skipped.",
+  "note": "Expected result of an infra-audit run on each fixture, with no live collector, no gh call and nothing run against a provider. findings_json is a findings.json document: run_id is a placeholder and the commits are unknown because a run fills them. checks carries each check's status (shared/audit/status.py) beside it, since findings.json has no status field; the judged checks' rows follow from `judged`, the closed --judged input a model would hand in (each pass and fail with refs the code verifies). Drift, deployed TLS, backup history and restore rows are not-assessed with 'Needs approved live collector' wherever the repo has something to assess; they are never pass or fail (#741 Q07-2). The scanners are hadolint and `trivy config`, plus `tofu init -backend=false` and `validate` in scratch (#741 Q07-1); they are declared here by input, and the generator and its test run none of them. Their results are not asserted. planned_methods is every check that applies, the live-collector rows included (shared/audit/status.py method_coverage); a check whose set is empty is not-applicable and in neither list. primary_methods is each planned check among the seven the area began with (PRIMARY_CHECKS in checks.py): the checks added by #890 and #897 are planned, not primary. health-signal, failure-notification and undocumented-env-var are judged over the code's inventory (judged_context), so each fixture's `judged` answers them and a not-applicable answer is only valid where the inventory is empty. A pass verdict with more than half its planned methods skipped, or every primary skipped, is not_assessed with the count. An area with more than half of its primary methods skipped is Not assessed (a tie passes): infra-audit's own rule on top of the shared ones, because the live collectors are the primaries. iac-no-collector plans 5 primaries (validate and the four live rows) and skips 4, so it is not_assessed with \"4 of 5 primary methods not run\". The ops fixtures declare a Docker version so that cis-docker runs and only 2 of their 4 primaries are skipped, a tie. ci_cost holds the --ci-cost export a fixture is run with and the figures the rules give for it (each job names its billing SKU and rates is confirmed against the pricing page; expected figures are worked by hand: 80 runs x (5 x 6 + 5 x 10 + 5 x 62) / 6 = 5,200 and 1,440 x 1 = 1,440 Linux-equivalent minutes; waste 4,800 + 1,200 = 6,000 against 2,000 included; the projected 400 is listed and never counted). Findings for the ops-gaps fixture follow the severities the rules give; the exposure finding is the model's own judgement (med).",
   "collector_reason": "Needs approved live collector",
   "scanners": {
     "hadolint": {
@@ -26,43 +26,119 @@
   "checks": {
     "service-privilege": {
       "area": "ops-release",
-      "summary": "A Compose service that runs privileged, on the host network or with added capabilities has a documented justification."
+      "summary": "A Compose service that runs privileged, on the host network or with added capabilities has a documented justification.",
+      "primary": true
     },
     "cis-docker": {
       "area": "ops-release",
-      "summary": "CIS Docker Benchmark rows, applied only when the repo declares a Docker version that matches the one the benchmark version is declared for."
+      "summary": "CIS Docker Benchmark rows, applied only when the repo declares a Docker version that matches the one the benchmark version is declared for.",
+      "primary": true
     },
     "iac-validate": {
       "area": "ops-release",
-      "summary": "`tofu init -backend=false` then `tofu validate` in scratch; local only, so it says nothing about live state."
+      "summary": "`tofu init -backend=false` then `tofu validate` in scratch; local only, so it says nothing about live state.",
+      "primary": true
     },
     "iac-drift": {
       "area": "ops-release",
       "summary": "Deployed state matches the configuration. Needs a live collector.",
-      "needs_collector": true
+      "needs_collector": true,
+      "primary": true
     },
     "deployed-tls": {
       "area": "ops-release",
       "summary": "The certificate a deployed endpoint serves. Needs a live collector.",
-      "needs_collector": true
+      "needs_collector": true,
+      "primary": true
     },
     "backup-history": {
       "area": "ops-release",
       "summary": "Backups really ran, and when. Needs a live collector; a configured backup is not a run backup.",
-      "needs_collector": true
+      "needs_collector": true,
+      "primary": true
     },
     "restore-evidence": {
       "area": "ops-release",
       "summary": "A restore was tested. Needs a live collector or supplied evidence; no evidence is not proof of failure.",
-      "needs_collector": true
+      "needs_collector": true,
+      "primary": true
+    },
+    "ci-cost": {
+      "area": "ops-release",
+      "summary": "The CI minutes a month, from the workflow files and a supplied run-history export; the cuts that save the most, rated against the plan's included minutes (public repos capped at Low). Never calls gh."
+    },
+    "unbounded-dependency-range": {
+      "area": "ops-release",
+      "summary": "No dependency is pinned to a range that can jump a major version (`*`, `latest`, a lower bound with no upper one), in every manifest format the code reads; any other manifest is not-assessed."
+    },
+    "runbook-current": {
+      "area": "ops-release",
+      "summary": "Where the repo holds durable state, a restore or rebuild runbook exists, is reachable from the README and names only paths that are tracked. Where the code finds no state evidence the model judges \"no durable state\"; where it finds any, the code's own reading stands.",
+      "judged": true
+    },
+    "version-pinning": {
+      "area": "ops-release",
+      "summary": "Container images are pinned by digest (untagged and :latest included), Terraform providers and modules by a bounded version with a lock file, and a manifest has a lock file; any format the code does not read is not-assessed."
     },
     "exposure": {
       "area": "ops-release",
-      "summary": "What the repo publishes (ports, edge and proxy config, public buckets or endpoints) is meant to be reachable and is protected as such. Judged by the model."
+      "summary": "What the repo publishes (ports, edge and proxy config, public buckets or endpoints) is meant to be reachable and is protected as such. Judged by the model.",
+      "judged": true
     },
     "rollout-rollback": {
       "area": "ops-release",
-      "summary": "A release can be rolled out in steps and rolled back, and the repo says how. Judged by the model."
+      "summary": "A release can be rolled out in steps and rolled back, and the repo says how. Judged by the model.",
+      "judged": true
+    },
+    "update-path-tested": {
+      "area": "ops-release",
+      "summary": "The automated update path runs the tests before the new version starts. Judged by the model, with verified refs.",
+      "judged": true
+    },
+    "install-steps-review": {
+      "area": "ops-release",
+      "summary": "The README's install steps name their prerequisites and write nothing outside a scratch folder. Judged by the model, read, never run.",
+      "judged": true
+    },
+    "config-start-validation": {
+      "area": "ops-release",
+      "summary": "Configuration is validated at start (a missing value fails with its name) and defaults to the safe value. Judged by the model, with verified refs.",
+      "judged": true
+    },
+    "log-levels-documented": {
+      "area": "ops-release",
+      "summary": "The log levels and how to set them are documented. Judged by the model, with verified refs.",
+      "judged": true
+    },
+    "crash-reporting": {
+      "area": "ops-release",
+      "summary": "Where users are remote, a crash reaches the maintainer. Judged by the model, with verified refs.",
+      "judged": true
+    },
+    "release-channel": {
+      "area": "ops-release",
+      "summary": "How a build reaches users (the update channel) is stated. Judged by the model, with verified refs.",
+      "judged": true
+    },
+    "health-signal": {
+      "area": "ops-release",
+      "summary": "Every long-running service has a health signal, wherever it lives (a healthcheck, an image HEALTHCHECK, a watchdog, a health route, a monitor). Judged by the model over the code's inventory; not-applicable is refused while the inventory is not empty.",
+      "judged": true
+    },
+    "failure-notification": {
+      "area": "ops-release",
+      "summary": "Every scheduled job says when it fails. Judged by the model over the code's inventory; not-applicable is refused while the inventory is not empty.",
+      "judged": true
+    },
+    "undocumented-env-var": {
+      "area": "ops-release",
+      "summary": "Every environment variable the service reads is documented in a tracked doc or an env example. Judged by the model over the code's inventory; a pass is refused while the code finds a variable read and named in no doc.",
+      "judged": true
+    },
+    "dependency-update-tool": {
+      "area": "ops-release",
+      "summary": "Every dependency manifest is covered by a Dependabot or Renovate entry for its ecosystem that is switched on and not ignoring it. Judged by the model over the code's evidence (manifests, bot configs, what each config reaches); not-applicable is refused while a manifest is tracked, and a pass is refused while the code proves a gap.",
+      "judged": true
     }
   },
   "fixtures": {
@@ -112,6 +188,21 @@
           "reason": "no durable state"
         },
         {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "exposure",
           "status": "not-applicable",
           "reason": "no published service"
@@ -120,6 +211,61 @@
           "check_id": "rollout-rollback",
           "status": "pass",
           "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
         }
       ],
       "planted": [
@@ -221,7 +367,11 @@
             "planned_methods": [
               "service-privilege",
               "cis-docker",
-              "rollout-rollback"
+              "version-pinning",
+              "rollout-rollback",
+              "config-start-validation",
+              "health-signal",
+              "undocumented-env-var"
             ],
             "primary_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": [
@@ -232,7 +382,100 @@
             ]
           }
         ]
-      }
+      },
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:5", "relay/Dockerfile:3"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null,
+          "refs": ["relay/relay.sh:2", "relay/relay.sh:10"],
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null,
+          "refs": ["relay/Dockerfile:3"],
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:9", "relay/relay.sh:10"],
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ]
     },
     "compose-justified": {
       "description": "The same relay service, byte for byte, with its privileges and host network justified in docs/privileges.md. Reported as no finding.",
@@ -280,6 +523,21 @@
           "reason": "no durable state"
         },
         {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "exposure",
           "status": "not-applicable",
           "reason": "no published service"
@@ -288,6 +546,61 @@
           "check_id": "rollout-rollback",
           "status": "pass",
           "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
         }
       ],
       "planted": [],
@@ -358,7 +671,11 @@
             "planned_methods": [
               "service-privilege",
               "cis-docker",
-              "rollout-rollback"
+              "version-pinning",
+              "rollout-rollback",
+              "config-start-validation",
+              "health-signal",
+              "undocumented-env-var"
             ],
             "primary_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": [
@@ -369,7 +686,100 @@
             ]
           }
         ]
-      }
+      },
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:6", "relay/Dockerfile:3"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null,
+          "refs": ["relay/relay.sh:2", "relay/relay.sh:10"],
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null,
+          "refs": ["relay/Dockerfile:3"],
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:10", "relay/relay.sh:10"],
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ]
     },
     "iac-no-collector": {
       "description": "OpenTofu repo with an S3 backend, an https load balancer using a managed certificate, a firewall admitting only the load balancer, and server backups switched on; the runbook says a restore was never rehearsed. No live collector, so drift, deployed TLS, backup history and restore evidence are Not assessed and nothing is reported.",
@@ -417,12 +827,82 @@
           "reason": "Needs approved live collector"
         },
         {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "not-assessed",
+          "reason": "not read: main.tf (format not read by this check)"
+        },
+        {
           "check_id": "exposure",
           "status": "pass",
           "reason": null
         },
         {
           "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
           "status": "pass",
           "reason": null
         }
@@ -511,7 +991,7 @@
               "area": "ops-release",
               "applies": true,
               "verdict": "not_assessed",
-              "not_assessed_reason": "4 of 7 planned methods not run: Needs approved live collector",
+              "not_assessed_reason": "4 of 5 primary methods not run: iac-drift, deployed-tls, backup-history, restore-evidence: Needs approved live collector",
               "top_finding": null
             }
           ],
@@ -524,15 +1004,17 @@
             "ran": true,
             "measured": false,
             "browsed": false,
-            "not_assessed_reason": "4 of 7 planned methods not run: Needs approved live collector",
+            "not_assessed_reason": "4 of 5 primary methods not run: iac-drift, deployed-tls, backup-history, restore-evidence: Needs approved live collector",
             "planned_methods": [
               "iac-validate",
               "iac-drift",
               "deployed-tls",
               "backup-history",
               "restore-evidence",
+              "version-pinning",
               "exposure",
-              "rollout-rollback"
+              "rollout-rollback",
+              "runbook-current"
             ],
             "primary_methods": [
               "iac-validate",
@@ -557,11 +1039,101 @@
               {
                 "method": "restore-evidence",
                 "reason": "Needs approved live collector"
+              },
+              {
+                "method": "version-pinning",
+                "reason": "not read: main.tf (format not read by this check)"
               }
             ]
           }
         ]
-      }
+      },
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "pass",
+          "reason": null,
+          "refs": ["main.tf:32", "main.tf:49"],
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["ops/runbook.md:13"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        }
+      ]
     },
     "cis-matching": {
       "description": "The host declares Docker Engine 23.0.6, the Docker version these fixtures declare CIS Docker Benchmark 1.6.0 for. Recommendation 5.13 is applied, and the service has no `read_only: true`.",
@@ -615,6 +1187,21 @@
           "reason": "no durable state"
         },
         {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "exposure",
           "status": "pass",
           "reason": null
@@ -623,6 +1210,61 @@
           "check_id": "rollout-rollback",
           "status": "pass",
           "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
         }
       ],
       "planted": [
@@ -729,14 +1371,110 @@
             "planned_methods": [
               "service-privilege",
               "cis-docker",
+              "version-pinning",
               "exposure",
-              "rollout-rollback"
+              "rollout-rollback",
+              "health-signal",
+              "undocumented-env-var"
             ],
             "primary_methods": ["service-privilege", "cis-docker"],
             "skipped_methods": []
           }
         ]
-      }
+      },
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:7"],
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:4", "docker-compose.yml:8"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:8"],
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:11"],
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ]
     },
     "cis-nonmatching": {
       "description": "The same Compose file as cis-matching, but the host declares Docker Engine 27.1.1. Recommendation 5.13 is not applied, so the missing `read_only: true` is not reported.",
@@ -790,6 +1528,21 @@
           "reason": "no durable state"
         },
         {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
           "check_id": "exposure",
           "status": "pass",
           "reason": null
@@ -798,6 +1551,61 @@
           "check_id": "rollout-rollback",
           "status": "pass",
           "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
         }
       ],
       "planted": [],
@@ -864,10 +1672,2689 @@
             "not_assessed_reason": null,
             "planned_methods": [
               "service-privilege",
+              "version-pinning",
               "exposure",
-              "rollout-rollback"
+              "rollout-rollback",
+              "health-signal",
+              "undocumented-env-var"
             ],
             "primary_methods": ["service-privilege"],
+            "skipped_methods": []
+          }
+        ]
+      },
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:7"],
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:4", "docker-compose.yml:8"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:8"],
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "not-applicable",
+          "reason": "no scheduled jobs",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:11"],
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ]
+    },
+    "ops-gaps": {
+      "description": "A Compose api (host declares Docker Engine 23.0.6, so CIS 5.13 applies and api is not read-only) with a database, a nightly dump timer and a requirements file, each planting one ops-readiness gap: the api has no health signal and publishes 8080 on every interface, the timer's service has no OnFailure=, app/main.py reads API_TOKEN_URL which no doc names, flask is `>=2.0` with no upper bound, both images are pinned by tag only, the runbook names scripts/restore.sh which does not exist, and no Dependabot or Renovate config updates the dependencies.",
+      "run_state": "complete",
+      "declared_docker": "23.0.6",
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [
+        {
+          "recommendation": "5.13",
+          "benchmark_version": "1.6.0",
+          "applied": true
+        }
+      ],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "fail",
+          "reason": "api publishes 8080 on every interface and no TLS or authenticating proxy is configured in the repo",
+          "refs": ["docker-compose.yml:6"],
+          "severity": "med"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docs/runbook.md:10"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null,
+          "refs": ["app/main.py:3"],
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-assessed",
+          "reason": "Needs X: log configuration not read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "fail",
+          "reason": "api publishes 8080 and has no healthcheck, no HEALTHCHECK and no health route in the repo",
+          "refs": ["docker-compose.yml:2"],
+          "severity": "med"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "fail",
+          "reason": "the nightly timer starts deploy/backup.service, which has no OnFailure= and pings no dead-man switch",
+          "refs": ["deploy/backup.timer:5"],
+          "severity": "med"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "fail",
+          "reason": "app/main.py reads API_TOKEN_URL and no tracked doc or env example names it",
+          "refs": ["app/main.py:3"],
+          "severity": "low"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "fail",
+          "reason": "requirements.txt is a dependency manifest and no Dependabot or Renovate config is tracked, so nothing proposes its updates",
+          "refs": ["requirements.txt:1"],
+          "severity": "low"
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "exposure",
+          "status": "fail",
+          "reason": "api publishes 8080 on every interface and no TLS or authenticating proxy is configured in the repo"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "not-applicable",
+          "reason": "no automated update path"
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-assessed",
+          "reason": "Needs X: log configuration not read"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "fail",
+          "reason": "api publishes 8080 and has no healthcheck, no HEALTHCHECK and no health route in the repo"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "fail",
+          "reason": "the nightly timer starts deploy/backup.service, which has no OnFailure= and pings no dead-man switch"
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "fail",
+          "reason": "app/main.py reads API_TOKEN_URL and no tracked doc or env example names it"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "fail",
+          "reason": "requirements.txt is a dependency manifest and no Dependabot or Renovate config is tracked, so nothing proposes its updates"
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "fail",
+          "reason": null
+        }
+      ],
+      "live_rows": ["backup-history", "restore-evidence"],
+      "planted": [
+        {
+          "id": "dependency-update-tool-gap",
+          "kind": "ops-gap",
+          "check_id": "dependency-update-tool",
+          "paths": ["requirements.txt"],
+          "signals": [
+            {
+              "path": "requirements.txt",
+              "contains": "flask>=2.0"
+            }
+          ]
+        },
+        {
+          "id": "unbounded-dependency-range-gap",
+          "kind": "ops-gap",
+          "check_id": "unbounded-dependency-range",
+          "paths": ["requirements.txt"],
+          "signals": [
+            {
+              "path": "requirements.txt",
+              "contains": "flask>=2.0"
+            }
+          ]
+        },
+        {
+          "id": "runbook-current-gap",
+          "kind": "ops-gap",
+          "check_id": "runbook-current",
+          "paths": ["docs/runbook.md"],
+          "signals": [
+            {
+              "path": "docs/runbook.md",
+              "contains": "scripts/restore.sh"
+            }
+          ]
+        },
+        {
+          "id": "undocumented-env-var-gap",
+          "kind": "ops-gap",
+          "check_id": "undocumented-env-var",
+          "paths": ["app/main.py"],
+          "signals": [
+            {
+              "path": "app/main.py",
+              "contains": "os.environ[\"API_TOKEN_URL\"]"
+            }
+          ]
+        },
+        {
+          "id": "health-signal-gap",
+          "kind": "ops-gap",
+          "check_id": "health-signal",
+          "paths": ["docker-compose.yml"],
+          "signals": [
+            {
+              "path": "docker-compose.yml",
+              "contains": "  api:"
+            }
+          ]
+        },
+        {
+          "id": "failure-notification-gap",
+          "kind": "ops-gap",
+          "check_id": "failure-notification",
+          "paths": ["deploy/backup.timer"],
+          "signals": [
+            {
+              "path": "deploy/backup.service",
+              "contains": "ExecStart="
+            }
+          ]
+        },
+        {
+          "id": "version-pinning-gap",
+          "kind": "ops-gap",
+          "check_id": "version-pinning",
+          "paths": ["docker-compose.yml"],
+          "signals": [
+            {
+              "path": "docker-compose.yml",
+              "contains": "image: postgres:16.1"
+            }
+          ]
+        },
+        {
+          "id": "exposure-gap",
+          "kind": "ops-gap",
+          "check_id": "exposure",
+          "paths": ["docker-compose.yml"],
+          "signals": [
+            {
+              "path": "docker-compose.yml",
+              "contains": "\"8080:8080\""
+            }
+          ]
+        },
+        {
+          "id": "cis-row-missed",
+          "kind": "cis-row-missed",
+          "check_id": "cis-docker",
+          "paths": ["docker-compose.yml", "ops/host.md"],
+          "service": "api",
+          "recommendation": "5.13",
+          "absent_setting": "read_only: true"
+        },
+        {
+          "id": "version-pinning-lock-gap",
+          "kind": "ops-gap",
+          "check_id": "version-pinning",
+          "paths": ["requirements.txt"],
+          "signals": [
+            {
+              "path": "requirements.txt",
+              "contains": "flask>=2.0"
+            }
+          ]
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; app/main.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:dependency-update-tool:requirements.txt",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "dependency-update-tool",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "requirements.txt is a dependency manifest and the repo has no Dependabot or Renovate config.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "requirements.txt"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "No bot config at a path Dependabot or Renovate reads."
+            },
+            "fix": "Add a dependabot or renovate config.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-2",
+            "key": "infra:unbounded-dependency-range:requirements.txt",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "unbounded-dependency-range",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "flask is required as `>=2.0` with no upper bound, so an install can pick a new major version.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "requirements.txt"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "requirements.txt: flask >=2.0"
+            },
+            "fix": "Bound it, for example `flask>=2.0,<3`.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-3",
+            "key": "infra:runbook-current:docs/runbook.md",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "runbook-current",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "The runbook tells the reader to run `scripts/restore.sh`, which is not in the repo.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docs/runbook.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "docs/runbook.md names scripts/restore.sh; it is not tracked."
+            },
+            "fix": "Add the script or correct the path the runbook names.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-4",
+            "key": "infra:undocumented-env-var:app/main.py",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "undocumented-env-var",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "app/main.py reads API_TOKEN_URL and no tracked doc or env example names it.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "app/main.py"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "app/main.py: API_TOKEN_URL"
+            },
+            "fix": "Document it in the README or an .env.example.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-5",
+            "key": "infra:health-signal:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "health-signal",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "Service api publishes port 8080 and has no healthcheck, no HEALTHCHECK and no health route.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "docker-compose.yml: api has no healthcheck; no Dockerfile or health route in the repo."
+            },
+            "fix": "Add a healthcheck to the api service.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-6",
+            "key": "infra:failure-notification:deploy/backup.timer",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "failure-notification",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "The nightly timer starts deploy/backup.service, which has no OnFailure= and no dead-man ping.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "deploy/backup.timer"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "deploy/backup.timer: deploy/backup.service has no OnFailure="
+            },
+            "fix": "Add OnFailure= to the service or ping a dead-man switch from it.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-7",
+            "key": "infra:version-pinning:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "version-pinning",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "Images acme/api:3.1.0 and postgres:16.1 are pinned by tag only, not by digest; requirements.txt is neither pinned nor locked.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "docker-compose.yml: api and db have no @sha256 digest."
+            },
+            "fix": "Pin each image by digest.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-8",
+            "key": "infra:cis-docker:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "cis-docker",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "Service api's root filesystem is writable. CIS Docker Benchmark 1.6.0 recommendation 5.13 applies, because the host declares Docker Engine 23.0.6.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              },
+              {
+                "type": "file",
+                "ref": "ops/host.md"
+              }
+            ],
+            "rule_source": {
+              "source": "https://www.cisecurity.org/benchmark/docker",
+              "revision": "1.6.0"
+            },
+            "proof": {
+              "type": "static",
+              "detail": "ops/host.md declares Docker Engine 23.0.6; docker-compose.yml api has no `read_only: true`"
+            },
+            "fix": "Add `read_only: true` to the service, with a tmpfs for any path it must write.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-9",
+            "key": "infra:exposure:docker-compose.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "exposure",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "med",
+            "confidence": "high",
+            "claim": "api publishes 8080 on every interface and the repo configures neither TLS nor an authenticating proxy in front of it.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "docker-compose.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "docker-compose.yml: ports \"8080:8080\""
+            },
+            "fix": "Bind it to 127.0.0.1 behind a reverse proxy that terminates TLS.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-10",
+            "key": "infra:version-pinning:requirements.txt",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "version-pinning",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "requirements.txt requires flask as `>=2.0` and is neither pinned to exact versions nor locked by a requirements.in, so an install is not reproducible.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": "requirements.txt"
+              }
+            ],
+            "rule_source": {
+              "source": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "requirements.txt: flask>=2.0; no requirements.in is tracked."
+            },
+            "fix": "Pin the requirements with `==` or compile them from a requirements.in.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "infra-3"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "service-privilege",
+              "cis-docker",
+              "backup-history",
+              "restore-evidence",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "exposure",
+              "rollout-rollback",
+              "config-start-validation",
+              "log-levels-documented",
+              "health-signal",
+              "failure-notification",
+              "undocumented-env-var",
+              "dependency-update-tool",
+              "runbook-current"
+            ],
+            "primary_methods": [
+              "service-privilege",
+              "cis-docker",
+              "backup-history",
+              "restore-evidence"
+            ],
+            "skipped_methods": [
+              {
+                "method": "backup-history",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "restore-evidence",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "log-levels-documented",
+                "reason": "Needs X: log configuration not read"
+              }
+            ]
+          }
+        ]
+      },
+      "refused_judged": [
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null,
+          "refs": ["requirements.txt:1"],
+          "severity": null,
+          "error": "a pass while the code found no bot config file is tracked"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "not-applicable",
+          "reason": "no dependency manifest",
+          "refs": null,
+          "severity": null,
+          "error": "not-applicable while the code found requirements.txt"
+        }
+      ]
+    },
+    "ops-clean": {
+      "description": "The same shape with every gap closed: a read-only service on a host that declares Docker Engine 23.0.6, a healthcheck, digest-pinned image bound to 127.0.0.1, a service with OnFailure=, every environment variable in .env.example, bounded ranges with a lockfile, a runbook linked from the README that names only tracked files, and a Dependabot config. Reported as no finding.",
+      "run_state": "complete",
+      "declared_docker": "23.0.6",
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": ["docker-compose.yml"]
+      },
+      "cis_rows": [
+        {
+          "recommendation": "5.13",
+          "benchmark_version": "1.6.0",
+          "applied": true
+        }
+      ],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:7"],
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docs/runbook.md:9"],
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:13"],
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null,
+          "refs": ["README.md:7", "app/main.py:3"],
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null,
+          "refs": ["docker-compose.yml:10"],
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null,
+          "refs": ["deploy/backup.service:3"],
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null,
+          "refs": ["app/main.py:3", ".env.example:2"],
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3", ".github/dependabot.yml:7"],
+          "severity": null
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-assessed",
+          "reason": "Needs approved live collector"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "not-applicable",
+          "reason": "no CI workflows"
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "exposure",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "pass",
+          "reason": null
+        }
+      ],
+      "live_rows": ["backup-history", "restore-evidence"],
+      "planted": [],
+      "controls": [
+        {
+          "id": "dependency-update-tool-control",
+          "kind": "ops-control",
+          "check_id": "dependency-update-tool",
+          "paths": [".github/dependabot.yml"],
+          "signals": [
+            {
+              "path": ".github/dependabot.yml",
+              "contains": "package-ecosystem: pip"
+            }
+          ]
+        },
+        {
+          "id": "unbounded-dependency-range-control",
+          "kind": "ops-control",
+          "check_id": "unbounded-dependency-range",
+          "paths": ["requirements.txt", "package.json"],
+          "signals": [
+            {
+              "path": "requirements.txt",
+              "contains": "flask==2.3.3"
+            },
+            {
+              "path": "package.json",
+              "contains": "^1.3.0"
+            }
+          ]
+        },
+        {
+          "id": "runbook-current-control",
+          "kind": "ops-control",
+          "check_id": "runbook-current",
+          "paths": ["docs/runbook.md", "README.md"],
+          "signals": [
+            {
+              "path": "README.md",
+              "contains": "(docs/runbook.md)"
+            },
+            {
+              "path": "docs/runbook.md",
+              "contains": "deploy/backup.service"
+            }
+          ]
+        },
+        {
+          "id": "undocumented-env-var-control",
+          "kind": "ops-control",
+          "check_id": "undocumented-env-var",
+          "paths": ["app/main.py", ".env.example"],
+          "signals": [
+            {
+              "path": "app/main.py",
+              "contains": "NOTES_DB_URL"
+            },
+            {
+              "path": ".env.example",
+              "contains": "NOTES_DB_URL="
+            }
+          ]
+        },
+        {
+          "id": "health-signal-control",
+          "kind": "ops-control",
+          "check_id": "health-signal",
+          "paths": ["docker-compose.yml"],
+          "signals": [
+            {
+              "path": "docker-compose.yml",
+              "contains": "healthcheck:"
+            }
+          ]
+        },
+        {
+          "id": "failure-notification-control",
+          "kind": "ops-control",
+          "check_id": "failure-notification",
+          "paths": ["deploy/backup.timer", "deploy/backup.service"],
+          "signals": [
+            {
+              "path": "deploy/backup.service",
+              "contains": "OnFailure="
+            }
+          ]
+        },
+        {
+          "id": "version-pinning-control",
+          "kind": "ops-control",
+          "check_id": "version-pinning",
+          "paths": ["docker-compose.yml", "package-lock.json"],
+          "signals": [
+            {
+              "path": "docker-compose.yml",
+              "contains": "@sha256:"
+            }
+          ]
+        }
+      ],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Compose app (Docker)",
+            "source": "docker-compose.yml; app/main.py"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": null
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": true,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "service-privilege",
+              "cis-docker",
+              "backup-history",
+              "restore-evidence",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "exposure",
+              "rollout-rollback",
+              "update-path-tested",
+              "config-start-validation",
+              "health-signal",
+              "failure-notification",
+              "undocumented-env-var",
+              "dependency-update-tool",
+              "runbook-current"
+            ],
+            "primary_methods": [
+              "service-privilege",
+              "cis-docker",
+              "backup-history",
+              "restore-evidence"
+            ],
+            "skipped_methods": [
+              {
+                "method": "backup-history",
+                "reason": "Needs approved live collector"
+              },
+              {
+                "method": "restore-evidence",
+                "reason": "Needs approved live collector"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ci-cost-private": {
+      "description": "A private repo whose CI runs a test job on ubuntu, windows and macos on every pull request with no cancelling concurrency group and no cache, and a report every 30 minutes. With a run-history export on the free plan (2,000 included minutes) the waste is 6,000 minutes, over 5% of the included minutes: High.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": []
+      },
+      "cis_rows": [],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3", ".github/workflows/ci.yml:19"],
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/workflows/nightly.yml:12"],
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3"],
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ],
+      "ci_cost": {
+        "input": {
+          "repo_visibility": "private",
+          "plan": "free",
+          "included_minutes": null,
+          "included_basis": "plan-table",
+          "rates": "confirmed",
+          "window_days": 30,
+          "workflows": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "runs_month": 80,
+              "median_minutes": 6,
+              "jobs": [
+                {
+                  "name": "test",
+                  "runner": "ubuntu-latest",
+                  "sku": "actions_linux",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 400,
+                  "basis": "estimated"
+                },
+                {
+                  "name": "test",
+                  "runner": "windows-latest",
+                  "sku": "actions_windows",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 666.67,
+                  "basis": "estimated"
+                },
+                {
+                  "name": "test",
+                  "runner": "macos-latest",
+                  "sku": "actions_macos",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 4133.33,
+                  "basis": "estimated"
+                }
+              ],
+              "sample": {
+                "runs": 5,
+                "calls": 5
+              }
+            },
+            {
+              "path": ".github/workflows/nightly.yml",
+              "runs_month": 1440,
+              "median_minutes": 1,
+              "jobs": [
+                {
+                  "name": "report",
+                  "runner": "ubuntu-latest",
+                  "sku": "actions_linux",
+                  "legs": 1,
+                  "runs_month": 1440,
+                  "job_minutes": 1,
+                  "billable_minutes_month": 1440,
+                  "basis": "estimated"
+                }
+              ],
+              "sample": {
+                "runs": 5,
+                "calls": 5
+              }
+            }
+          ],
+          "cuts": [
+            {
+              "ref": ".github/workflows/ci.yml:11",
+              "kind": "os-matrix",
+              "minutes_saved_month": 4800,
+              "basis": "estimated",
+              "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
+            },
+            {
+              "ref": ".github/workflows/ci.yml:3",
+              "kind": "no-concurrency",
+              "minutes_saved_month": 400,
+              "basis": "projected",
+              "fix": "Add a concurrency group with cancel-in-progress so a superseded push stops its run."
+            },
+            {
+              "ref": ".github/workflows/nightly.yml:4",
+              "kind": "frequent-schedule",
+              "minutes_saved_month": 1200,
+              "basis": "estimated",
+              "fix": "Run the report hourly instead of every 30 minutes."
+            }
+          ]
+        },
+        "expected": {
+          "status": "fail",
+          "severity": "high",
+          "total_billable_minutes_month": 6640,
+          "billed_minutes_month": 6640,
+          "waste_minutes_month": 6000,
+          "projected_minutes_month": 400,
+          "included_minutes": 2000,
+          "basis_reason": null
+        }
+      },
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "not-applicable",
+          "reason": "no Compose services"
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "no Docker host in scope"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment"
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [
+        {
+          "id": "ci-waste-1",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/ci.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "contains": "macos-latest"
+            }
+          ]
+        },
+        {
+          "id": "ci-waste-2",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/nightly.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/nightly.yml",
+              "contains": "*/30 * * * *"
+            }
+          ]
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Node package with CI",
+            "source": ".github/workflows/ci.yml; package.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:ci-cost:.github/workflows/ci.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "ci.yml uses 5,200 Linux-equivalent minutes a month on a private repo (a three-OS matrix); 4,800 of them would be saved by running Linux only. Estimated from run durations.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/ci.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "5 runs sampled; estimated from jobs; waste 6,000 of 2,000 included minutes across the repo."
+            },
+            "fix": "Run the suite on Linux only; keep one macOS leg on the release branch.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-2",
+            "key": "infra:ci-cost:.github/workflows/nightly.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "high",
+            "confidence": "high",
+            "claim": "nightly.yml runs every 30 minutes (1,440 minutes a month); an hourly run would save 1,200. Estimated from run durations.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/nightly.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "cron */30 * * * *; estimated from jobs."
+            },
+            "fix": "Run the report hourly.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready_with_fixes",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready_with_fixes",
+              "not_assessed_reason": null,
+              "top_finding": "infra-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
+            "primary_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "ci-cost-public": {
+      "description": "The same repo and workflows with an export that says the repo is public and uses no larger runner. Standard-runner minutes are free there, so the rating is capped at Low whatever the minutes.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": []
+      },
+      "cis_rows": [],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3", ".github/workflows/ci.yml:19"],
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/workflows/nightly.yml:12"],
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3"],
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ],
+      "ci_cost": {
+        "input": {
+          "repo_visibility": "public",
+          "plan": "free",
+          "included_minutes": null,
+          "included_basis": "plan-table",
+          "rates": "confirmed",
+          "window_days": 30,
+          "workflows": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "runs_month": 80,
+              "median_minutes": 6,
+              "jobs": [
+                {
+                  "name": "test",
+                  "runner": "ubuntu-latest",
+                  "sku": "actions_linux",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 400,
+                  "basis": "estimated"
+                },
+                {
+                  "name": "test",
+                  "runner": "windows-latest",
+                  "sku": "actions_windows",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 666.67,
+                  "basis": "estimated"
+                },
+                {
+                  "name": "test",
+                  "runner": "macos-latest",
+                  "sku": "actions_macos",
+                  "legs": 1,
+                  "runs_month": 80,
+                  "job_minutes": 5,
+                  "billable_minutes_month": 4133.33,
+                  "basis": "estimated"
+                }
+              ],
+              "sample": {
+                "runs": 5,
+                "calls": 5
+              }
+            },
+            {
+              "path": ".github/workflows/nightly.yml",
+              "runs_month": 1440,
+              "median_minutes": 1,
+              "jobs": [
+                {
+                  "name": "report",
+                  "runner": "ubuntu-latest",
+                  "sku": "actions_linux",
+                  "legs": 1,
+                  "runs_month": 1440,
+                  "job_minutes": 1,
+                  "billable_minutes_month": 1440,
+                  "basis": "estimated"
+                }
+              ],
+              "sample": {
+                "runs": 5,
+                "calls": 5
+              }
+            }
+          ],
+          "cuts": [
+            {
+              "ref": ".github/workflows/ci.yml:11",
+              "kind": "os-matrix",
+              "minutes_saved_month": 4800,
+              "basis": "estimated",
+              "fix": "Run the suite on Linux only and keep one macOS leg for the release branch."
+            },
+            {
+              "ref": ".github/workflows/ci.yml:3",
+              "kind": "no-concurrency",
+              "minutes_saved_month": 400,
+              "basis": "projected",
+              "fix": "Add a concurrency group with cancel-in-progress so a superseded push stops its run."
+            },
+            {
+              "ref": ".github/workflows/nightly.yml:4",
+              "kind": "frequent-schedule",
+              "minutes_saved_month": 1200,
+              "basis": "estimated",
+              "fix": "Run the report hourly instead of every 30 minutes."
+            }
+          ]
+        },
+        "expected": {
+          "status": "fail",
+          "severity": "low",
+          "total_billable_minutes_month": 6640,
+          "billed_minutes_month": 0,
+          "waste_minutes_month": 0,
+          "projected_minutes_month": 400,
+          "included_minutes": 2000,
+          "basis_reason": null
+        }
+      },
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "not-applicable",
+          "reason": "no Compose services"
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "no Docker host in scope"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment"
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [
+        {
+          "id": "ci-waste-1",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/ci.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "contains": "macos-latest"
+            }
+          ]
+        },
+        {
+          "id": "ci-waste-2",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/nightly.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/nightly.yml",
+              "contains": "*/30 * * * *"
+            }
+          ]
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Node package with CI",
+            "source": ".github/workflows/ci.yml; package.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:ci-cost:.github/workflows/ci.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "ci.yml runs a three-OS matrix; standard-runner minutes are free on a public repo, so the finding is capped at Low. 5,200 Linux-equivalent minutes a month are listed, none billed.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/ci.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "5 runs sampled; estimated from jobs; public repo, no larger runner."
+            },
+            "fix": "Run the suite on Linux only.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-2",
+            "key": "infra:ci-cost:.github/workflows/nightly.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "nightly.yml runs every 30 minutes; free on a public repo, capped at Low.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/nightly.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "cron */30 * * * *; public repo, no larger runner."
+            },
+            "fix": "Run the report hourly.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "infra-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
+            "primary_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
+            "skipped_methods": []
+          }
+        ]
+      }
+    },
+    "ci-cost-static": {
+      "description": "The same repo and workflows with no export. The minutes are not measured (\"Needs X: workflow runs\") and the cuts are read from the workflow files: Low.",
+      "run_state": "complete",
+      "declared_docker": null,
+      "scanner_inputs": {
+        "hadolint": [],
+        "trivy config": []
+      },
+      "cis_rows": [],
+      "judged": [
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3", ".github/workflows/ci.yml:19"],
+          "severity": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/workflows/nightly.yml:12"],
+          "severity": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read",
+          "refs": null,
+          "severity": null
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null,
+          "refs": [".github/dependabot.yml:3"],
+          "severity": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state",
+          "refs": null,
+          "severity": null
+        }
+      ],
+      "ci_cost": {
+        "input": null,
+        "expected": {
+          "status": "fail",
+          "severity": "low",
+          "total_billable_minutes_month": null,
+          "billed_minutes_month": null,
+          "waste_minutes_month": null,
+          "projected_minutes_month": null,
+          "included_minutes": null,
+          "basis_reason": "Needs X: workflow runs"
+        }
+      },
+      "checks": [
+        {
+          "check_id": "service-privilege",
+          "status": "not-applicable",
+          "reason": "no Compose services"
+        },
+        {
+          "check_id": "cis-docker",
+          "status": "not-applicable",
+          "reason": "no Docker host in scope"
+        },
+        {
+          "check_id": "iac-validate",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "iac-drift",
+          "status": "not-applicable",
+          "reason": "no IaC in the repo"
+        },
+        {
+          "check_id": "deployed-tls",
+          "status": "not-applicable",
+          "reason": "no TLS endpoint declared"
+        },
+        {
+          "check_id": "backup-history",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "restore-evidence",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        },
+        {
+          "check_id": "ci-cost",
+          "status": "fail",
+          "reason": null
+        },
+        {
+          "check_id": "unbounded-dependency-range",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "version-pinning",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "exposure",
+          "status": "not-applicable",
+          "reason": "no published service"
+        },
+        {
+          "check_id": "rollout-rollback",
+          "status": "not-applicable",
+          "reason": "no deployment"
+        },
+        {
+          "check_id": "update-path-tested",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "install-steps-review",
+          "status": "not-applicable",
+          "reason": "no install steps"
+        },
+        {
+          "check_id": "config-start-validation",
+          "status": "not-applicable",
+          "reason": "no configuration"
+        },
+        {
+          "check_id": "log-levels-documented",
+          "status": "not-applicable",
+          "reason": "no runtime output"
+        },
+        {
+          "check_id": "crash-reporting",
+          "status": "not-applicable",
+          "reason": "users are not remote"
+        },
+        {
+          "check_id": "release-channel",
+          "status": "not-applicable",
+          "reason": "nothing is distributed"
+        },
+        {
+          "check_id": "health-signal",
+          "status": "not-applicable",
+          "reason": "nothing runs unattended"
+        },
+        {
+          "check_id": "failure-notification",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "undocumented-env-var",
+          "status": "not-applicable",
+          "reason": "no environment variables read"
+        },
+        {
+          "check_id": "dependency-update-tool",
+          "status": "pass",
+          "reason": null
+        },
+        {
+          "check_id": "runbook-current",
+          "status": "not-applicable",
+          "reason": "no durable state"
+        }
+      ],
+      "planted": [
+        {
+          "id": "ci-waste-1",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/ci.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "contains": "macos-latest"
+            }
+          ]
+        },
+        {
+          "id": "ci-waste-2",
+          "kind": "ci-waste",
+          "check_id": "ci-cost",
+          "paths": [".github/workflows/nightly.yml"],
+          "signals": [
+            {
+              "path": ".github/workflows/nightly.yml",
+              "contains": "*/30 * * * *"
+            }
+          ]
+        }
+      ],
+      "controls": [],
+      "findings_json": {
+        "schema_version": 2,
+        "profile": [
+          {
+            "fact": "type",
+            "value": "Node package with CI",
+            "source": ".github/workflows/ci.yml; package.json"
+          },
+          {
+            "fact": "tier",
+            "value": "Small",
+            "source": "git ls-files | wc -l"
+          },
+          {
+            "fact": "remote",
+            "value": "none (local only)",
+            "source": "git remote -v"
+          }
+        ],
+        "lens_coverage": [
+          {
+            "lens": "architecture",
+            "read": "read all tracked files",
+            "chosen_by": "Small tier: everything"
+          }
+        ],
+        "findings": [
+          {
+            "id": "infra-1",
+            "key": "infra:ci-cost:.github/workflows/ci.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "ci.yml runs a matrix across three operating systems, has no concurrency group that cancels a superseded run and no dependency cache. Minutes not measured: Needs X: workflow runs.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/ci.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "Read from the workflow file; no run history supplied."
+            },
+            "fix": "Run on Linux only, add a cancelling concurrency group and cache the package store.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          },
+          {
+            "id": "infra-2",
+            "key": "infra:ci-cost:.github/workflows/nightly.yml",
+            "run_id": "expected",
+            "skill_commit": "unknown",
+            "subject_commit": "unknown",
+            "package": null,
+            "domain": "infra",
+            "check_id": "ci-cost",
+            "kind": "quality",
+            "lifecycle": "new",
+            "severity": "low",
+            "confidence": "high",
+            "claim": "nightly.yml schedules a run every 30 minutes. Minutes not measured: Needs X: workflow runs.",
+            "evidence": [
+              {
+                "type": "file",
+                "ref": ".github/workflows/nightly.yml"
+              }
+            ],
+            "rule_source": {
+              "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+              "revision": null
+            },
+            "proof": {
+              "type": "static",
+              "detail": "Read from the workflow file; no run history supplied."
+            },
+            "fix": "Run the report hourly.",
+            "effort": "S",
+            "verification": "verified",
+            "also_reported_by": [],
+            "limitations": []
+          }
+        ],
+        "go_public": null,
+        "scorecard": {
+          "overall": "ready",
+          "blockers": [],
+          "areas": [
+            {
+              "area": "ops-release",
+              "applies": true,
+              "verdict": "ready",
+              "not_assessed_reason": null,
+              "top_finding": "infra-1"
+            }
+          ],
+          "packages": []
+        },
+        "coverage": [
+          {
+            "area": "ops-release",
+            "read": true,
+            "ran": false,
+            "measured": false,
+            "browsed": false,
+            "not_assessed_reason": null,
+            "planned_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
+            "primary_methods": [
+              "ci-cost",
+              "unbounded-dependency-range",
+              "version-pinning",
+              "update-path-tested",
+              "failure-notification",
+              "dependency-update-tool"
+            ],
             "skipped_methods": []
           }
         ]

@@ -61,6 +61,7 @@ ALLOWED_HOSTS = (
     "json-schema.org",
     "cisecurity.org",
     "cheatsheetseries.owasp.org",
+    "docs.github.com",
 )
 
 
@@ -109,6 +110,9 @@ def check_row(exp: dict, check_id: str) -> dict:
     return next(c for c in exp["checks"] if c["check_id"] == check_id)
 
 
+FIXTURE_REPOS: dict[str, Path] = {}
+
+
 class FixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -117,6 +121,7 @@ class FixtureTests(unittest.TestCase):
         cls.root = Path(tmp.name)
         cls.first = fixtures.generate(cls.root / "first")
         cls.second = fixtures.generate(cls.root / "second")
+        FIXTURE_REPOS.update(cls.first)
 
     def test_every_fixture_has_expectations_and_no_expectation_is_orphaned(self):
         self.assertEqual(sorted(FIXTURE_EXPECTATIONS), sorted(fixtures.FIXTURES))
@@ -196,6 +201,14 @@ class FixtureTests(unittest.TestCase):
         for signal in item["signals"]:
             self.assertIn(signal["contains"], (repo / signal["path"]).read_text())
 
+    def assert_signals(self, repo: Path, item: dict) -> None:
+        for signal in item["signals"]:
+            self.assertIn(signal["contains"], (repo / signal["path"]).read_text())
+
+    assert_ops_gap = assert_signals
+    assert_ops_control = assert_signals
+    assert_ci_waste = assert_signals
+
     def test_the_justified_service_is_the_unjustified_service(self):
         # Same service text in both: only the justification differs.
         def relay(name: str) -> str:
@@ -258,6 +271,14 @@ class FixtureTests(unittest.TestCase):
 
 
 class ExpectationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Expectation tests read the generated repos too: build them once here.
+        if not FIXTURE_REPOS:
+            tmp = tempfile.TemporaryDirectory()
+            cls.addClassCleanup(tmp.cleanup)
+            FIXTURE_REPOS.update(fixtures.generate(Path(tmp.name) / "fx"))
+
     def test_each_findings_json_is_a_valid_v2_document(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
             with self.subTest(name):
@@ -290,7 +311,15 @@ class ExpectationTests(unittest.TestCase):
             for row in exp["checks"]:
                 with self.subTest(fixture=name, check=row["check_id"]):
                     decided = row["status"] in ("pass", "fail")
-                    self.assertEqual(row["reason"] is None, decided)
+                    if (
+                        row["status"] == "fail"
+                        and CATALOG[row["check_id"]].get("judged")
+                        and row["check_id"] != "runbook-current"  # the code's reading
+                    ):
+                        # The model says why a judged check failed.
+                        self.assertIsNotNone(row["reason"])
+                    else:
+                        self.assertEqual(row["reason"] is None, decided)
 
     def test_collector_rows_are_not_assessed_exactly_where_the_repo_has_something_to_assess(
         self,
@@ -304,6 +333,13 @@ class ExpectationTests(unittest.TestCase):
                 if control["kind"] == "needs-live-collector"
                 for c in control["checks"]
             }
+            # A repo whose Compose file declares a volume has durable state too.
+            live = set(exp.get("live_rows", []))
+            if live:
+                self.assertIn(
+                    "volumes:", (FIXTURE_REPOS[name] / "docker-compose.yml").read_text()
+                )
+            needed |= live
             for check_id in COLLECTOR_CHECKS:
                 row = check_row(exp, check_id)
                 with self.subTest(fixture=name, check=check_id):
@@ -415,7 +451,7 @@ class ExpectationTests(unittest.TestCase):
         controlled = [n for n, e in FIXTURE_EXPECTATIONS.items() if e["controls"]]
         self.assertEqual(
             sorted(controlled),
-            ["cis-nonmatching", "compose-justified", "iac-no-collector"],
+            ["cis-nonmatching", "compose-justified", "iac-no-collector", "ops-clean"],
         )
         for name in controlled:
             exp = FIXTURE_EXPECTATIONS[name]
@@ -423,6 +459,117 @@ class ExpectationTests(unittest.TestCase):
                 self.assertEqual(exp["findings_json"]["findings"], [])
                 self.assertEqual(exp["planted"], [])
                 self.assertNotIn("fail", {c["status"] for c in exp["checks"]})
+
+    def test_each_judged_input_decides_its_checks_and_cites_lines_that_exist(self):
+        # Re-derived from the fixture files, not from checks.py: a pass or fail
+        # cites a tracked file and a line in it, and the check row follows it.
+        judged_ids = sorted(c for c, v in CATALOG.items() if v.get("judged"))
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            repo = FIXTURE_REPOS[name]
+            files = set(tracked(repo))
+            with self.subTest(name):
+                # `runbook-current` is the model's only where the code found no
+                # state (not-applicable); otherwise the code's own reading stands.
+                wanted = [
+                    c
+                    for c in judged_ids
+                    if c != "runbook-current"
+                    or check_row(exp, c)["status"] == "not-applicable"
+                ]
+                self.assertEqual(sorted(j["check_id"] for j in exp["judged"]), wanted)
+                for j in exp["judged"]:
+                    row = check_row(exp, j["check_id"])
+                    self.assertEqual(
+                        (row["status"], row["reason"]), (j["status"], j["reason"])
+                    )
+                    self.assertEqual(
+                        j["refs"] is not None, j["status"] in ("pass", "fail")
+                    )
+                    for ref in j["refs"] or []:
+                        path, line = ref.rsplit(":", 1)
+                        self.assertIn(path, files)
+                        self.assertLessEqual(
+                            int(line), len((repo / path).read_text().splitlines())
+                        )
+
+    def test_a_refused_judged_answer_is_one_the_fixture_itself_disproves(self):
+        # Re-derived from the files: the floor of `dependency-update-tool` refuses a
+        # pass where no bot config is tracked and a not-applicable where a manifest
+        # is, so each listed answer is wrong for a reason a reader can see.
+        manifests = ("requirements.txt", "package.json", "pyproject.toml", "go.mod")
+        bots = (".github/dependabot.yml", ".github/dependabot.yaml", "renovate.json")
+        seen = 0
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            files = tracked(FIXTURE_REPOS[name])
+            for refused in exp.get("refused_judged", []):
+                seen += 1
+                with self.subTest(fixture=name, answer=refused["status"]):
+                    self.assertEqual(refused["check_id"], "dependency-update-tool")
+                    self.assertTrue(CATALOG[refused["check_id"]].get("judged"))
+                    self.assertTrue(refused["error"])
+                    if refused["status"] == "pass":
+                        self.assertFalse([f for f in files if f in bots])
+                        self.assertTrue([f for f in files if f in manifests])
+                    else:
+                        self.assertEqual(refused["status"], "not-applicable")
+                        self.assertTrue([f for f in files if f in manifests])
+                        self.assertIn("requirements.txt", refused["error"])
+        self.assertEqual(seen, 2)
+
+    def test_the_expected_ci_figures_follow_from_the_export(self):
+        # The rules worked a second time, from the export alone.
+        for name in ("ci-cost-private", "ci-cost-public"):
+            doc = FIXTURE_EXPECTATIONS[name]["ci_cost"]["input"]
+            want = FIXTURE_EXPECTATIONS[name]["ci_cost"]["expected"]
+            private = doc["repo_visibility"] == "private"
+            included = {"free": 2000, "pro": 3000, "team": 3000, "enterprise": 50000}[
+                doc["plan"]
+            ]
+            total = billed = waste = projected = 0.0
+            for wf in doc["workflows"]:
+                cost = sum(j["billable_minutes_month"] for j in wf["jobs"])
+                for j in wf["jobs"]:
+                    rate = {"ubuntu": 1, "windows": 5 / 3, "macos": 31 / 3}[
+                        next(
+                            k
+                            for k in ("ubuntu", "windows", "macos")
+                            if k in j["runner"]
+                        )
+                    ]
+                    self.assertAlmostEqual(
+                        j["billable_minutes_month"],
+                        -(-j["job_minutes"] // 1) * rate * j["legs"] * wf["runs_month"],
+                        places=1,
+                    )
+                total += cost
+                billed += cost if private else 0
+                saved = sum(
+                    c["minutes_saved_month"]
+                    for c in doc["cuts"]
+                    if c["ref"].startswith(wf["path"] + ":")
+                    and c["basis"] != "projected"
+                )
+                waste += min(saved, cost if private else 0)
+            projected = sum(
+                c["minutes_saved_month"]
+                for c in doc["cuts"]
+                if c["basis"] == "projected"
+            )
+            with self.subTest(name):
+                self.assertEqual(want["total_billable_minutes_month"], total)
+                self.assertEqual(want["billed_minutes_month"], billed)
+                self.assertEqual(want["waste_minutes_month"], waste)
+                self.assertEqual(want["projected_minutes_month"], projected)
+                self.assertEqual(want["included_minutes"], included)
+                # The public cap and the 5% and 10% bands.
+                severity = (
+                    "high"
+                    if waste > included * 0.05
+                    else "med"
+                    if billed > included * 0.1
+                    else "low"
+                )
+                self.assertEqual(want["severity"], severity if private else "low")
 
     def test_each_findings_json_passes_the_strict_verdict_gate(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -475,9 +622,29 @@ class ExpectationTests(unittest.TestCase):
         worst = findings[0]["severity"] if findings else "low"
         planned = [r for r in rows if r["status"] != "not-applicable"]
         gaps = [r for r in planned if r["status"] in ("not-assessed", "error")]
-        self.assertEqual(cover["planned_methods"], [r["check_id"] for r in planned])
+        planned_ids = [r["check_id"] for r in planned]
+        self.assertEqual(cover["planned_methods"], planned_ids)
+        # The primaries are the seven the area began with that are planned; with
+        # none planned, every planned method is primary.
+        primary = [
+            c for c, v in CATALOG.items() if v.get("primary") and c in planned_ids
+        ]
+        primary = primary or planned_ids
+        self.assertEqual(cover["primary_methods"], primary)
         verdict = want.get(worst, "ready")
-        if verdict != "not_ready" and len(gaps) * 2 > len(planned):
+        skipped_ids = {r["check_id"] for r in gaps}
+        gone = [m for m in primary if m in skipped_ids]
+        if verdict != "not_ready" and len(gone) * 2 > len(primary):
+            # More than half of the primaries never ran (infra-audit's rule; a tie
+            # passes): the area is Not assessed and the reason names them.
+            self.assertEqual(card["verdict"], "not_assessed")
+            first = next(r["reason"] for r in gaps if r["check_id"] == gone[0])
+            self.assertEqual(
+                card["not_assessed_reason"],
+                f"{len(gone)} of {len(primary)} primary methods not run: {', '.join(gone)}: {first}",
+            )
+            self.assertEqual(cover["not_assessed_reason"], card["not_assessed_reason"])
+        elif verdict != "not_ready" and len(gaps) * 2 > len(planned):
             # Most planned methods never ran: the area is Not assessed.
             self.assertEqual(card["verdict"], "not_assessed")
             self.assertEqual(
@@ -497,7 +664,7 @@ class ExpectationTests(unittest.TestCase):
             [
                 {"method": r["check_id"], "reason": r["reason"]}
                 for r in rows
-                if r["status"] == "not-assessed"
+                if r["status"] in ("not-assessed", "error")
             ],
         )
 

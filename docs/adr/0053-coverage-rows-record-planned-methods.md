@@ -140,3 +140,20 @@ require_planned=True)` (CLI: `check-verdicts --require-planned <file>`, the flag
   the plugin carries them).
 - Binding the written document to what `checks.py` printed (a check that each area's
   verdict and both lists equal the printed ones) is not decided here.
+
+## Note, 2026-12-18: infra-audit's stricter module rule
+
+`infra-audit` applies a rule on top of the shared one: an area with more than half
+of its primary methods skipped (a tie passes) is Not assessed, with the reason "N of
+M primary methods not run: ...". The shared gate only refuses a pass when every
+primary was skipped. In `infra-audit` the primaries are the live collectors beside
+the static checks, and a static-only run that cannot see most of them would
+otherwise rate recovery and exposure as assessed. The rule lives in
+`infra-audit/checks.py` (`primary_majority`); `status.py` and `coverage.py` are
+unchanged and the strict gate still accepts its output.
+
+When none of `infra-audit`'s seven primaries applies to a repo, the shared fallback
+makes every planned check primary (`ci-cost` and the other added checks included),
+and the shared majority rule then governs the area; `primary_majority` leaves that
+row as the shared helper made it. The reason text of a row it rewrites changed from
+"4 of 7 planned methods not run: ..." to "4 of 5 primary methods not run: ...".

@@ -57,12 +57,15 @@ anything reaches the page:
    data size). Apply it and note it. Add the user-facing text of each fault
    response in the architecture lens's report to the `ops-release` error-copy
    review, which the product lens ran without it.
-6. Fill the go-public minutes-saved line. The architecture and product lenses
+6. Fill the go-public minutes-saved line. The architecture lens and `infra-audit`
    run together, so the architecture report leaves it as "from the CI cost
-   table": fill it from the product lens's CI cost table as
+   table": fill it from `infra-audit`'s `ci_cost` output
+   (`total_billable_minutes_month`, and `waste_minutes_month` for the cuts), as
    [`briefs.md`](../briefs.md#security-privacy-and-data)
-   **Minutes saved** says, labelled measured or estimated as that table labels
-   it. With no product lens or no figure, write that table's reason instead.
+   **Minutes saved** says, labelled measured or estimated as the table's rows
+   label it. With no `infra-audit` run or no figure (`total_billable_minutes_month`
+   null), write `ci_cost.basis_reason` ("Needs X: workflow runs" and the like)
+   instead.
 7. A finding the main session sees itself (while verifying, filling the page or
    reading for the scrub) enters with its evidence, goes through **Route, re-area, then
    merge, before any re-check** (merge

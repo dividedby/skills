@@ -27,6 +27,19 @@ def reason_of(text: str) -> str:
     return result.reason
 
 
+def fragments(text: str):
+    """The tree with anchors, aliases and merge keys read (the caller opted in)."""
+    result = ys.parse(text, anchors=True)
+    assert isinstance(result, ys.Parsed), getattr(result, "reason", result)
+    return result.value
+
+
+def fragments_reason(text: str) -> str:
+    result = ys.parse(text, anchors=True)
+    assert isinstance(result, ys.NotParsed), f"parsed: {result!r}"
+    return result.reason
+
+
 class ResultTypeTests(unittest.TestCase):
     def test_parsed_and_not_parsed_cannot_be_confused(self):
         good, bad = ys.parse("a: 1\n"), ys.parse("a: &x 1\n")
@@ -293,6 +306,127 @@ class BlockScalarTests(unittest.TestCase):
 
     def test_block_scalar_header_comment(self):
         self.assertEqual(value_of("a: | # why\n  x\n"), {"a": "x\n"})
+
+
+class AnchorTests(unittest.TestCase):
+    COMPOSE = (
+        "x-service: &service\n"
+        "  image: app:1\n"
+        "  read_only: true\n"
+        "  tmpfs:\n"
+        "    - /tmp\n"
+        "services:\n"
+        "  app:\n"
+        "    <<: *service\n"
+        "    restart: always\n"
+        "  tool:\n"
+        "    <<: *service\n"
+        "    image: app:2  # explicit keys win over merged ones\n"
+    )
+
+    def test_a_compose_fragment_is_merged_when_the_caller_opts_in(self):
+        base = {"image": "app:1", "read_only": "true", "tmpfs": ["/tmp"]}
+        self.assertEqual(
+            fragments(self.COMPOSE),
+            {
+                "x-service": base,
+                "services": {
+                    "app": {**base, "restart": "always"},
+                    "tool": {**base, "image": "app:2"},
+                },
+            },
+        )
+
+    def test_the_default_still_refuses_every_one_of_them(self):
+        self.assertIn("anchor", reason_of(self.COMPOSE))
+        self.assertIn("alias", reason_of("b: *x\n"))
+        self.assertIn("anchor", reason_of("a: &x 1\nb: *x\n"))
+
+    def test_scalars_sequences_and_block_scalars(self):
+        text = (
+            "a: &s value\nb: *s\nitems:\n  - &i one\n  - *i\n  - &n\n    k: v\n"
+            "  - *n\ntext: &t |\n  line\ncopy: *t\nc: &c # a note\n  k: v\nd: *c\n"
+        )
+        self.assertEqual(
+            fragments(text),
+            {
+                "a": "value", "b": "value",
+                "items": ["one", "one", {"k": "v"}, {"k": "v"}],
+                "text": "line\n", "copy": "line\n",
+                "c": {"k": "v"}, "d": {"k": "v"},
+            },
+        )  # fmt: skip
+
+    def test_every_alias_is_its_own_copy(self):
+        tree = fragments("a: &x\n  k: [1]\nb: *x\nc: *x\n")
+        tree["b"]["k"].append("2")
+        self.assertEqual(tree["a"], {"k": ["1"]})
+        self.assertEqual(tree["c"], {"k": ["1"]})
+
+    def test_merge_precedence_and_forms(self):
+        defs = "a: &a {k: A, only_a: 1}\nb: &b {k: B, only_b: 2}\n"
+        cases = {
+            "a flow list of aliases: the earlier mapping wins": (
+                "m:\n  <<: [*a, *b]\n", {"k": "A", "only_a": "1", "only_b": "2"},
+            ),
+            "a block list of aliases": (
+                "m:\n  <<:\n    - *b\n    - *a\n", {"k": "B", "only_a": "1", "only_b": "2"},
+            ),
+            "an explicit key beats any merged one wherever it is": (
+                "m:\n  <<: *a\n  k: own\n", {"k": "own", "only_a": "1"},
+            ),
+            "an inline mapping": ("m:\n  <<: {z: 1}\n  y: 2\n", {"z": "1", "y": "2"}),
+            "an anchored inline mapping": (
+                "m:\n  <<: &c {z: 1}\nn:\n  <<: *c\n", {"z": "1"},
+            ),
+        }  # fmt: skip
+        for label, (text, want) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(fragments(defs + text)["m"], want)
+
+    def test_a_merge_inside_an_anchored_mapping_is_resolved_before_it_is_reused(self):
+        text = "a: &a\n  x: 1\nb: &b\n  <<: *a\n  y: 2\nc:\n  <<: *b\n"
+        self.assertEqual(fragments(text)["c"], {"x": "1", "y": "2"})
+
+    def test_a_quoted_merge_key_is_an_ordinary_key(self):
+        self.assertEqual(fragments('"<<": x\n'), {"<<": "x"})
+        self.assertEqual(value_of("<<: x\n"), {"<<": "x"})  # no opt in: a plain key
+
+    def test_what_is_outside_the_strict_reading_is_refused_with_a_reason(self):
+        cases = (
+            ("an alias with no anchor", "a: *x\n", "no anchor"),
+            ("an alias before its anchor", "b: *x\na: &x 1\n", "no anchor"),
+            ("an anchor that contains its alias", "a: &x\n  b: *x\n", "no anchor"),
+            ("an anchor defined twice", "a: &x 1\nb: &x 2\n", "defined twice"),
+            ("an anchor in a flow collection", "a: [&x 1]\n", "anchor"),
+            ("an alias in a flow collection", "a: &x 1\nb: [*x]\n", "alias"),
+            ("an alias in a flow map", "a: &x 1\nb: {k: *x}\n", "alias"),
+            ("an anchor on a key", "&k a: 1\n", "anchor"),
+            ("an alias as a key", "a: &x 1\n*x : 2\n", "alias"),
+            ("two anchors on one value", "a: &x &y 1\n", "more than one"),
+            ("an alias after an anchor", "a: &x 1\nb: &y *x\n", "more than one"),
+            ("a tag after an anchor", "a: &x !!str 1\n", "tag"),
+            ("text after an alias", "a: &x 1\nb: *x y\n", "after an alias"),
+            ("an anchor on a compact map item", "- &a k: v\n", "plain scalar"),
+            ("an empty anchor name", "a: & 1\n", "name"),
+            ("a merge of a scalar", "a: &x 1\nb:\n  <<: *x\n", "mapping"),
+            ("a merge of a list with a scalar", "a: &x 1\nb:\n  <<: [*x]\n", "mapping"),
+            ("a merge of nothing", "b:\n  <<:\n", "mapping"),
+            ("a second merge key", "a: &x {k: 1}\nb:\n  <<: *x\n  <<: *x\n", "duplicate key"),
+        )  # fmt: skip
+        for label, text, fragment in cases:
+            with self.subTest(label):
+                self.assertIn(fragment, fragments_reason(text))
+
+    def test_an_alias_expansion_past_the_budget_is_refused(self):
+        lines = ["a0: &a0\n  - x\n  - x"]
+        for n in range(1, 40):
+            lines.append(f"a{n}: &a{n}\n  - *a{n - 1}\n  - *a{n - 1}")
+        reason = fragments_reason("\n".join(lines) + "\n")
+        self.assertIn("too large", reason)
+
+    def test_the_reason_names_the_line(self):
+        self.assertTrue(fragments_reason("a: 1\nb: *x\n").startswith("line 2:"))
 
 
 class FlowTests(unittest.TestCase):

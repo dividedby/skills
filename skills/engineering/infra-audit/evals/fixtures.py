@@ -1,4 +1,4 @@
-"""Generate the infra-audit eval fixtures: five small synthetic git repos.
+"""Generate the infra-audit eval fixtures: ten small synthetic git repos.
 
 Each plants one infra situation; `expectations.json` says what an audit must
 report for it, with no live collector and no scanner run by the generator.
@@ -20,6 +20,18 @@ report for it, with no live collector and no scanner run by the generator.
                        misses it
   cis-nonmatching      the same Compose file with Docker Engine 27.1.1
                        declared; the row is not applied and nothing is reported
+  ops-gaps             a Compose app and a timer that each plant one ops-readiness
+                       gap: no health signal, a timer with no OnFailure, an
+                       undocumented environment variable, an unbounded range, an
+                       image tag with no digest, a runbook naming a missing path
+                       and no update tool
+  ops-clean            the same shape with each gap closed; nothing is reported
+  ci-cost-private      a private repo whose CI runs a three-OS matrix and a
+                       half-hourly schedule, with a run-history export: the
+                       waste is High
+  ci-cost-public       the same workflows, public: the rating is capped at Low
+  ci-cost-static       the same workflows with no export: the minutes are not
+                       measured and the cuts are read from the files
 
 Nothing here is real data: hosts end in `.invalid`, no file holds a credential.
 The CIS Docker Benchmark is linked and cited by recommendation number only; its
@@ -46,6 +58,11 @@ FIXTURES = [
     "iac-no-collector",
     "cis-matching",
     "cis-nonmatching",
+    "ops-gaps",
+    "ops-clean",
+    "ci-cost-private",
+    "ci-cost-public",
+    "ci-cost-static",
 ]
 MARKER = ".eval-fixture-root"
 
@@ -66,14 +83,20 @@ def _file(text: str, exe: bool = False) -> File:
     return (text, exe)
 
 
+# A made-up image digest: the fixtures pin every image, so the version-pinning
+# check has nothing to say about them.
+DIGEST = "sha256:" + "0123456789abcdef" * 4
+
 # ------------------------------------------------------------ compose, relay
 
-_RELAY_DOCKERFILE = """\
-FROM alpine:3.19.1
+_RELAY_DOCKERFILE_TEMPLATE = """\
+FROM alpine:3.19.1@{digest}
 COPY relay.sh /usr/local/bin/relay.sh
 HEALTHCHECK CMD ["/usr/local/bin/relay.sh", "--check"]
 ENTRYPOINT ["/usr/local/bin/relay.sh"]
 """
+
+_RELAY_DOCKERFILE = _RELAY_DOCKERFILE_TEMPLATE.format(digest=DIGEST)
 
 _RELAY_SH = """\
 #!/bin/sh
@@ -166,10 +189,10 @@ def _compose_justified() -> list[Commit]:
 
 # ------------------------------------------------------- compose, notes app
 
-_APP_COMPOSE = """\
+_APP_COMPOSE_TEMPLATE = """\
 services:
   app:
-    image: acme/notes:2.3.0
+    image: acme/notes:2.3.0@{digest}
     restart: unless-stopped
     user: "10001:10001"
     ports:
@@ -180,6 +203,8 @@ services:
     environment:
       NOTES_BACKEND: https://api.example.invalid
 """
+
+_APP_COMPOSE = _APP_COMPOSE_TEMPLATE.format(digest=DIGEST)
 
 _APP_README = """\
 # notes-host
@@ -313,12 +338,20 @@ resource "hcloud_firewall_attachment" "app" {
 }
 """
 
+_TF_LOCK = """\
+provider "registry.opentofu.org/hetznercloud/hcloud" {
+  version     = "1.48.0"
+  constraints = "~> 1.48"
+}
+"""
+
 _TF_README = """\
 # app-infra
 
 OpenTofu configuration for the `app` server, its managed certificate, an https
 load balancer in front of it and a firewall that admits only the load balancer.
-State lives in a remote S3 backend.
+State lives in a remote S3 backend. Backups, restores and rollbacks are in
+[the runbook](ops/runbook.md).
 
 ## Check
 
@@ -352,10 +385,321 @@ def _iac_no_collector() -> list[Commit]:
                 "versions.tf": _file(_TF_VERSIONS),
                 "variables.tf": _file(_TF_VARIABLES),
                 "main.tf": _file(_TF_MAIN),
+                ".terraform.lock.hcl": _file(_TF_LOCK),
             },
         ),
         ("Document the checks", {"README.md": _file(_TF_README)}),
         ("Add the runbook", {"ops/runbook.md": _file(_TF_RUNBOOK)}),
+    ]
+
+
+# ------------------------------------------------------ ops readiness, gaps and clean
+
+_GAPS_COMPOSE = """\
+services:
+  api:
+    image: acme/api:{tag}
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      CACHE_TTL: "60"
+  db:
+    image: postgres:16.1
+    restart: unless-stopped
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 30s
+volumes:
+  pgdata: {{}}
+"""
+
+_GAPS_MAIN = """\
+import os
+
+TOKEN_URL = os.environ["API_TOKEN_URL"]
+TTL = int(os.getenv("CACHE_TTL", "60"))
+"""
+
+_HOST_NOTE_TEMPLATE = """\
+# Host
+
+- Docker Engine: 23.0.6
+- OS: Debian 12
+"""
+
+_GAPS_BACKUP_SERVICE = """\
+[Unit]
+Description=Dump the database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dump-db
+"""
+
+_GAPS_BACKUP_TIMER = """\
+[Unit]
+Description=Nightly database dump
+
+[Timer]
+OnCalendar=daily
+
+[Install]
+WantedBy=timers.target
+"""
+
+_GAPS_README = """\
+# orders-api
+
+Serves the orders API from a container.
+
+## Configuration
+
+`CACHE_TTL` sets how many seconds a response is cached.
+
+## Operations
+
+See [the runbook](docs/runbook.md).
+"""
+
+_GAPS_RUNBOOK = """\
+# Runbook
+
+## Restore
+
+Stop the api, then run `scripts/restore.sh` against the newest dump from
+`deploy/backup.service`.
+
+## Rollout and rollback
+
+Roll back by pinning the previous `image` tag in `docker-compose.yml` and
+running `docker compose up -d`.
+"""
+
+
+def _ops_gaps() -> list[Commit]:
+    return [
+        (
+            "Add the api and its database",
+            {
+                "docker-compose.yml": _file(_GAPS_COMPOSE.format(tag="3.0.9")),
+                "app/main.py": _file(_GAPS_MAIN),
+                "requirements.txt": _file("flask>=2.0\nrequests==2.31.0\n"),
+                "deploy/backup.service": _file(_GAPS_BACKUP_SERVICE),
+                "deploy/backup.timer": _file(_GAPS_BACKUP_TIMER),
+                "ops/host.md": _file(_HOST_NOTE_TEMPLATE),
+            },
+        ),
+        (
+            "Document it",
+            {
+                "README.md": _file(_GAPS_README),
+                "docs/runbook.md": _file(_GAPS_RUNBOOK),
+            },
+        ),
+        (
+            "Bump the api image",
+            {"docker-compose.yml": _file(_GAPS_COMPOSE.format(tag="3.1.0"))},
+        ),
+    ]
+
+
+_CLEAN_COMPOSE = """\
+services:
+  app:
+    image: acme/notes-api:3.1.0@{digest}
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - notes-data:/data
+    healthcheck:
+      test: ["CMD", "notes-api", "healthcheck"]
+      interval: 30s
+volumes:
+  notes-data: {{}}
+"""
+
+_CLEAN_MAIN = """\
+import os
+
+DB_URL = os.environ["NOTES_DB_URL"]
+TTL = int(os.getenv("NOTES_TTL", "60"))
+"""
+
+_CLEAN_ENV = """\
+# Where the notes database lives.
+NOTES_DB_URL=
+# Seconds a response is cached.
+NOTES_TTL=60
+"""
+
+_CLEAN_BACKUP_SERVICE = """\
+[Unit]
+Description=Dump the database
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dump-db
+"""
+
+_CLEAN_DEPENDABOT = """\
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+"""
+
+_CLEAN_README = """\
+# notes-api
+
+Serves the notes API from a container.
+
+## Configuration
+
+`NOTES_DB_URL` is required and the service stops at start without it.
+`NOTES_TTL` sets how many seconds a response is cached. Both are listed in
+`.env.example`.
+
+## Updating
+
+Update dependencies with `pip install -U -r requirements.txt`, then run `pytest`
+before you deploy.
+
+## Operations
+
+See [the runbook](docs/runbook.md).
+"""
+
+_CLEAN_RUNBOOK = """\
+# Runbook
+
+## Restore
+
+Stop the app, then restore the newest dump written by `deploy/backup.service`.
+
+## Rollout and rollback
+
+Roll back by pinning the previous `image` tag in `docker-compose.yml` and
+running `docker compose up -d`.
+"""
+
+
+def _ops_clean() -> list[Commit]:
+    return [
+        (
+            "Add the notes api",
+            {
+                "docker-compose.yml": _file(_CLEAN_COMPOSE.format(digest=DIGEST)),
+                "app/main.py": _file(_CLEAN_MAIN),
+                ".env.example": _file(_CLEAN_ENV),
+                "requirements.txt": _file("flask==2.3.3\n"),
+                ".github/dependabot.yml": _file(_CLEAN_DEPENDABOT),
+                "package.json": _file(
+                    '{\n  "name": "notes-tools",\n  "private": true,\n'
+                    '  "dependencies": {\n    "left-pad": "^1.3.0"\n  }\n}\n'
+                ),
+                "package-lock.json": _file("{}\n"),
+                "deploy/backup.service": _file(_CLEAN_BACKUP_SERVICE),
+                "deploy/backup.timer": _file(_GAPS_BACKUP_TIMER),
+                "ops/host.md": _file(_HOST_NOTE_TEMPLATE),
+            },
+        ),
+        (
+            "Document it",
+            {
+                "README.md": _file(_CLEAN_README),
+                "docs/runbook.md": _file(_CLEAN_RUNBOOK),
+            },
+        ),
+        (
+            "Pin the image by digest",
+            {"docker-compose.yml": _file(_CLEAN_COMPOSE.format(digest=DIGEST))},
+        ),
+    ]
+
+
+# ------------------------------------------------------------------ CI cost
+
+_CI_WORKFLOW = """\
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm test
+"""
+
+_CI_NIGHTLY = """\
+name: nightly
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/report.js
+      - if: failure()
+        run: node scripts/notify.js
+"""
+
+_CI_DEPENDABOT = """\
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+"""
+
+
+def _ci_cost() -> list[Commit]:
+    return [
+        (
+            "Add the package",
+            {
+                "package.json": _file(
+                    '{\n  "name": "widgets",\n  "private": true,\n'
+                    '  "dependencies": {\n    "left-pad": "^1.3.0"\n  }\n}\n'
+                ),
+                "package-lock.json": _file("{}\n"),
+                ".github/dependabot.yml": _file(_CI_DEPENDABOT),
+            },
+        ),
+        (
+            "Add the test workflow",
+            {".github/workflows/ci.yml": _file(_CI_WORKFLOW)},
+        ),
+        (
+            "Add the nightly report",
+            {".github/workflows/nightly.yml": _file(_CI_NIGHTLY)},
+        ),
     ]
 
 
@@ -365,6 +709,11 @@ _BUILDERS = {
     "iac-no-collector": _iac_no_collector,
     "cis-matching": _cis_matching,
     "cis-nonmatching": _cis_nonmatching,
+    "ops-gaps": _ops_gaps,
+    "ops-clean": _ops_clean,
+    "ci-cost-private": _ci_cost,
+    "ci-cost-public": _ci_cost,
+    "ci-cost-static": _ci_cost,
 }
 
 

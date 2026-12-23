@@ -20,6 +20,18 @@ Values:
 - Maps are dicts, sequences are lists. A duplicate key is "not parsed", since a
   dict would silently keep only one.
 
+Anchors, aliases and `<<` merge keys are read only when the caller opts in with
+`parse(text, anchors=True)` (the Compose Specification supports them: its
+"fragments"; a consumer that does not, such as a Dependabot config, stays on the
+default and gets "not parsed"). Opted in, they are read strictly: an anchor is a
+`&name` before a whole value (a scalar, a block or a block scalar) and an alias a
+`*name` that is the whole value, defined earlier and never inside itself; a flow
+collection, a key, a second anchor on one value, a name defined twice, an undefined
+alias and an alias expansion past 100,000 nodes are "not parsed". `<<` is a merge
+key when unquoted: its value is an alias, a flow list of aliases, or a mapping or
+a list of mappings; explicit keys win over merged ones and an earlier merged
+mapping wins over a later one; a second `<<` in one mapping is a duplicate key.
+
 Not parsed (with a reason): anchors, aliases, tags, a second document or `...`,
 directives, `? ` complex keys, indentation with a tab character (a line whose
 first non-space character is a tab, block scalar content included), a plain
@@ -32,6 +44,7 @@ Import: from yaml_subset import parse, Parsed, NotParsed
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from typing import Any, ClassVar, Union
@@ -88,6 +101,11 @@ _HEX_WIDTH = {"x": 2, "u": 4, "U": 8}
 _FLOW_INDICATORS = ",[]{}"
 _BLOCK_HEADER = re.compile(r"([|>])(?:([1-9])([+-])?|([+-])([1-9])?)?(?:\s+#.*|\s*)")
 _TRAILER = re.compile(r"(\s+#.*)?\s*")
+_NODE_PROPERTY = re.compile(r"([&*])([^\s,\[\]{}]+)(?=\s|$)")
+_ALIAS_LIST = re.compile(
+    r"\[\s*\*[^\s,\[\]{}]+(?:\s*,\s*\*[^\s,\[\]{}]+)*\s*\]\s*(?:#.*)?"
+)
+_ALIAS_BUDGET = 100_000
 
 
 def _indent_of(line: str) -> int:
@@ -309,8 +327,24 @@ def _split_key(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _size(node: Any) -> int:
+    """Nodes in a tree (a scalar is one), without recursion."""
+    count, todo = 0, [node]
+    while todo:
+        item = todo.pop()
+        count += 1
+        if isinstance(item, dict):
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+    return count
+
+
 class _Parser:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, anchors: bool = False) -> None:
+        self.anchors = anchors
+        self.defined: dict[str, Any] = {}
+        self.budget = _ALIAS_BUDGET
         self.raw = re.split(r"\r\n|\n|\r", text)
         self.final_newline = text.endswith(("\n", "\r"))
         if self.raw[-1] == "":  # the final newline ends a line, it does not add one
@@ -375,6 +409,65 @@ class _Parser:
 
     def parse_map(self, indent: int) -> dict[str, Any]:
         result: dict[str, Any] = {}
+        merged: list[dict[str, Any]] = []
+        self.map_entries(indent, result, merged, set())
+        for source in merged:  # explicit keys win, then the earlier mapping
+            for key, value in source.items():
+                result.setdefault(key, value)
+        return result
+
+    def alias(self, name: str) -> Any:
+        if name not in self.defined:
+            raise self.fail(f"alias *{name} has no anchor before it")
+        node = self.defined[name]
+        self.budget -= _size(node)
+        if self.budget < 0:
+            raise self.fail("alias expansion is too large")
+        return copy.deepcopy(node)
+
+    def merge_value(self, indent: int, rest: str) -> list[dict[str, Any]]:
+        """The mappings a `<<` entry merges: `rest` is what follows `<<:`."""
+        stripped = rest.strip()
+        if _ALIAS_LIST.fullmatch(stripped):
+            value: Any = [
+                self.alias(name) for name in re.findall(r"\*([^\s,\[\]{}]+)", stripped)
+            ]
+            self.pos += 1
+        else:
+            value = self.parse_value(indent, rest)
+        items = value if isinstance(value, list) else [value]
+        if not items or not all(isinstance(i, dict) for i in items):
+            raise self.fail("merge key (<<) needs a mapping or a list of mappings")
+        return items
+
+    def node_property(self, parent_indent: int, rest: str, seq_item: bool) -> Any:
+        """A value that starts with `&anchor` or is a `*alias`."""
+        m = _NODE_PROPERTY.match(rest)
+        if not m:
+            raise self.fail("invalid anchor or alias name")
+        kind, name = m.groups()
+        tail = rest[m.end() :].strip()
+        if kind == "*":
+            if tail and not tail.startswith("#"):
+                raise self.fail("unexpected text after an alias")
+            value = self.alias(name)
+            self.pos += 1
+            return value
+        if name in self.defined:
+            raise self.fail(f"anchor &{name} is defined twice")
+        if tail[:1] in ("&", "*"):
+            raise self.fail("more than one anchor or an alias after an anchor")
+        value = self.parse_value(parent_indent, tail, seq_item)
+        self.defined[name] = value  # after the value, so it never contains itself
+        return value
+
+    def map_entries(
+        self,
+        indent: int,
+        result: dict[str, Any],
+        merged: list[dict[str, Any]],
+        seen: set[str],
+    ) -> dict[str, Any]:
         while True:
             self.skip_insignificant()
             if self.pos >= len(self.raw):
@@ -395,6 +488,12 @@ class _Parser:
             if split is None:
                 raise self.fail("expected a 'key: value' entry")
             key, rest = split
+            if self.anchors and key == "<<" and text.startswith("<<"):
+                if "<<" in seen:
+                    raise self.fail("duplicate key '<<'")
+                seen.add("<<")
+                merged.extend(self.merge_value(indent, rest))
+                continue
             if key in result:
                 raise self.fail(f"duplicate key {key!r}")
             result[key] = self.parse_value(indent, rest)
@@ -453,6 +552,8 @@ class _Parser:
         if rest == "" or rest.startswith("#"):
             self.pos += 1
             return self.parse_nested(parent_indent, seq_item)
+        if self.anchors and rest[0] in "&*":
+            return self.node_property(parent_indent, rest, seq_item)
         reason = _unsupported(rest)
         if reason:
             raise self.fail(reason)
@@ -603,13 +704,13 @@ def _fold(lines: list[str]) -> str:
     return out
 
 
-def parse(text: str) -> ParseResult:
+def parse(text: str, *, anchors: bool = False) -> ParseResult:
     """Parse workflow YAML text. Never raises; see the module docstring."""
     if not isinstance(text, str):
         return NotParsed("input is not text")
     text = text.removeprefix("\ufeff")
     try:
-        return Parsed(_Parser(text).document())
+        return Parsed(_Parser(text, anchors).document())
     except _NotParsed as e:
         return NotParsed(str(e))
     except RecursionError:
