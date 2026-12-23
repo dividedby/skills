@@ -66,7 +66,7 @@ anything reaches the page:
    **Minutes saved** says, labelled measured or estimated as the table's rows
    label it. With no `infra-audit` run or no figure (`total_billable_minutes_month`
    null), write `ci_cost.basis_reason` ("Needs X: workflow runs" and the like)
-   instead.
+   instead; with no workflow `ci_cost` is null, so write "no CI workflows".
 7. A finding the main session sees itself (while verifying, filling the page or
    reading for the scrub) enters with its evidence, goes through **Route, re-area, then
    merge, before any re-check** (merge

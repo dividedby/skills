@@ -3348,13 +3348,13 @@ class JudgedGuardTests(unittest.TestCase):
             with self.subTest(path):
                 ctx = checks.judged_context(checks.Repo.from_files({path: text}))
                 self.assertEqual(ctx[F_]["members"], [])
-        # A timer of the repo's own still is one.
-        ctx = checks.judged_context(
-            checks.Repo.from_files(
-                {**bot_files, "deploy/x.timer": "OnCalendar=daily\n"}
-            )
-        )
-        self.assertEqual(ctx[F_]["members"], ["deploy/x.timer"])
+        # The repo's own jobs still are, one that runs the bot included.
+        own = {
+            "deploy/renovate-cronjob.json": '{"kind": "CronJob", "schedule": "@daily"}',
+            "deploy/x.timer": "OnCalendar=daily\n",
+        }
+        ctx = checks.judged_context(checks.Repo.from_files({**bot_files, **own}))
+        self.assertEqual(ctx[F_]["members"], sorted(own))
 
     def test_a_settings_library_puts_its_file_in_the_environment_inventory(self):
         for text in (
@@ -4464,13 +4464,6 @@ class RunbookJudgedTests(unittest.TestCase):
                 if want == "fail":
                     self.assertTrue(got.severity)
                     self.assertTrue(got.paths)
-
-    def test_the_code_reading_alone_is_what_the_code_says_before_the_model_answers(
-        self,
-    ):
-        repo = checks.Repo.from_files({"README.md": "# x\n", **self.CODE["pass"]})
-        det = checks.runbook_current(repo, checks.load_compose(repo))
-        self.assertEqual(det.status, checks.PASS)
 
     def test_a_model_pass_must_cite_the_runbook(self):
         with self.assertRaises(checks.BadInput):

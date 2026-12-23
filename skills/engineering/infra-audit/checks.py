@@ -1812,7 +1812,7 @@ _HEALTH_MARK = re.compile(
     r"|ExecStart\s*=|^\s*(?:ENTRYPOINT|CMD)\b"
 )
 _BOT_CONFIG = re.compile(
-    r"(?:^|/)(?:dependabot\.ya?ml|renovate[\w.-]*\.json5?|\.renovaterc[\w.-]*)$"
+    r"(?:^|/)(?:dependabot\.ya?ml|renovate\.json5?|\.renovaterc(?:\.json5?)?)$"
 )
 _FAIL_NAME = re.compile(r"(?i)cron|\.timer$|schedul")
 _FAIL_MARK = re.compile(

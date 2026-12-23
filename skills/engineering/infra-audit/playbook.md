@@ -434,7 +434,8 @@ the UNKNOWN members are listed beside it and `model_reads` is set); any UNKNOWN
 member is `not-assessed` ("not read: <path> (<why>)" for the first three paths and
 "+N more"); no member at all is `not-applicable` (except `runbook-current`, which
 the code never settles that way: it awaits the model's judgment); otherwise every
-member is GOOD and the row is `pass`. So `not-applicable` is proven only by an empty
+member is GOOD and the row is `pass` (for `runbook-current` that is the script's
+reading only: the row also needs the model's `pass`). So `not-applicable` is proven only by an empty
 inventory, and a
 file nobody listed is a named `not-assessed`, never an absence.
 
