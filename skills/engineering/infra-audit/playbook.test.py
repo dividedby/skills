@@ -85,6 +85,18 @@ services:
 """
 
 
+def scanner_entry(code: int | None, stdout: str | None, **flags: Any) -> dict[str, Any]:
+    """A closed `--scanner-results` entry for hadolint or `trivy config`."""
+    return {
+        "exit_code": code,
+        "stdout": stdout,
+        "version": None,
+        "available": flags.get("available", True),
+        "raised": flags.get("raised", False),
+        "timed_out": flags.get("timed_out", False),
+    }
+
+
 def by_id(results: list[checks.CheckResult]) -> dict[str, checks.CheckResult]:
     return {r.check_id: r for r in results}
 
@@ -117,9 +129,16 @@ class FixtureCase(unittest.TestCase):
         return {c["check_id"]: c for c in FIXTURE_EXPECTATIONS[name]["checks"]}
 
     def run_checks(self, name: str, **kwargs: Any) -> list[checks.CheckResult]:
+        spend = FIXTURE_EXPECTATIONS[name].get("ci_cost")
+        if spend and spend["input"] is not None:
+            kwargs.setdefault("ci_cost", spend["input"])
         return checks.run(
             self.repo(name), benchmark=BENCHMARK, cis_rows=CIS_ROWS, **kwargs
         )
+
+    def judged(self, name: str) -> list[checks.CheckResult]:
+        """The judged rows of a fixture's `judged` input, refs verified."""
+        return checks.judged_rows(FIXTURE_EXPECTATIONS[name]["judged"], self.repo(name))
 
 
 class FixtureResultTests(FixtureCase):
@@ -145,10 +164,21 @@ class FixtureResultTests(FixtureCase):
                 f["key"]
                 for f in FIXTURE_EXPECTATIONS[name]["findings_json"]["findings"]
             )
-            self.assertEqual(checks.finding_keys(results), expected_keys, name)
-            for r in results:
+            self.assertEqual(
+                checks.finding_keys([*results, *self.judged(name)]), expected_keys, name
+            )
+            severities = {
+                f["check_id"]: f["severity"]
+                for f in FIXTURE_EXPECTATIONS[name]["findings_json"]["findings"]
+            }
+            for r in [*results, *self.judged(name)]:
                 want = self.expected(name)[r.check_id]
                 with self.subTest(fixture=name, check=r.check_id):
+                    if r.status == checks.FAIL and r.check_id in checks.CHECK_IDS:
+                        if r.check_id in ("service-privilege", "cis-docker"):
+                            self.assertIsNone(r.severity)
+                        else:
+                            self.assertEqual(r.severity, severities[r.check_id])
                     if r.check_id == "iac-validate" and want["status"] == "pass":
                         # A static run does not run `tofu`: the pass is the
                         # sandboxed result (next test), never a static default.
@@ -157,6 +187,43 @@ class FixtureResultTests(FixtureCase):
                         continue
                     self.assertEqual(r.status, want["status"])
                     self.assertEqual(r.reason, want["reason"])
+
+    def test_a_judged_answer_the_floor_refuses_is_refused_with_its_reason(self):
+        listed = 0
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            for refused in exp.get("refused_judged", []):
+                listed += 1
+                entry = {k: v for k, v in refused.items() if k != "error"}
+                with self.subTest(fixture=name, answer=refused["status"]):
+                    with self.assertRaises(checks.BadInput) as raised:
+                        checks.judged_rows([entry], self.repo(name))
+                    self.assertIn(refused["error"], str(raised.exception))
+        self.assertEqual(listed, 2)
+
+    def test_the_ci_cost_figures_are_the_expected_ones(self):
+        for name in (
+            "ci-cost-private",
+            "ci-cost-public",
+            "ci-cost-static",
+            "ci-cost-clean",
+        ):
+            want = FIXTURE_EXPECTATIONS[name]["ci_cost"]["expected"]
+            report = checks.report(self.run_checks(name))["ci_cost"]
+            with self.subTest(name):
+                for key in (
+                    "total_billable_minutes_month",
+                    "billed_minutes_month",
+                    "larger_runner_minutes_month",
+                    "waste_minutes_month",
+                    "projected_minutes_month",
+                    "included_minutes",
+                    "basis_reason",
+                ):
+                    self.assertEqual(report[key], want[key], key)
+                row = by_id(self.run_checks(name))["ci-cost"]
+                self.assertEqual(
+                    (row.status, row.severity), (want["status"], want["severity"])
+                )
 
     def test_a_sandboxed_validate_pass_is_the_expected_pass_and_drift_stays_open(self):
         results = by_id(
@@ -296,9 +363,9 @@ class OfflineTests(FixtureCase):
 
     def test_the_module_imports_only_the_standard_library(self):
         allowed = {
-            "__future__", "argparse", "fnmatch", "importlib", "json", "os", "re",
-            "subprocess", "sys", "collections", "dataclasses", "pathlib", "types",
-            "typing",
+            "__future__", "argparse", "fnmatch", "importlib", "json", "math", "os",
+            "posixpath", "re", "subprocess", "sys", "collections", "dataclasses",
+            "fractions", "itertools", "pathlib", "types", "typing",
         }  # fmt: skip
         tree = ast.parse((HERE / "checks.py").read_text())
         names = set()
@@ -364,8 +431,16 @@ class ServicePrivilegeTests(unittest.TestCase):
             checks.PASS,
         )
 
+    def test_a_compose_file_with_fragments_is_read_through_the_merge(self):
+        compose = "x-base: &base\n  image: x\n  privileged: true\nservices:\n  a:\n    <<: *base\n"
+        got = result_for({"docker-compose.yml": compose}, "service-privilege")
+        self.assertEqual(got.status, checks.FAIL)
+        self.assertIn("privileged", got.detail or "")
+
     def test_a_compose_file_outside_the_subset_is_not_assessed_for_the_model(self):
-        compose = "x-base: &base\n  image: x\nservices:\n  a:\n    <<: *base\n    privileged: true\n"
+        compose = (
+            "x-base: !!str y\nservices:\n  a:\n    image: x\n    privileged: true\n"
+        )
         got = result_for({"docker-compose.yml": compose}, "service-privilege")
         self.assertEqual(got.status, checks.NOT_ASSESSED)
         self.assertTrue(got.model_reads)
@@ -834,6 +909,22 @@ class ScannerRunStateTests(unittest.TestCase):
         "trivy config": {"exit_code": 0, "stdout": '{"SchemaVersion": 2}'},
     }
 
+    @staticmethod
+    def full(results: dict[str, Any]) -> dict[str, Any]:
+        """The same results as a closed `--scanner-results` document."""
+        return {
+            tool: scanner_entry(
+                r.get("exit_code"),
+                r.get("stdout"),
+                **{
+                    k: v
+                    for k, v in r.items()
+                    if k in ("available", "raised", "timed_out")
+                },
+            )
+            for tool, r in results.items()
+        }
+
     def state(self, results: dict[str, Any] | None) -> str:
         rows = checks.scanner_rows(self.REPO, results)
         return checks.report([], rows)["run_state"]
@@ -870,10 +961,12 @@ class ScannerRunStateTests(unittest.TestCase):
             results = Path(tmp) / "results.json"
             results.write_text(
                 json.dumps(
-                    {
-                        **self.CLEAN,
-                        "hadolint": {"exit_code": 2, "stdout": "not json"},
-                    }
+                    self.full(
+                        {
+                            **self.CLEAN,
+                            "hadolint": {"exit_code": 2, "stdout": "not json"},
+                        }
+                    )
                 )
             )
             done = subprocess.run(
@@ -1006,12 +1099,16 @@ class InstalledSkillTests(FixtureCase):
         results.write_text(
             json.dumps(
                 {
-                    "hadolint": {"exit_code": 1, "stdout": '[{"code": "DL3006"}]'},
-                    "trivy config": {"exit_code": 0, "stdout": '{"SchemaVersion": 2}'},
+                    "hadolint": scanner_entry(1, '[{"code": "DL3006"}]'),
+                    "trivy config": scanner_entry(0, '{"SchemaVersion": 2}'),
                     "tofu": {
                         "init_exit": 0,
                         "validate_exit": 0,
                         "validate_stdout": '{"valid": true, "error_count": 0}',
+                        "version": None,
+                        "available": True,
+                        "raised": False,
+                        "timed_out": False,
                     },
                 }
             )
@@ -1220,6 +1317,107 @@ class PlaybookDocTests(unittest.TestCase):
             )
 
 
+class PortDocTests(unittest.TestCase):
+    """What #890 and #897 added to the prose stays in step with the code."""
+
+    def setUp(self):
+        self.playbook = (HERE / "playbook.md").read_text()
+        self.skill = (HERE / "SKILL.md").read_text()
+
+    def test_read_not_run_is_a_section_of_its_own(self):
+        self.assertRegex(self.playbook, r"(?m)^## Read, not run$")
+        self.assertIn("read, not run", self.skill)
+        body = self.playbook.split("## Read, not run", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("starts an instance", "sends a request", "install step"):
+            self.assertIn(phrase, " ".join(body.split()))
+
+    def test_gh_is_prohibited_and_no_command_calls_it(self):
+        for name, text in (("playbook.md", self.playbook), ("SKILL.md", self.skill)):
+            self.assertIn("`gh`", text, name)
+            for number, line in markdown_outside(text, ProhibitionTests.SECTIONS):
+                with self.subTest(file=name, line=number):
+                    self.assertNotRegex(
+                        line, r"(?:^|`|\s)gh\s+(?:api|pr|issue|run|auth|repo)\b"
+                    )
+        tree = ast.parse((HERE / "checks.py").read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                with self.subTest(text=node.value[:40]):
+                    self.assertNotRegex(
+                        node.value, r"\bgh\s+(?:api|pr|issue|run|auth|repo)\b"
+                    )
+                    self.assertNotIn('"gh"', node.value)
+
+    def test_every_key_of_every_closed_document_is_in_the_playbook(self):
+        keys = set().union(
+            checks._CI_KEYS,
+            checks._CI_WORKFLOW_KEYS,
+            checks._CI_JOB_KEYS,
+            checks._CI_SAMPLE_KEYS,
+            checks._CI_CUT_KEYS,
+            checks._JUDGED_KEYS,
+            checks._SCANNER_KEYS,
+            checks._TOFU_KEYS,
+        )
+        for key in sorted(keys):
+            with self.subTest(key):
+                self.assertRegex(self.playbook, rf"\b{key}\b")
+
+    def test_the_cut_kinds_the_reasons_and_the_tables_are_the_codes(self):
+        text = " ".join(self.playbook.split())
+        for kind in checks.CUT_KINDS:
+            self.assertIn(f"`{kind}`", text, kind)
+        for reasons in checks.NA_REASONS.values():
+            for reason in reasons:
+                self.assertIn(f'"{reason}"', text, reason)
+        for included in checks.PLAN_INCLUDED.values():
+            self.assertIn(f"{included:,}", text)
+        for sku, rate in checks.RATES.items():
+            self.assertIn(f"`{sku}`", text, sku)
+        for label in checks.LABEL_SKU:
+            self.assertIn(f"`{label}`", text, label)
+        for rate in ("5/3", "31/3", "17"):
+            self.assertIn(rate, text)
+        self.assertIn("5%", text)
+        self.assertIn("10%", text)
+        for reason in (
+            checks.NO_RUNS_REASON,
+            checks.UNCONFIRMED_RATES_REASON,
+            checks.RATES_CHANGED_REASON,
+            checks.SKU_REASON,
+            checks.PLAN_ASSUMED_REASON,
+        ):
+            self.assertIn(reason, text)
+
+    def test_the_fleet_rule_and_the_ci_ok_gate_are_stated(self):
+        text = " ".join(self.playbook.split())
+        for phrase in (
+            "`ci-ok`",
+            "`paths:`",
+            "`paths-ignore:`",
+            "changed-files check inside a job",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_the_billing_source_is_registered(self):
+        registry = (HERE / "shared" / "sources.md").read_text()
+        for url in (
+            "docs.github.com/en/billing/reference/actions-runner-pricing",
+            "docs.github.com/en/billing/concepts/product-billing/github-actions",
+            "docs.github.com/en/actions/reference/runners/github-hosted-runners",
+            "docs.github.com/en/actions/reference/runners/larger-runners",
+        ):
+            self.assertIn(url, registry)
+        self.assertIn("S20", self.playbook)
+
+    def test_the_input_contract_is_stated(self):
+        text = " ".join(self.playbook.split())
+        for phrase in ("closed document", "no key given twice", "refs", "never a pass"):
+            self.assertIn(
+                phrase, text.replace("none given twice", "no key given twice")
+            )
+
+
 class ScrubTests(FixtureCase):
     """AC-07-5: what a run writes passes the shared scrub in check mode. Test
     time only; the skill itself never reads the scrub."""
@@ -1266,6 +1464,21 @@ class ScrubTests(FixtureCase):
             target.write_text(done.stdout)
             paths.append(target)
         code, output = self.scrub(*paths)
+        self.assertEqual(code, 0, output)
+
+    def test_the_ci_cost_report_passes_the_scrub(self):
+        export = self.root / "export.json"
+        export.write_text(
+            json.dumps(FIXTURE_EXPECTATIONS["ci-cost-private"]["ci_cost"]["input"])
+        )
+        out = self.root / "out" / "ci.json"
+        out.parent.mkdir(exist_ok=True)
+        done = subprocess.run(
+            [sys.executable, "-B", str(HERE / "checks.py"), str(self.repos["ci-cost-private"]), "--ci-cost", str(export)],
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        out.write_text(done.stdout)
+        code, output = self.scrub(out)
         self.assertEqual(code, 0, output)
 
     def test_the_skill_prose_passes_the_scrub(self):
@@ -1330,6 +1543,32 @@ class VerdictGateTests(unittest.TestCase):
         self.assertIn("--judged", playbook)
 
 
+REF_REPO = checks.Repo.from_files({"README.md": "one\ntwo\nthree\n"})
+
+
+def judged_input(**states: str) -> list[dict[str, Any]]:
+    """A closed `--judged` list for every judged check; a pass cites README.md:1."""
+    out = []
+    for c in checks.MODEL_CHECK_IDS:
+        state = states.get(c.replace("-", "_"), "pass")
+        out.append(
+            {
+                "check_id": c,
+                "status": state,
+                "reason": {"pass": None, "not-applicable": checks.NA_REASONS[c][0]}.get(
+                    state, "no tool"
+                ),
+                "refs": ["README.md:1"] if state in ("pass", "fail") else None,
+                "severity": "med" if state == "fail" else None,
+            }
+        )
+    return out
+
+
+def judged_rows(raw: Any) -> list[checks.CheckResult]:
+    return checks.judged_rows(raw, REF_REPO)
+
+
 class PlannedMethodsTests(FixtureCase):
     """Planned methods come from the code's catalogue, the scanner rows and the
     model's `--judged` results; an area with most skipped carries a reason."""
@@ -1340,17 +1579,25 @@ class PlannedMethodsTests(FixtureCase):
             for c in checks.CHECK_IDS
         ]
 
-    def judged(self, **states: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "check_id": c,
-                "status": states.get(c.replace("-", "_"), "pass"),
-                "reason": checks.NA_REASONS[c][0]
-                if states.get(c.replace("-", "_")) == "not-applicable"
-                else "no tool",
-            }
-            for c in checks.MODEL_CHECK_IDS
-        ]
+    def test_the_primaries_are_the_seven_the_area_began_with(self):
+        self.assertEqual(
+            checks.PRIMARY_CHECKS,
+            (
+                "service-privilege",
+                "cis-docker",
+                "iac-validate",
+                "iac-drift",
+                "deployed-tls",
+                "backup-history",
+                "restore-evidence",
+            ),
+        )
+        # A check added to the catalogue is planned, not primary.
+        self.assertEqual(len(set(checks.CHECK_IDS) - set(checks.PRIMARY_CHECKS)), 3)
+        self.assertEqual(
+            [c for c, v in CATALOG.items() if v.get("primary")],
+            list(checks.PRIMARY_CHECKS),
+        )
 
     def test_a_model_check_with_no_entry_is_planned_and_skipped(self):
         cover = checks.coverage(self.results())
@@ -1364,47 +1611,106 @@ class PlannedMethodsTests(FixtureCase):
                 for c in checks.MODEL_CHECK_IDS
             ],
         )
+        # 13 judged checks skipped of 23 planned: more than half, so with no
+        # `--judged` result at all the area is Not assessed even when the 10 checks
+        # the code runs all passed.
+        self.assertEqual(len(cover["planned_methods"]), 23)
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertEqual(
+            cover["not_assessed_reason"],
+            f"13 of 23 planned methods not run: {checks.NO_JUDGMENT}",
+        )
+        # Two judged results in make it 11 of 23, short of a majority.
+        two = [
+            e
+            for e in judged_input()
+            if e["check_id"] in ("exposure", "rollout-rollback")
+        ]
+        cover = checks.coverage(self.results(), None, judged_rows(two))
+        self.assertEqual(len(cover["skipped_methods"]), 11)
         self.assertFalse(cover["mostly_skipped"])
+
+    def test_a_static_run_with_no_judged_results_is_not_assessed(self):
+        """What `checks.py <repo>` prints with no `--judged`: the four live
+        collectors are skipped (they are 4 of the 7 primaries) and, now that
+        `dependency-update-tool` and `runbook-current` are judged, all 13 judged checks
+        are too: 17 of the 23 planned methods, which is more than half."""
+        results = self.results(
+            **{c.replace("-", "_"): "not-assessed" for c in checks.COLLECTOR_CHECKS}
+        )
+        cover = checks.coverage(results, None, judged_rows([]))
+        self.assertEqual(len(cover["planned_methods"]), 23)
+        self.assertEqual(
+            [m["method"] for m in cover["skipped_methods"]],
+            [*checks.COLLECTOR_CHECKS, *checks.MODEL_CHECK_IDS],
+        )
+        self.assertEqual(len(cover["skipped_methods"]), 17)
+        self.assertEqual(len(checks.MODEL_CHECK_IDS), 13)
+        self.assertTrue(cover["mostly_skipped"])
+        # The primary rule names the area's own primaries first.
+        self.assertTrue(
+            cover["not_assessed_reason"].startswith("4 of 7 primary methods not run")
+        )
+        # Judging all 13 leaves 4 of 23 skipped: no majority of the planned methods,
+        # but the collectors are still 4 of the 7 primaries.
+        done = checks.coverage(results, None, judged_rows(judged_input()))
+        self.assertEqual(len(done["skipped_methods"]), 4)
+        self.assertTrue(done["mostly_skipped"])
 
     def test_the_live_collector_rows_count_as_planned(self):
         results = self.results(
             **{c.replace("-", "_"): "not-assessed" for c in checks.COLLECTOR_CHECKS}
         )
-        cover = checks.coverage(results, None, self.judged())
-        self.assertEqual(len(cover["planned_methods"]), 9)
+        cover = checks.coverage(results, None, judged_rows(judged_input()))
+        self.assertEqual(len(cover["planned_methods"]), 23)
         self.assertEqual(
             [m["method"] for m in cover["skipped_methods"]],
             list(checks.COLLECTOR_CHECKS),
         )
-        self.assertFalse(cover["mostly_skipped"])
+        # 4 of the 7 primaries skipped is more than half of them.
+        self.assertTrue(cover["mostly_skipped"])
+        self.assertTrue(
+            cover["not_assessed_reason"].startswith("4 of 7 primary methods")
+        )
 
     def test_a_scanner_with_input_files_is_planned_and_a_missing_result_skipped(self):
         scanners = [
             {"check_id": "hadolint", "status": "not-assessed", "reason": "no result"},
             {"check_id": "trivy-config", "status": "pass", "reason": None},
         ]
-        cover = checks.coverage(self.results(), scanners, self.judged())
+        cover = checks.coverage(self.results(), scanners, judged_rows(judged_input()))
         self.assertIn("hadolint", cover["planned_methods"])
         self.assertEqual(
             cover["skipped_methods"], [{"method": "hadolint", "reason": "no result"}]
         )
 
     def test_a_majority_skipped_gives_the_reason_and_a_tie_does_not(self):
-        cases = {
-            "5 of 9": (4, True),
-            "4 of 9": (3, False),
-        }
-        ids = list(checks.COLLECTOR_CHECKS)
-        for label, (count, most) in cases.items():
-            with self.subTest(label):
-                gaps = {c.replace("-", "_"): "not-assessed" for c in ids[:count]}
-                cover = checks.coverage(
-                    self.results(**gaps), None, self.judged(exposure="not-assessed")
+        # 10 checks and the 13 judged ones: 23 planned. Twelve skipped is a majority.
+        def results(gaps: int) -> list[checks.CheckResult]:
+            return [
+                checks.CheckResult(
+                    f"c{i}", "not-assessed" if i < gaps else "pass", "no tool"
                 )
+                for i in range(10)
+            ]
+
+        cases = {
+            "10 of 23": (10, judged_input(), False),
+            "11 of 23": (10, judged_input(exposure="not-assessed"), False),
+            "12 of 23": (
+                10,
+                judged_input(exposure="not-assessed", crash_reporting="not-assessed"),
+                True,
+            ),
+            "10 of 23 (9 checks)": (9, judged_input(exposure="not-assessed"), False),
+        }
+        for label, (gaps, raw, most) in cases.items():
+            with self.subTest(label):
+                cover = checks.coverage(results(gaps), None, judged_rows(raw))
                 self.assertEqual(cover["mostly_skipped"], most)
                 self.assertEqual(
                     cover["not_assessed_reason"],
-                    f"{count + 1} of 9 planned methods not run: no tool"
+                    f"{label.split()[0]} of 23 planned methods not run: no tool"
                     if most
                     else None,
                 )
@@ -1412,38 +1718,86 @@ class PlannedMethodsTests(FixtureCase):
     def test_skipping_every_primary_leaves_the_area_not_assessed_without_a_majority(
         self,
     ):
-        # Six passing scanner rows and the two judged checks ran: 7 of 15 planned
-        # skipped is no majority, but no primary check ran.
-        gaps = {c.replace("-", "_"): "not-assessed" for c in checks.CHECK_IDS}
-        scanners = [
-            {"check_id": f"s{i}", "status": "pass", "reason": None} for i in range(6)
-        ]
-        cover = checks.coverage(self.results(**gaps), scanners, self.judged())
-        self.assertEqual(len(cover["planned_methods"]), 15)
-        self.assertEqual(cover["primary_methods"], list(checks.CHECK_IDS))
+        # The seven primaries skipped, the three other checks and the thirteen judged
+        # ones ran: 7 of 23 is no majority, but no primary check ran.
+        gaps = {c.replace("-", "_"): "not-assessed" for c in checks.PRIMARY_CHECKS}
+        cover = checks.coverage(self.results(**gaps), None, judged_rows(judged_input()))
+        self.assertEqual(len(cover["planned_methods"]), 23)
+        self.assertEqual(cover["primary_methods"], list(checks.PRIMARY_CHECKS))
         self.assertTrue(cover["mostly_skipped"])
         self.assertEqual(
             cover["not_assessed_reason"],
-            "primary method(s) not run: " + ", ".join(checks.CHECK_IDS) + ": no tool",
+            "7 of 7 primary methods not run: "
+            + ", ".join(checks.PRIMARY_CHECKS)
+            + ": no tool",
         )
 
-    def test_one_primary_running_keeps_the_area_assessed(self):
-        scanners = [
-            {"check_id": f"s{i}", "status": "pass", "reason": None} for i in range(6)
-        ]
+    def test_more_than_half_of_the_primaries_skipped_is_not_assessed(self):
+        # The module's own rule on top of the shared one (ADR 0053 note): a tie
+        # passes, one over half does not. Primaries planned: all seven.
+        primaries = list(checks.PRIMARY_CHECKS)
+        for gone, most in ((0, False), (3, False), (4, True), (6, True), (7, True)):
+            states = {c.replace("-", "_"): "not-assessed" for c in primaries[:gone]}
+            cover = checks.coverage(
+                self.results(**states), None, judged_rows(judged_input())
+            )
+            with self.subTest(skipped=gone):
+                self.assertEqual(cover["mostly_skipped"], most)
+                if most:
+                    self.assertEqual(
+                        cover["not_assessed_reason"],
+                        f"{gone} of 7 primary methods not run: "
+                        + ", ".join(primaries[:gone])
+                        + ": no tool",
+                    )
+                else:
+                    self.assertIsNone(cover["not_assessed_reason"])
+
+    def test_the_primary_tie_is_counted_over_the_primaries_that_apply(self):
+        # Four primaries are not applicable: 1 of 3 planned primaries is no majority
+        # and 2 of 3 is.
+        base = {
+            c.replace("-", "_"): "not-applicable"
+            for c in ("service-privilege", "cis-docker", "iac-validate", "iac-drift")
+        }
+        for gone, most in ((1, False), (2, True)):
+            states = {
+                c.replace("-", "_"): "not-assessed"
+                for c in ("deployed-tls", "backup-history", "restore-evidence")[:gone]
+            }
+            cover = checks.coverage(
+                self.results(**base, **states), None, judged_rows(judged_input())
+            )
+            self.assertEqual(cover["mostly_skipped"], most, gone)
+
+    def test_the_stricter_rule_still_passes_the_shared_strict_gate(self):
+        gone = {c.replace("-", "_"): "not-assessed" for c in checks.PRIMARY_CHECKS[:4]}
+        cover = checks.coverage(self.results(**gone), None, judged_rows(judged_input()))
+        self.assertTrue(cover["mostly_skipped"])
+        doc = {
+            "scorecard": {"areas": [{"area": checks.AREA, "applies": True, "verdict": "not_assessed", "not_assessed_reason": cover["not_assessed_reason"]}], "packages": []},
+            "coverage": [
+                {"area": checks.AREA, "read": True, "ran": False, "measured": False, "browsed": False,
+                 "not_assessed_reason": cover["not_assessed_reason"], "planned_methods": cover["planned_methods"],
+                 "primary_methods": cover["primary_methods"], "skipped_methods": cover["skipped_methods"]}
+            ],
+        }  # fmt: skip
+        self.assertEqual(VERDICT_GATE.verdict_problems(doc, require_planned=True), [])
+
+    def test_most_primaries_running_keeps_the_area_assessed(self):
+        gaps = {c.replace("-", "_"): "not-assessed" for c in checks.PRIMARY_CHECKS[:3]}
+        cover = checks.coverage(self.results(**gaps), None, judged_rows(judged_input()))
+        self.assertFalse(cover["mostly_skipped"])
+
+    def test_a_check_added_by_this_port_skipped_never_counts_as_a_primary(self):
         gaps = {
             c.replace("-", "_"): "not-assessed"
             for c in checks.CHECK_IDS
-            if c != "iac-validate"
+            if c not in checks.PRIMARY_CHECKS
         }
-        cover = checks.coverage(self.results(**gaps), scanners, self.judged())
+        cover = checks.coverage(self.results(**gaps), None, judged_rows(judged_input()))
+        self.assertEqual(cover["primary_methods"], list(checks.PRIMARY_CHECKS))
         self.assertFalse(cover["mostly_skipped"])
-
-    def test_the_judged_input_cannot_set_primaries(self):
-        judged = self.judged()
-        judged[0]["primary_methods"] = ["exposure"]
-        cover = checks.coverage(self.results(), None, judged)
-        self.assertEqual(cover["primary_methods"], list(checks.CHECK_IDS))
 
     def test_each_expectations_primaries_follow_the_codes_rule(self):
         for name, exp in FIXTURE_EXPECTATIONS.items():
@@ -1455,84 +1809,47 @@ class PlannedMethodsTests(FixtureCase):
 
     def test_a_not_applicable_row_is_in_neither_list(self):
         results = self.results(iac_drift="not-applicable")
-        cover = checks.coverage(results, None, self.judged(exposure="not-applicable"))
+        cover = checks.coverage(
+            results, None, judged_rows(judged_input(exposure="not-applicable"))
+        )
         for method in ("iac-drift", "exposure"):
             self.assertNotIn(method, cover["planned_methods"])
         self.assertEqual(cover["skipped_methods"], [])
 
-    def test_a_judged_gap_or_not_applicable_result_needs_a_reason_the_code_allows(self):
-        for check in checks.MODEL_CHECK_IDS:
-            allowed = checks.NA_REASONS.get(check, ())
-            for status in ("not-assessed", "error", "blocked"):
-                for reason in (None, "", "  "):
-                    with (
-                        self.subTest(check=check, status=status, reason=reason),
-                        self.assertRaises(ValueError),
-                    ):
-                        checks.judged_rows(
-                            [
-                                {
-                                    "check_id": check,
-                                    "status": status,
-                                    "reason": reason,
-                                }
-                            ]
-                        )
-            for reason in (None, "", "not exercised", "no x"):
-                with (
-                    self.subTest(check=check, status="not-applicable", reason=reason),
-                    self.assertRaises(ValueError),
-                ):
-                    checks.judged_rows(
-                        [
-                            {
-                                "check_id": check,
-                                "status": "not-applicable",
-                                "reason": reason,
-                            }
-                        ]
-                    )
-            for reason in allowed:
-                with self.subTest(check=check, allowed=reason):
-                    rows = checks.judged_rows(
-                        [
-                            {
-                                "check_id": check,
-                                "status": "not-applicable",
-                                "reason": reason,
-                            }
-                        ]
-                    )
-                    self.assertIn(
-                        ("not-applicable", reason), [(r.status, r.reason) for r in rows]
-                    )
-            with self.subTest(check=check, status="pass"):
-                checks.judged_rows(
-                    [{"check_id": check, "status": "pass", "reason": None}]
+    def test_a_fixture_run_follows_its_expected_coverage(self):
+        for name, exp in FIXTURE_EXPECTATIONS.items():
+            sandbox = name == "iac-no-collector"
+            results = self.run_checks(
+                name,
+                mode="sandboxed" if sandbox else "static",
+                tofu=VALID_TOFU if sandbox else None,
+            )
+            cover = checks.coverage(results, None, self.judged(name))
+            want = exp["findings_json"]["coverage"][0]
+            with self.subTest(name):
+                self.assertEqual(cover["planned_methods"], want["planned_methods"])
+                self.assertEqual(cover["primary_methods"], want["primary_methods"])
+                self.assertEqual(cover["skipped_methods"], want["skipped_methods"])
+                self.assertEqual(
+                    cover["not_assessed_reason"], want["not_assessed_reason"]
                 )
-
-    def test_unknown_duplicate_and_malformed_judged_entries_are_refused(self):
-        bad = [
-            [{"check_id": "iac-drift", "status": "pass"}],
-            [{"check_id": "nope", "status": "pass"}],
-            self.judged()[:1] * 2,
-            [{"check_id": "exposure", "status": "green"}],
-            {"check_id": "exposure"},
-            ["exposure"],
-        ]
-        for raw in bad:
-            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
-                checks.judged_rows(raw)
 
     def test_the_printed_coverage_passes_the_strict_gate(self):
         collectors = {
             c.replace("-", "_"): "not-assessed" for c in checks.COLLECTOR_CHECKS
         }
+        gone = {c.replace("-", "_"): "not-assessed" for c in checks.PRIMARY_CHECKS}
         cases = {
-            "all passing": (self.results(), self.judged()),
+            "all passing": (self.results(), judged_rows(judged_input())),
             "no judged results": (self.results(), None),
-            "collector rows open": (self.results(**collectors), self.judged()),
-            "most skipped": (self.results(**collectors), None),
+            "collector rows open": (
+                self.results(**collectors),
+                judged_rows(judged_input()),
+            ),
+            "every primary skipped": (
+                self.results(**gone),
+                judged_rows(judged_input()),
+            ),
         }
         for label, (results, judged) in cases.items():
             cover = checks.coverage(results, None, judged)
@@ -1568,30 +1885,189 @@ class PlannedMethodsTests(FixtureCase):
                     VERDICT_GATE.verdict_problems(doc, require_planned=True), []
                 )
 
-    def test_a_fixture_run_with_the_collector_rows_open_is_mostly_skipped(self):
-        results = self.run_checks("iac-no-collector", mode="sandboxed", tofu=VALID_TOFU)
-        judged = [
-            {"check_id": c, "status": "pass", "reason": None}
-            for c in checks.MODEL_CHECK_IDS
-        ]
-        cover = checks.coverage(results, None, judged)
-        want = FIXTURE_EXPECTATIONS["iac-no-collector"]["findings_json"]["coverage"][0]
-        self.assertEqual(cover["planned_methods"], want["planned_methods"])
-        self.assertEqual(cover["skipped_methods"], want["skipped_methods"])
-        self.assertEqual(cover["not_assessed_reason"], want["not_assessed_reason"])
-
     def test_the_cli_prints_coverage_and_takes_judged(self):
         repo = self.repos["compose-justified"]
         judged = self.root / "judged.json"
-        judged.write_text(json.dumps(self.judged()))
+        judged.write_text(
+            json.dumps(FIXTURE_EXPECTATIONS["compose-justified"]["judged"])
+        )
         done = subprocess.run(
             [sys.executable, "-B", str(HERE / "checks.py"), str(repo), "--judged", str(judged)],
             capture_output=True, text=True, check=False,
         )  # fmt: skip
         self.assertEqual(done.returncode, 0, done.stderr)
-        cover = json.loads(done.stdout)["coverage"]
-        self.assertIn("exposure", cover["planned_methods"])
-        self.assertNotIn("exposure", [m["method"] for m in cover["skipped_methods"]])
+        report = json.loads(done.stdout)
+        cover = report["coverage"]
+        self.assertIn("rollout-rollback", cover["planned_methods"])
+        self.assertNotIn(
+            "rollout-rollback", [m["method"] for m in cover["skipped_methods"]]
+        )
+        self.assertIsNone(report["ci_cost"])
+
+
+class JudgedContractTests(unittest.TestCase):
+    """`--judged` is a closed list: every key, a verified ref for a pass or a fail,
+    one of the allowed reasons for a not-applicable."""
+
+    def one(self, **fields: Any) -> list[dict[str, Any]]:
+        item = {
+            "check_id": "exposure",
+            "status": "pass",
+            "reason": None,
+            "refs": ["README.md:1"],
+            "severity": None,
+        }
+        return [{**item, **fields}]
+
+    def test_a_good_entry_of_each_status_is_accepted(self):
+        for check in checks.MODEL_CHECK_IDS:
+            good = [
+                {
+                    "check_id": check,
+                    "status": "pass",
+                    "reason": None,
+                    "refs": ["README.md:3"],
+                },
+                {
+                    "check_id": check,
+                    "status": "fail",
+                    "reason": "why",
+                    "refs": ["README.md:1", "README.md:2"],
+                },
+                {
+                    "check_id": check,
+                    "status": "not-applicable",
+                    "reason": checks.NA_REASONS[check][0],
+                    "refs": None,
+                },
+                {
+                    "check_id": check,
+                    "status": "not-assessed",
+                    "reason": "Needs X",
+                    "refs": None,
+                },
+                {
+                    "check_id": check,
+                    "status": "error",
+                    "reason": "tool failed",
+                    "refs": None,
+                },
+                {
+                    "check_id": check,
+                    "status": "blocked",
+                    "reason": "waiting",
+                    "refs": None,
+                },
+            ]
+            for item in good:
+                item = {
+                    "severity": "high" if item["status"] == "fail" else None,
+                    **item,
+                }
+                with self.subTest(check=check, status=item["status"]):
+                    rows = judged_rows([item])
+                    got = next(r for r in rows if r.check_id == check)
+                    self.assertEqual(got.status, item["status"])
+                    if item["status"] == "fail":
+                        self.assertEqual(got.severity, "high")
+                        self.assertEqual(got.paths, ["README.md"])
+                        self.assertEqual(
+                            got.finding_keys(), [f"infra:{check}:README.md"]
+                        )
+
+    def test_an_entry_the_contract_refuses(self):
+        refused = {
+            "no list": {"check_id": "exposure"},
+            "a bare id": ["exposure"],
+            "an unknown id": self.one(check_id="iac-drift"),
+            "an id twice": self.one() * 2,
+            "a fail with no severity": self.one(
+                status="fail", reason="x", severity=None
+            ),
+            "a fail with a severity outside the scale": self.one(
+                status="fail", reason="x", severity="critical"
+            ),
+            "a severity that is not a string": self.one(
+                status="fail", reason="x", severity=2
+            ),
+            "a pass with a severity": self.one(severity="low"),
+            "a gap with a severity": self.one(
+                status="not-assessed", reason="x", refs=None, severity="low"
+            ),
+            "a missing key": [
+                {"check_id": "exposure", "status": "pass", "reason": None}
+            ],
+            "an extra key": self.one(primary_methods=["exposure"]),
+            "a status outside the vocabulary": self.one(status="green"),
+            "a pass with no refs": self.one(refs=None),
+            "a pass with empty refs": self.one(refs=[]),
+            "a pass with a reason": self.one(reason="fine"),
+            "a fail with no reason": self.one(status="fail", reason=None),
+            "a fail with no refs": self.one(status="fail", reason="x", refs=None),
+            "a ref to an untracked file": self.one(refs=["nope.md:1"]),
+            "a ref past the end of the file": self.one(refs=["README.md:4"]),
+            "a ref to line zero": self.one(refs=["README.md:0"]),
+            "a ref with a leading zero": self.one(refs=["README.md:01"]),
+            "a ref with a space": self.one(refs=[" README.md:1"]),
+            "a ref with no line": self.one(refs=["README.md"]),
+            "a ref that is not a string": self.one(refs=[1]),
+            "a ref twice": self.one(refs=["README.md:1", "README.md:1"]),
+            "refs that are not a list": self.one(refs="README.md:1"),
+            "refs on a gap": self.one(status="not-assessed", reason="x"),
+            "a not-applicable with a made-up reason": self.one(
+                status="not-applicable", reason="meh", refs=None
+            ),
+            "a not-applicable with no reason": self.one(
+                status="not-applicable", reason=None, refs=None
+            ),
+            "a gap with no reason": self.one(
+                status="not-assessed", reason=None, refs=None
+            ),
+            "a blank reason": self.one(status="error", reason=" ", refs=None),
+        }
+        for label, raw in refused.items():
+            with self.subTest(label), self.assertRaises(checks.BadInput):
+                judged_rows(raw)
+
+    def test_a_not_applicable_reason_belongs_to_its_own_check(self):
+        for check in checks.MODEL_CHECK_IDS:
+            for other in checks.MODEL_CHECK_IDS:
+                if other == check:
+                    continue
+                with (
+                    self.subTest(check=check, other=other),
+                    self.assertRaises(checks.BadInput),
+                ):
+                    judged_rows(
+                        [
+                            {
+                                "check_id": check,
+                                "status": "not-applicable",
+                                "reason": checks.NA_REASONS[other][0],
+                                "refs": None,
+                                "severity": None,
+                            }
+                        ]
+                    )
+
+    def test_a_check_with_no_entry_is_not_assessed_never_a_pass(self):
+        rows = judged_rows([])
+        self.assertEqual([r.check_id for r in rows], list(checks.MODEL_CHECK_IDS))
+        self.assertEqual({r.status for r in rows}, {checks.NOT_ASSESSED})
+        # `runbook-current` waits on the model for its own reason: the code found no state.
+        self.assertEqual(
+            {r.reason for r in rows} - {checks.NO_JUDGMENT},
+            {checks.NO_STATE_JUDGMENT},
+        )
+        self.assertEqual(
+            {r.check_id for r in rows if r.reason == checks.NO_STATE_JUDGMENT},
+            {"runbook-current"},
+        )
+
+    def test_a_ref_is_checked_against_the_repo_not_the_text_of_the_document(self):
+        empty = checks.Repo.from_files({"empty.md": ""})
+        with self.assertRaises(checks.BadInput):
+            checks.judged_rows(self.one(refs=["empty.md:1"]), empty)
 
 
 if __name__ == "__main__":

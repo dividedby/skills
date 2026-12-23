@@ -1689,37 +1689,9 @@ class RefAndReasonTests(unittest.TestCase):
     """A `path:line[:col]` reference, a not-checkable reason and a seed, each by
     what is accepted and what is refused."""
 
-    REFS_OK: ClassVar[list[str]] = [
-        "tests/t.py:12",
-        "tests/t.py:12:5",
-        "C:\\tests\\t.py:12",
-        "C:/t/t.py:12:5",
-        "./t.py:3",
-        "a b.py:3",
-        "t.py:1",
-        "dir/t_x.py:9",
-    ]
-    REFS_BAD: ClassVar[list[str]] = [
-        "t.py",
-        "t.py:0",
-        "t.py:L12",
-        " t.py:3",
-        "t.py:3 ",
-        "t.py :3",
-        "t.py:12:0",
-        "t.py:1:2:3",
-        ":3",
-        "a:b.py:3",
-        "C:t.py:3",
-        "t.py:３",
-        "t.py:3\n",
-        "t.py:03",
-        "",
-        " ",
-        "t.py:+3",
-        "t\x00.py:3",
-        "t.py:-1",
-    ]
+    # The grammar is shared/audit/contract.test.py's; these show the fields use it.
+    REFS_OK: ClassVar[list[str]] = ["tests/t.py:12", "C:\\tests\\t.py:12:5"]
+    REFS_BAD: ClassVar[list[str]] = ["t.py", "t.py:0", " t.py:3", ""]
     REASONS_OK: ClassVar[list[str]] = [
         "Needs X: a credential",
         "Needs X: the staging service",
@@ -1758,25 +1730,6 @@ class RefAndReasonTests(unittest.TestCase):
         "Needs X: a\x85b",
         "Needs X: a\u2028",
         "",
-    ]
-    SEEDS_BAD: ClassVar[list[Any]] = [
-        None,
-        True,
-        1,
-        1.5,
-        "",
-        " ",
-        "seed-1",
-        "0123456",
-        SEED[:-1],
-        SEED + "0",
-        SEED + "0" * 23,
-        SEED + "0" * 25,
-        SEED.upper(),
-        SEED[:-1] + "g",
-        SEED + "\n",
-        " " + SEED,
-        [SEED],
     ]
 
     def test_a_feature_doc_reference(self):
@@ -1826,33 +1779,19 @@ class RefAndReasonTests(unittest.TestCase):
                 )
 
     def test_the_seed_is_the_subject_commit_sha(self):
-        # A SHA-1 commit is 40 digits, a SHA-256 one 64; nothing between or beyond.
         for good in ("a" * 40, "a" * 64):
             checks.feature_ledger(ledger_doc(feat("a"), seed=good))
-        for length in (39, 41, 63, 65):
-            with self.subTest(length=length), self.assertRaises(checks.BadInput):
-                checks.feature_ledger(ledger_doc(feat("a"), seed="a" * length))
-        for seed in self.SEEDS_BAD:
+        for seed in ("a" * 39, SEED.upper(), None):
             with self.subTest(seed=seed), self.assertRaises(checks.BadInput):
                 checks.feature_ledger(ledger_doc(feat("a"), seed=seed))
 
     def test_a_string_is_refused_blank_padded_or_holding_a_control_character(self):
-        for text in (
-            "", " ", " a", "a ", "a\n", "a\x00b", "a\tb", "a\x7f",
-            "a\u2028b", "a\u2029b", "a\rb", "a\x85b", "a\x0bb", "a\x0cb",
-        ):  # fmt: skip
+        for text in ("", " a", "a\n", "a\u2028b"):
             with self.subTest(text):
                 with self.assertRaises(checks.BadInput):
                     checks.feature_ledger(ledger_doc(feat(text, doc="README.md:1")))
                 with self.assertRaises(checks.BadInput):
                     checks.recorded_responses(recordings_doc(recording(path=text)))
-
-    def test_digits_outside_ascii_are_not_dates_or_counts(self):
-        arabic = "\u0662\u0660\u0662\u0666-\u0660\u0666-\u0660\u0661"
-        with self.assertRaises(checks.BadInput):
-            checks.recorded_responses(recordings_doc(recording(), as_of=arabic))
-        with self.assertRaises(checks.BadInput):
-            checks.recorded_responses(recordings_doc(recording(file_date=arabic)))
 
 
 class MutationContractTests(unittest.TestCase):

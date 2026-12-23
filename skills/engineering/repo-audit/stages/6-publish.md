@@ -96,8 +96,8 @@ nothing: fix the input and run it again. The sections and the finding fields:
   `ready`, `ready_after_cleanup` or `keep_private`; `minutes_saved_per_month` is
   the [`briefs.md`](../briefs.md#security-privacy-and-data) **Minutes saved**
   figure, a number, or `null`; `basis` is `measured` or `estimated` (`null` when the
-  minutes are `null`); `basis_reason` is the Needs X or other reason from the CI
-  cost table when the minutes are `null`, else `null`; `items` is one `{row, result, needs_history_rewrite}` object per
+  minutes are `null`); `basis_reason` is the Needs X or other reason from `infra-audit`'s `ci_cost.basis_reason`
+  when the minutes are `null`, else `null`; `items` is one `{row, result, needs_history_rewrite}` object per
   checklist row that is not clear. `null` when the check did not run, with the
   reason as a `{method, reason}` entry in `coverage.skipped_methods` for
   `security`.
@@ -202,7 +202,7 @@ by id (numeric part as a number); a fleet fail has no finding row.
   report file of each lens that ran, all beside the page (design: copy table,
   brand inventory, walkthrough logs; code: benchmark and test-suite evidence;
   architecture: store, personal-data, outbound-call and module depth tables and
-  the go-public checklist; product: install log, error-copy log, CI cost table;
+  the go-public checklist; product: install log, error-copy log; ops: `infra-audit`'s CI cost table (`ci_cost.table`);
   market). It names every partial or failed lens, and a skipped market lens with
   its reason (the market test, or "standard four-agent cap"). A lens that failed
   with no output leaves each area it owns Not assessed, "lens failed: reason", in
@@ -227,9 +227,11 @@ by id (numeric part as a number); a fleet fail has no finding row.
   the items and which need a history rewrite, and the minutes a month going
   public would save with `go_public.basis`, or `go_public.basis_reason` when
   null; with the check not run it gives the reason from `rubric.md`. The
-  `ops-release` intro, when the repo has CI workflows, gives the billable minutes
-  a month and their share of the included minutes, each labelled measured or
-  estimated, and the minutes the cuts would save; with no workflow, the reason.
+  `ops-release` intro, when the repo has CI workflows, gives `infra-audit`'s
+  `ci_cost.total_billable_minutes_month` and its `share_of_included`, each labelled
+  measured or estimated by the table's rows, and the `ci_cost.waste_minutes_month`
+  the cuts would save; with no export, `ci_cost.basis_reason`; with no workflow,
+  the reason.
   Keep both sections for those sentences even with no findings.
 - **Fleet standards** (`intros.standards`, `standards.rows`). The intro gives the
   checklist source and commit, how it was read, the repo facts, counts per result

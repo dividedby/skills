@@ -3957,6 +3957,7 @@ class SamplePlannedMethods(unittest.TestCase):
     def test_each_row_equals_its_modules_catalogue(self):
         arch, tests = self.module("arch-audit"), self.module("test-audit")
         data, sec = self.module("data-audit"), self.module("security-audit")
+        infra = self.module("infra-audit")
         # the orchestrator adds the go-public reason to security's planned methods
         security = [*sec.MODEL_CHECK_IDS, *sec.CHECK_IDS, "go-public feasibility"]
         cases = {
@@ -3964,6 +3965,7 @@ class SamplePlannedMethods(unittest.TestCase):
             "tests": sorted(tests.BASIS),
             "security": sorted(security),
             "external-facts": sorted(data.CHECK_IDS),
+            "ops-release": sorted([*infra.CHECK_IDS, *infra.MODEL_CHECK_IDS]),
         }
         for area, expected in cases.items():
             with self.subTest(area):
@@ -3972,7 +3974,9 @@ class SamplePlannedMethods(unittest.TestCase):
     def test_each_primary_row_follows_its_modules_primary_checks(self):
         arch, tests = self.module("arch-audit"), self.module("test-audit")
         data, sec = self.module("data-audit"), self.module("security-audit")
+        infra = self.module("infra-audit")
         cases = {
+            "ops-release": list(infra.PRIMARY_CHECKS),
             "architecture": list(arch.PRIMARY_CHECKS),
             "tests": list(tests.PRIMARY_CHECKS),
             "security": list(sec.PRIMARY_CHECKS),

@@ -31,6 +31,34 @@ ARCHITECTURE = [
     "test-seam",
 ]
 
+# infra-audit plans every check it has and judges thirteen: the first seven are the
+# primary ones, and the checks #890 and #897 added are planned, not primary.
+OPS_RELEASE = [
+    "ci-cost",
+    "dependency-update-tool",
+    "unbounded-dependency-range",
+    "runbook-current",
+    "undocumented-env-var",
+    "health-signal",
+    "failure-notification",
+    "version-pinning",
+    "backup-history",
+    "cis-docker",
+    "config-start-validation",
+    "crash-reporting",
+    "deployed-tls",
+    "exposure",
+    "iac-drift",
+    "iac-validate",
+    "install-steps-review",
+    "log-levels-documented",
+    "release-channel",
+    "restore-evidence",
+    "rollout-rollback",
+    "service-privilege",
+    "update-path-tested",
+]
+
 PLANNED = {
     "code-quality": ["read"],
     "architecture": ARCHITECTURE,
@@ -52,6 +80,7 @@ PLANNED = {
     ],
     "privacy": ["read"],
     "performance": ["lab-lcp-regression", "benchmark"],
+    "ops-release": OPS_RELEASE,
     "external-facts": [
         "external-facts-by-source",
         "uncited-program-value",
@@ -68,6 +97,15 @@ PRIMARY = {
     "security": ["secrets-in-repo", "dependency-advisories"],
     "privacy": ["read"],
     "performance": PLANNED["performance"],
+    "ops-release": [
+        "service-privilege",
+        "cis-docker",
+        "iac-validate",
+        "iac-drift",
+        "deployed-tls",
+        "backup-history",
+        "restore-evidence",
+    ],
     "external-facts": ["external-facts-by-source"],
 }
 

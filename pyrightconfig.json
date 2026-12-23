@@ -17,6 +17,7 @@
     "skills/engineering/hygiene-audit/playbook.test.py",
     "skills/engineering/infra-audit/checks.py",
     "skills/engineering/infra-audit/evals",
+    "skills/engineering/infra-audit/inputs.test.py",
     "skills/engineering/infra-audit/playbook.test.py",
     "skills/engineering/mac-activity/scripts",
     "skills/engineering/perf-audit/checks.py",
